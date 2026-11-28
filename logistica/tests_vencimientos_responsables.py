@@ -190,3 +190,12 @@ class ResponsablesLicenciaTests(TestCase):
                 call_command('conciliar_aviso_manual_licencia', *args, '--aplicar', stdout=StringIO())
             call_command('conciliar_aviso_manual_licencia', *args, '--aplicar', '--confirmar-contenido', stdout=StringIO())
         self.assertEqual(AvisoVencimientoFlota.objects.count(), 1)
+
+    def test_manual_antiguo_de_30_dias_no_cubre_el_umbral_actual_de_15(self):
+        r = self.conductores['bernardo']
+        r.licencia_expiracion = self.hoy+timedelta(days=14)
+        r.save()
+        self.registrar('bernardo', 'hielo@hotmail.com', data_extra={
+            'created_at':(timezone.now()-timedelta(days=10)).isoformat()})
+        self.assertEqual(alertar_documentos_por_vencer()['enviadas'], 5)
+        self.assertTrue(any('bernardo' in m.subject for m in mail.outbox))
