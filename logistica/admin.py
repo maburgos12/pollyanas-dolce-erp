@@ -507,7 +507,7 @@ class ConfigAlertaFlotaAdmin(admin.ModelAdmin):
     list_display = ("tipo", "activa", "dias_anticipacion_1", "dias_anticipacion_2", "dias_anticipacion_3")
     list_filter = ("activa", "tipo")
     filter_horizontal = ("destinatarios",)
-    readonly_fields = ("ultima_ejecucion", "ultimo_resultado")
+    readonly_fields = ("ultima_ejecucion", "ultimo_resultado", "reglas_licencias")
 
 
 @admin.register(AvisoVencimientoFlota)

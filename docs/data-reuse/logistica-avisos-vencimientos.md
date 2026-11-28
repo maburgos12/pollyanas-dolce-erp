@@ -33,3 +33,53 @@ El tablero conserva sus permisos existentes. Muestra destinatarios efectivos, li
 Inventario local: `manage.py inventario_fuentes_datos --term licencia --term vencimiento --term 'alerta flota'`, después de aplicar migraciones y comprobar PostgreSQL. Consulta productiva: transacción `READ ONLY`, límite de 10 segundos; modelos anteriores, configuración, destinatarios y tarea Beat exacta. Logs acotados del trabajador confirman el retorno `config_no_activa`.
 
 No se presume entrega por aceptación del proveedor, existencia de un archivo por su campo ni vigencia física por los registros. El incidente concreto sigue sin persona/fecha confirmadas. No se cambiaron expedientes operativos ni se enviaron mensajes manuales durante la implementación.
+
+## Reglas por conductor y conciliación manual (28/nov/2026)
+
+`ConfigAlertaFlota.reglas_licencias` reutiliza los PK de Repartidor. Es un mapa
+`{"ID": {"correos": ["responsable@pollyanasdolce.com"]}}`. La regla sustituye
+la distribución general para esa licencia. Los destinos institucionales deben
+seguir activos en la selección institucional de la configuración. Un correo
+externo requiere `permitir_externos: true` en esa regla y que la persona siga
+siendo un externo autorizado. Esta excepción nunca amplía la distribución de
+otros conductores ni los documentos de unidades.
+
+Un mapa vacío conserva compatibilidad con el flujo anterior hasta configurarlo.
+Una vez que hay reglas, una licencia sin regla, una regla vacía/malformada o un
+responsable inválido bloquean ese caso y generan advertencia; nunca se sustituye
+por Dirección ni por toda la lista. El tablero muestra el destino de cada caso.
+No se cambian expedientes, datos de RRHH, fechas o permisos de conducción.
+
+Los avisos manuales usan la MISMA clave fuente/persona/fecha/umbral/destinatario.
+La evidencia se agrega a `AvisoVencimientoFlota.evidencia_manual`, sin borrar ni
+reescribir intentos o aceptaciones automáticas anteriores. Se comprueba con
+Resend el ID, remitente institucional, destinatario, fecha y entrega. El operador
+debe cotejar en el contenido la persona y el documento: el nombre o una
+coincidencia léxica no acreditan por sí solos esa relación. Se conserva huella del
+contenido y referencia del proveedor; aceptación HTTP sola no acredita entrega.
+
+El comando `conciliar_aviso_manual_licencia` simula por defecto:
+
+```bash
+python manage.py conciliar_aviso_manual_licencia --repartidor ID \
+  --correo DESTINATARIO --resend-id ID_PROVEEDOR --vencimiento AAAA-MM-DD
+```
+
+Para fecha ausente, usar `--vencimiento sin-fecha`. Sólo después de cotejar el
+contenido, agregar `--aplicar --confirmar-contenido`. Si un mismo mensaje de RRHH
+cubre dos personas, conciliar explícitamente cada PK y vencimiento con ese ID;
+no inferir ni extender cobertura a otras personas. El comando nunca envía correo.
+Para otros transportes o mensajes sin evidencia recuperable, no inventar ni
+marcar aceptaciones: conservar el pendiente hasta obtener evidencia verificable.
+
+El umbral se calcula en la fecha real del mensaje manual, no en la importación.
+Por tanto un manual de 30 días no cubre el siguiente aviso de 15 días o el
+vencimiento. Una fecha renovada tampoco queda cubierta por el documento anterior.
+La conciliación comparte el candado PostgreSQL del barrido automático. Si hay un
+envío en curso o el trabajador conserva un resultado sin resolver, no se registra
+una aceptación a ciegas. Las repeticiones de la conciliación son idempotentes.
+
+La tarea revisa diariamente; no insiste a diario sobre avisos ya aceptados del
+mismo umbral. Reintenta rechazos explícitos, mantiene visibles los resultados
+inciertos y genera avisos nuevos cuando corresponde a otra fecha/umbral/destino.
+El tablero conserva las licencias vencidas o incompletas aunque ya se notificaran.
