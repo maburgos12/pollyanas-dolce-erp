@@ -6,7 +6,6 @@ import hashlib
 from datetime import timedelta
 
 from django.conf import settings
-from django.core import signing
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -27,6 +26,11 @@ PLANTILLAS = {
 
 def _habilitado():
     return os.getenv("CLIMA_META_ENVIOS_HABILITADOS", "").lower() in {"1", "true", "yes", "on"}
+
+
+def _pausa_vigente(campana):
+    return (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
+            and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
 
 
 def digest_telefono(telefono):
@@ -50,7 +54,7 @@ def procesar_avisos_clima(campana_id=None):
         campana__recepcion_habilitada=True,
         campana__envio_solicitado_en__isnull=False,
         campana__fecha_cierre__gte=timezone.localdate(),
-    )
+    ).exclude(campana__eventos__accion="PAUSAR_VERIFICACION")
     if campana_id is not None:
         candidatos = candidatos.filter(campana_id=campana_id)
     candidatos = candidatos.values_list("pk", flat=True)
@@ -63,7 +67,8 @@ def procesar_avisos_clima(campana_id=None):
                                empleado__activo=True, empleado__tipo_personal=Empleado.TIPO_POLLYANA,
                                campana__recepcion_habilitada=True,
                                campana__envio_solicitado_en__isnull=False,
-                               campana__fecha_cierre__gte=timezone.localdate()).first())
+                               campana__fecha_cierre__gte=timezone.localdate())
+                       .exclude(campana__eventos__accion="PAUSAR_VERIFICACION").first())
             if (not vigente or normalizar_telefono(vigente.empleado.telefono) != telefono
                     or not hmac.compare_digest(vigente.telefono_autorizado_digest, digest_telefono(telefono))):
                 AvisoClima.objects.filter(pk=aviso_id, estado="INCIERTO").update(estado="SIN_CANAL")
@@ -98,7 +103,8 @@ def enviar_confirmacion_clima(aviso_id):
         aviso = (AvisoClima.objects.select_for_update(skip_locked=True)
                  .select_related("participante__campana", "participante__empleado")
                  .filter(pk=aviso_id, tipo=AvisoClima.CONFIRMACION, estado="PENDIENTE").first())
-        if not aviso or not aviso.participante.respondio or not aviso.participante.envio_whatsapp_autorizado or not aviso.participante.campana.envio_solicitado_en:
+        if (not aviso or not aviso.participante.respondio or not aviso.participante.envio_whatsapp_autorizado
+                or not aviso.participante.campana.envio_solicitado_en or _pausa_vigente(aviso.participante.campana)):
             return False
         if not aviso.participante.empleado.activo or aviso.participante.empleado.tipo_personal != Empleado.TIPO_POLLYANA:
             return False
@@ -142,7 +148,8 @@ def _preparar_aviso(pk):
     campana, empleado = participante.campana, participante.empleado
     if (participante.respondio or not empleado.activo or empleado.tipo_personal != Empleado.TIPO_POLLYANA
             or not campana.recepcion_habilitada or not campana.envio_solicitado_en
-            or campana.fecha_cierre < timezone.localdate()):
+            or campana.fecha_cierre < timezone.localdate()
+            or campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()):
         return False
     telefono = _telefono_unico(participante)
     if not telefono or not hmac.compare_digest(participante.telefono_autorizado_digest, digest_telefono(telefono)):
@@ -157,7 +164,8 @@ def _preparar_aviso(pk):
     else:
         return False
     aviso = AvisoClima.objects.create(participante=participante, tipo=tipo, estado="INCIERTO", intentado_en=timezone.now())
-    token = signing.Signer(salt="rrhh.clima").sign(str(participante.pk))
+    from .services_clima_verificacion import token_participante
+    token = token_participante(participante)
     liga = PUBLIC_BASE_URL + reverse("rrhh:clima_acceso_publico", args=[token])
     partes = participante.nombre.split()
     # shortcut: RRHH guarda dos apellidos antes del nombre en mayúsculas; usar un campo propio si cambia el padrón.

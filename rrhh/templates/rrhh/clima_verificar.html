@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Verificar acceso · Encuesta de clima laboral</title>
+<style>
+body{font:1rem/1.55 system-ui,sans-serif;color:#3d2b2b;background:#fffaf5;max-width:38rem;margin:auto;padding:1.5rem}main{background:white;border:1px solid #e9dedf;border-radius:12px;padding:1.5rem}h1{font-size:1.55rem}p{max-width:60ch}form{margin:1rem 0}label{display:block;font-weight:700;margin-bottom:.4rem}input{font:inherit;padding:.7rem;border:1px solid #7a6565;border-radius:.4rem;width:min(100%,16rem);box-sizing:border-box}button{font:inherit;min-height:44px;padding:.7rem 1rem;border:0;border-radius:.4rem;background:#8b2252;color:white;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid #c9a84c;outline-offset:2px}.aviso{padding:.75rem 1rem;background:#f8e8ee;border-left:4px solid #8b2252}
+</style></head>
+<body><main><h1>Verifica tu acceso</h1><p>Te enviaremos un código al WhatsApp personal registrado. No necesitas entrar al ERP.</p>
+{% if aviso %}<p class="aviso" role="status">{{ aviso }}</p>{% endif %}
+{% if verificado %}
+  {% if respondio %}<p>Esta liga tiene una encuesta registrada. Si tú no la enviaste, puedes pedir una revisión.</p>
+    {% if disputa_pendiente %}<p>Tu revisión ya está registrada. RR. HH. revisará el caso.</p>
+    {% else %}<form method="post">{% csrf_token %}<input type="hidden" name="accion" value="reportar_disputa"><button type="submit">Yo no envié esta encuesta</button></form>{% endif %}
+  {% endif %}
+{% else %}
+  <form method="post">{% csrf_token %}<input type="hidden" name="accion" value="solicitar_codigo"><button type="submit">Enviar código por WhatsApp</button></form>
+  <form method="post">{% csrf_token %}<input type="hidden" name="accion" value="verificar_codigo"><label for="codigo">Código de seis dígitos</label><input id="codigo" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required><button type="submit">Verificar código</button></form>
+{% endif %}
+<p>El código vence en 10 minutos. Solicitarlo no registra ninguna respuesta.</p></main></body></html>

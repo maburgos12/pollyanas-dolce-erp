@@ -2930,6 +2930,8 @@ class ParticipanteClima(models.Model):
     departamento = models.CharField(max_length=40, blank=True)
     sucursal = models.CharField(max_length=120, blank=True)
     respondio = models.BooleanField(default=False)
+    acceso_version = models.PositiveIntegerField(default=1)
+    respuesta_ref_cifrada = models.TextField(blank=True)
     envio_whatsapp_autorizado = models.BooleanField(default=False)
     telefono_autorizado_digest = models.CharField(max_length=64, blank=True)
     autorizado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name="participantes_clima_autorizados")
@@ -2986,6 +2988,31 @@ class RespuestaClima(models.Model):
     campana = models.ForeignKey(CampanaClima, on_delete=models.CASCADE, related_name="respuestas")
     departamento = models.CharField(max_length=40, blank=True)
     respuestas = models.JSONField()
+    excluida_de_resultados = models.BooleanField(default=False)
+    excluida_en = models.DateTimeField(null=True, blank=True)
+
+
+class CodigoAccesoClima(models.Model):
+    """Desafío de WhatsApp separado del contenido de las respuestas."""
+    participante = models.OneToOneField(ParticipanteClima, on_delete=models.CASCADE, related_name="codigo_acceso")
+    codigo_digest = models.CharField(max_length=64)
+    telefono_digest = models.CharField(max_length=64)
+    emitido_en = models.DateTimeField()
+    vence_en = models.DateTimeField()
+    intentos = models.PositiveSmallIntegerField(default=0)
+    estado_envio = models.CharField(max_length=20, default="INCIERTO")
+    acceso_version = models.PositiveIntegerField()
+    dia_envios = models.DateField(null=True, blank=True)
+    envios_hoy = models.PositiveSmallIntegerField(default=0)
+
+
+class DisputaAccesoClima(models.Model):
+    """Solicitud de reapertura; no contiene respuestas ni su identificador."""
+    participante = models.OneToOneField(ParticipanteClima, on_delete=models.PROTECT, related_name="disputa_acceso")
+    estado = models.CharField(max_length=20, default="PENDIENTE")
+    reportada_en = models.DateTimeField(auto_now_add=True)
+    resuelta_en = models.DateTimeField(null=True, blank=True)
+    resuelta_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
 
 from .models_empleado_mes import EvaluacionEmpleadoMes, PeriodoEmpleadoMes  # noqa: E402,F401
 
