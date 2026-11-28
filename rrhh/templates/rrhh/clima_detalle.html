@@ -15,7 +15,7 @@
       <table class="clima-followup-table">
         <caption>Personas incluidas en {{ campana.titulo }}</caption>
         <thead><tr><th scope="col">Persona</th><th scope="col">Estado</th></tr></thead>
-        <tbody>{% for persona in seguimiento %}<tr><td><strong>{{ persona.nombre }}</strong><small>{{ persona.departamento|default:"Sin departamento" }} · {{ persona.sucursal|default:"Sin sucursal" }}</small></td><td><span class="clima-followup-state{% if persona.respondio %} clima-followup-state--done{% endif %}">{% if persona.respondio %}Respondió{% else %}Pendiente{% endif %}</span></td></tr>{% empty %}<tr><td colspan="2">No hay personas incluidas en esta campaña.</td></tr>{% endfor %}</tbody>
+        <tbody>{% for persona in seguimiento %}<tr><td><strong>{{ persona.nombre }}</strong><small>{{ persona.departamento|default:"Sin departamento" }} · {{ persona.sucursal|default:"Sin sucursal" }}</small></td><td><span class="clima-followup-state{% if persona.respondio %} clima-followup-state--done{% endif %}">{% if persona.respondio %}Respondió{% else %}Pendiente{% endif %}</span>{% if persona.respondio and not persona.respuesta_ref_cifrada %}<small>Registro anterior; identidad sin verificar</small>{% endif %}</td></tr>{% empty %}<tr><td colspan="2">No hay personas incluidas en esta campaña.</td></tr>{% endfor %}</tbody>
       </table>
     </div>
   </section>
