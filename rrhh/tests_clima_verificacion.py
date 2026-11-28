@@ -72,6 +72,17 @@ class VerificacionClimaTests(TestCase):
         from .models import CodigoAccesoClima
         self.assertEqual(CodigoAccesoClima.objects.get(participante=self.persona).intentos, 5)
 
+    @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla", side_effect=TimeoutError("meta"))
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    def test_timeout_de_meta_no_reenvia_ni_descarta_codigo(self, _config, enviar):
+        from .models import CodigoAccesoClima
+        with self.assertRaisesRegex(VerificacionClimaError, "No pudimos confirmar"):
+            solicitar_codigo(self.persona.pk)
+        self.assertEqual(CodigoAccesoClima.objects.get(participante=self.persona).estado_envio, "INCIERTO")
+        with self.assertRaisesRegex(VerificacionClimaError, "Espera un momento"):
+            solicitar_codigo(self.persona.pk)
+        enviar.assert_called_once()
+
     def test_disputa_aísla_una_respuesta_e_invalida_liga_antigua(self):
         respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
                                                   respuestas={"q_0": "valor privado"})

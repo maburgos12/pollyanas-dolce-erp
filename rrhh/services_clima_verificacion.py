@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import logging
 import os
 import re
 import secrets
@@ -19,6 +20,9 @@ from core import whatsapp
 
 from .models import CodigoAccesoClima, DisputaAccesoClima, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import _telefono_unico, digest_telefono
+
+
+logger = logging.getLogger(__name__)
 
 
 class VerificacionClimaError(Exception):
@@ -119,7 +123,11 @@ def solicitar_codigo(participante_id):
         codigo_obj.dia_envios = timezone.localdate()
         codigo_obj.save()
         codigo_id = codigo_obj.pk
-    resultado = whatsapp.enviar_plantilla(telefono=telefono, plantilla=plantilla, parametros=[codigo])
+    try:
+        resultado = whatsapp.enviar_plantilla(telefono=telefono, plantilla=plantilla, parametros=[codigo])
+    except Exception as exc:
+        logger.warning("Envío de código de clima incierto: %s", type(exc).__name__)
+        raise VerificacionClimaError("No pudimos confirmar el envío del código. Si te llega, puedes usarlo aquí.") from exc
     CodigoAccesoClima.objects.filter(pk=codigo_id, codigo_digest=_digest_codigo(p, codigo)).update(estado_envio=resultado.estado)
     if resultado.estado == whatsapp.RESULTADO_FALLIDO or resultado.estado == whatsapp.RESULTADO_SIN_CANAL:
         raise VerificacionClimaError("Meta no aceptó el código. Inténtalo más tarde")
