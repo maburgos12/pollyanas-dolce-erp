@@ -29,6 +29,12 @@ def verificacion_habilitada():
     return os.getenv("CLIMA_VERIFICACION_HABILITADA", "").lower() in {"1", "true", "yes", "on"}
 
 
+def verificacion_lista():
+    """La reapertura exige canal y nombre de plantilla, además del interruptor."""
+    return bool(verificacion_habilitada() and os.getenv("CLIMA_META_CODIGO_PLANTILLA", "").strip()
+                and not whatsapp.configuracion_faltante())
+
+
 def token_participante(participante):
     return signing.Signer(salt="rrhh.clima").sign(f"{participante.pk}:v{participante.acceso_version}")
 

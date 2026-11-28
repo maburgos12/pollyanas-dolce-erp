@@ -110,6 +110,15 @@ class VerificacionClimaTests(TestCase):
         respuesta = self.client.post(reverse("rrhh:clima_accion", args=[self.campana.pk]), {"accion": "abrir"}, follow=True)
         self.assertContains(respuesta, "pausada por revisión de accesos")
         self.assertFalse(CampanaClima.objects.get(pk=self.campana.pk).recepcion_habilitada)
+        with patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=""), patch(
+                "rrhh.services_clima_avisos.whatsapp.enviar_plantilla") as enviar:
+            respuesta = self.client.post(reverse("rrhh:clima_accion", args=[self.campana.pk]),
+                                         {"accion": "reanudar_verificada"}, follow=True)
+            self.assertContains(respuesta, "Recepción verificada reanudada")
+            enviar.assert_not_called()
+        self.assertTrue(CampanaClima.objects.get(pk=self.campana.pk).recepcion_habilitada)
+        from .services_clima_avisos import _preparar_aviso
+        self.assertFalse(_preparar_aviso(self.persona.pk))
 
 
 class ReaperturaHeredadaTests(TransactionTestCase):

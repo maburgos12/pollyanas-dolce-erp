@@ -29,7 +29,7 @@ from core.contactos import normalizar_telefono
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
                                            participante_del_token, reabrir_disputa, registrar_disputa,
-                                           solicitar_codigo, token_participante, verificacion_habilitada,
+                                           solicitar_codigo, token_participante, verificacion_habilitada, verificacion_lista,
                                            verificar_codigo)
 
 
@@ -141,8 +141,10 @@ def campanas_clima(request):
         "cobertura": cobertura,
         "campanas": CampanaClima.objects.select_related("creada_por").annotate(
             total=Count("participantes"),
-            pausada_verificacion=Exists(EventoCampanaClima.objects.filter(
+            pausa_registrada=Exists(EventoCampanaClima.objects.filter(
                 campana_id=OuterRef("pk"), accion="PAUSAR_VERIFICACION")),
+            reanudacion_registrada=Exists(EventoCampanaClima.objects.filter(
+                campana_id=OuterRef("pk"), accion="REANUDAR_VERIFICADA")),
         )[:20],
         "hoy": timezone.localdate(),
         "cuestionario": QUESTIONNAIRE,
@@ -201,7 +203,8 @@ def detalle_clima(request, pk):
     areas = {}
     for respuesta in respuestas:
         areas.setdefault(respuesta["departamento"] or "Sin departamento", []).append(respuesta["respuestas"])
-    pausada_verificacion = campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
+    pausada_verificacion = (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
+                            and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
     grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 else {}
     if cerrada and areas and all(len(valores) >= 5 for valores in areas.values()):
@@ -230,6 +233,7 @@ def detalle_clima(request, pk):
         "porcentaje_avance": porcentaje_avance,
         "cerrada": cerrada,
         "pausada_verificacion": pausada_verificacion,
+        "verificacion_lista": verificacion_lista(),
         "resultados": resultados,
         "cuestionario": campana.cuestionario,
         "activos_omitidos": activos_omitidos,
@@ -279,7 +283,9 @@ def accion_clima(request, pk):
         campana = get_object_or_404(CampanaClima.objects.select_for_update(), pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
             raise PermissionDenied
-        if accion in {"abrir", "enviar"} and campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists():
+        pausada_verificacion = (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
+                                and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
+        if accion in {"abrir", "enviar"} and pausada_verificacion:
             return responder("Esta campaña está pausada por revisión de accesos. No se puede abrir ni enviar desde este botón.", error=True)
         if accion == "reabrir_disputa":
             try:
@@ -291,6 +297,16 @@ def accion_clima(request, pk):
             return responder("Caso reabierto. La respuesta anterior quedó fuera de resultados; la liga anterior ya no sirve. Entrega la nueva liga tras verificar el contacto.")
         if campana.fecha_cierre < timezone.localdate():
             return responder("La fecha límite ya venció.", error=True)
+        if accion == "reanudar_verificada":
+            if not pausada_verificacion or campana.recepcion_habilitada:
+                return responder("La campaña no está pausada para verificación.", error=True)
+            if not verificacion_lista():
+                return responder("Falta habilitar la plantilla y el canal de verificación por WhatsApp.", error=True)
+            campana.recepcion_habilitada = True
+            campana.save(update_fields=["recepcion_habilitada"])
+            EventoCampanaClima.objects.create(campana=campana, accion="REANUDAR_VERIFICADA", actor=request.user,
+                                              detalle="Recepción con código WhatsApp; sin envío de invitaciones ni recordatorios")
+            return responder("Recepción verificada reanudada. No se enviaron mensajes; las ligas requieren código WhatsApp.")
         if accion == "padron":
             if (campana.recepcion_habilitada or campana.envio_solicitado_en or
                     campana.participantes.filter(envio_whatsapp_autorizado=True).exists() or
