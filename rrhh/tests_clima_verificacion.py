@@ -1,0 +1,141 @@
+"""Regresiones del acceso verificado y de la recuperación sin leer respuestas."""
+
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.core import signing
+from django.db import transaction
+from django.test import TestCase, TransactionTestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from core.whatsapp import ResultadoWhatsApp
+
+from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .services_clima_avisos import digest_telefono
+from .services_clima_verificacion import (VerificacionClimaError, reabrir_disputa,
+                                           solicitar_codigo, token_participante, verificar_codigo)
+from .views_clima import QUESTIONNAIRE
+
+
+@patch.dict("os.environ", {"CLIMA_VERIFICACION_HABILITADA": "1", "CLIMA_META_CODIGO_PLANTILLA": "clima_codigo_prueba"})
+class VerificacionClimaTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_superuser("clima_verify_admin", "admin@example.com", "pass")
+        self.empleado = Empleado.objects.create(nombre="Persona prueba", departamento=Empleado.DEP_PRODUCCION,
+                                                 telefono="6671234567")
+        self.campana = CampanaClima.objects.create(titulo="Prueba", fecha_cierre=timezone.localdate() + timedelta(days=14),
+                                                   cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True)
+        self.persona = ParticipanteClima.objects.create(campana=self.campana, empleado=self.empleado,
+                                                        nombre=self.empleado.nombre, departamento=self.empleado.departamento,
+                                                        envio_whatsapp_autorizado=True,
+                                                        telefono_autorizado_digest=digest_telefono("526671234567"))
+        self.url = reverse("rrhh:clima_acceso_publico", args=[token_participante(self.persona)])
+
+    def _datos(self):
+        preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
+        return {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
+                for i, q in enumerate(preguntas)}
+
+    @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla")
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    def test_solo_envio_completo_verificado_marca_respondio(self, _config, enviar):
+        self.assertContains(self.client.get(self.url), "Verifica tu acceso")
+        enviar.assert_not_called()
+        self.client.post(self.url, dict(self._datos(), accion="enviar_encuesta"))
+        self.assertFalse(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+        codigo = "123456"
+        with patch("rrhh.services_clima_verificacion.secrets.randbelow", return_value=123456):
+            enviar.return_value = ResultadoWhatsApp(estado="ENVIADO")
+            self.client.post(self.url, {"accion": "solicitar_codigo"})
+        enviar.assert_called_once()
+        self.client.post(self.url, {"accion": "verificar_codigo", "codigo": codigo})
+        incompleto = self._datos()
+        incompleto.pop("q_25")
+        self.assertContains(self.client.post(self.url, dict(incompleto, accion="enviar_encuesta")), "Faltan respuestas")
+        self.assertFalse(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+        self.assertEqual(RespuestaClima.objects.count(), 0)
+        self.assertContains(self.client.post(self.url, dict(self._datos(), accion="enviar_encuesta")), "encuesta completa quedó registrada")
+        self.assertTrue(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+        self.assertEqual(RespuestaClima.objects.count(), 1)
+
+    @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla")
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    def test_codigo_incorrecto_consume_intentos(self, _config, enviar):
+        enviar.return_value = ResultadoWhatsApp(estado="ENVIADO")
+        with patch("rrhh.services_clima_verificacion.secrets.randbelow", return_value=123456):
+            solicitar_codigo(self.persona.pk)
+        for _ in range(5):
+            with self.assertRaisesRegex(VerificacionClimaError, "incorrecto"):
+                verificar_codigo(self.persona, "000000", self.client.request().wsgi_request)
+        from .models import CodigoAccesoClima
+        self.assertEqual(CodigoAccesoClima.objects.get(participante=self.persona).intentos, 5)
+
+    def test_disputa_aísla_una_respuesta_e_invalida_liga_antigua(self):
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas={"q_0": "valor privado"})
+        self.persona.respondio = True
+        from .services_clima_verificacion import cifrar_respuesta_ref
+        self.persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+        self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
+        DisputaAccesoClima.objects.create(participante=self.persona)
+        vieja = self.url
+        reabrir_disputa(self.persona.pk, self.admin)
+        self.persona.refresh_from_db()
+        respuesta.refresh_from_db()
+        self.assertFalse(self.persona.respondio)
+        self.assertTrue(respuesta.excluida_de_resultados)
+        self.assertEqual(self.persona.acceso_version, 2)
+        self.assertEqual(self.client.get(vieja).status_code, 404)
+        self.assertContains(self.client.get(reverse("rrhh:clima_acceso_publico", args=[token_participante(self.persona)])), "Verifica tu acceso")
+
+    def test_registro_heredado_ambiguo_no_se_reabre(self):
+        self.persona.respondio = True
+        self.persona.save(update_fields=["respondio"])
+        DisputaAccesoClima.objects.create(participante=self.persona)
+        with self.assertRaisesRegex(VerificacionClimaError, "exactamente una"):
+            reabrir_disputa(self.persona.pk, self.admin)
+        self.assertTrue(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+
+    def test_pausa_no_publica_resultados_ni_permite_reabrir_desde_boton_antiguo(self):
+        self.campana.recepcion_habilitada = False
+        self.campana.save(update_fields=["recepcion_habilitada"])
+        EventoCampanaClima.objects.create(campana=self.campana, accion="PAUSAR_VERIFICACION", actor=self.admin)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("rrhh:clima_campanas")), "Pausada por verificación")
+        detalle = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
+        self.assertContains(detalle, "Campaña pausada por revisión")
+        self.assertNotContains(detalle, "Abrir campaña</button>")
+        respuesta = self.client.post(reverse("rrhh:clima_accion", args=[self.campana.pk]), {"accion": "abrir"}, follow=True)
+        self.assertContains(respuesta, "pausada por revisión de accesos")
+        self.assertFalse(CampanaClima.objects.get(pk=self.campana.pk).recepcion_habilitada)
+
+
+class ReaperturaHeredadaTests(TransactionTestCase):
+    def test_solo_la_respuesta_de_la_misma_transaccion_queda_excluida(self):
+        admin = get_user_model().objects.create_superuser("clima_legacy_admin", "admin@example.com", "pass")
+        campana = CampanaClima.objects.create(titulo="Heredada", fecha_cierre=timezone.localdate() + timedelta(days=7),
+                                              cuestionario=QUESTIONNAIRE, creada_por=admin)
+        primero = Empleado.objects.create(nombre="Uno")
+        segundo = Empleado.objects.create(nombre="Dos")
+        p1 = ParticipanteClima.objects.create(campana=campana, empleado=primero, nombre="Uno")
+        p2 = ParticipanteClima.objects.create(campana=campana, empleado=segundo, nombre="Dos")
+        with transaction.atomic():
+            r1 = RespuestaClima.objects.create(campana=campana, respuestas={"q_0": "privada 1"})
+            p1.respondio = True
+            p1.save(update_fields=["respondio"])
+        with transaction.atomic():
+            r2 = RespuestaClima.objects.create(campana=campana, respuestas={"q_0": "privada 2"})
+            p2.respondio = True
+            p2.save(update_fields=["respondio"])
+        DisputaAccesoClima.objects.create(participante=p1)
+        reabrir_disputa(p1.pk, admin)
+        p1.refresh_from_db()
+        p2.refresh_from_db()
+        r1.refresh_from_db()
+        r2.refresh_from_db()
+        self.assertFalse(p1.respondio)
+        self.assertTrue(r1.excluida_de_resultados)
+        self.assertTrue(p2.respondio)
+        self.assertFalse(r2.excluida_de_resultados)

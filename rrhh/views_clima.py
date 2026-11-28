@@ -12,11 +12,10 @@ import segno
 from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core import signing
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -27,7 +26,11 @@ from django.views.decorators.http import require_POST
 from core.access import can_manage_rrhh
 from core.contactos import normalizar_telefono
 
-from .models import AvisoClima, CampanaClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
+                                           participante_del_token, reabrir_disputa, registrar_disputa,
+                                           solicitar_codigo, token_participante, verificacion_habilitada,
+                                           verificar_codigo)
 
 
 QUESTIONNAIRE = json.loads((Path(__file__).parent / "data" / "clima_laboral_2026.json").read_text())
@@ -136,7 +139,11 @@ def campanas_clima(request):
     return render(request, "rrhh/clima.html", {
         "form": form, "empleados": empleados, "selected": selected,
         "cobertura": cobertura,
-        "campanas": CampanaClima.objects.select_related("creada_por").annotate(total=Count("participantes"))[:20],
+        "campanas": CampanaClima.objects.select_related("creada_por").annotate(
+            total=Count("participantes"),
+            pausada_verificacion=Exists(EventoCampanaClima.objects.filter(
+                campana_id=OuterRef("pk"), accion="PAUSAR_VERIFICACION")),
+        )[:20],
         "hoy": timezone.localdate(),
         "cuestionario": QUESTIONNAIRE,
     })
@@ -189,12 +196,13 @@ def detalle_clima(request, pk):
     respondieron = len(participantes) - cobertura["total"]
     porcentaje_avance = round(respondieron * 100 / len(participantes)) if participantes else 0
     seguimiento = sorted(participantes, key=lambda persona: (persona.respondio, persona.nombre))
-    respuestas = list(campana.respuestas.values("departamento", "respuestas"))
+    respuestas = list(campana.respuestas.filter(excluida_de_resultados=False).values("departamento", "respuestas"))
     # No publicar un desglose que permita deducir el grupo pequeño por diferencia.
     areas = {}
     for respuesta in respuestas:
         areas.setdefault(respuesta["departamento"] or "Sin departamento", []).append(respuesta["respuestas"])
-    cerrada = not campana.recepcion_habilitada or campana.fecha_cierre < timezone.localdate()
+    pausada_verificacion = campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
+    cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
     grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 else {}
     if cerrada and areas and all(len(valores) >= 5 for valores in areas.values()):
         grupos.update(areas)
@@ -216,8 +224,12 @@ def detalle_clima(request, pk):
         "respondieron": respondieron,
         "pendientes_respuesta": len(participantes) - respondieron,
         "seguimiento": seguimiento,
+        "disputas_pendientes": list(DisputaAccesoClima.objects.filter(
+            participante__campana=campana, estado="PENDIENTE").select_related("participante")),
+        "respuestas_excluidas": campana.respuestas.filter(excluida_de_resultados=True).count(),
         "porcentaje_avance": porcentaje_avance,
         "cerrada": cerrada,
+        "pausada_verificacion": pausada_verificacion,
         "resultados": resultados,
         "cuestionario": campana.cuestionario,
         "activos_omitidos": activos_omitidos,
@@ -267,6 +279,16 @@ def accion_clima(request, pk):
         campana = get_object_or_404(CampanaClima.objects.select_for_update(), pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
             raise PermissionDenied
+        if accion in {"abrir", "enviar"} and campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists():
+            return responder("Esta campaña está pausada por revisión de accesos. No se puede abrir ni enviar desde este botón.", error=True)
+        if accion == "reabrir_disputa":
+            try:
+                persona = reabrir_disputa(int(request.POST.get("participante_id") or 0), request.user)
+            except (ValueError, ParticipanteClima.DoesNotExist, VerificacionClimaError) as exc:
+                return responder(str(exc) if isinstance(exc, VerificacionClimaError) else "Caso no encontrado.", error=True)
+            if persona.campana_id != campana.pk:
+                raise PermissionDenied
+            return responder("Caso reabierto. La respuesta anterior quedó fuera de resultados; la liga anterior ya no sirve. Entrega la nueva liga tras verificar el contacto.")
         if campana.fecha_cierre < timezone.localdate():
             return responder("La fecha límite ya venció.", error=True)
         if accion == "padron":
@@ -417,7 +439,7 @@ def acceso_individual_clima(request, pk, participante_id):
     if not can_manage_rrhh(request.user):
         raise PermissionDenied
     participante = get_object_or_404(ParticipanteClima, pk=participante_id, campana_id=pk)
-    token = signing.Signer(salt="rrhh.clima").sign(str(participante.pk))
+    token = token_participante(participante)
     liga = request.build_absolute_uri(reverse("rrhh:clima_acceso_publico", args=[token]))
     qr = BytesIO()
     segno.make_qr(liga, error="h").save(qr, kind="svg", scale=6, border=4)
@@ -430,15 +452,43 @@ def acceso_individual_clima(request, pk, participante_id):
 @never_cache
 def acceso_publico_clima(request, token):
     try:
-        pk = int(signing.Signer(salt="rrhh.clima").unsign(token))
-    except (signing.BadSignature, ValueError):
+        participante = participante_del_token(token)
+    except VerificacionClimaError:
         raise Http404
-    participante = get_object_or_404(ParticipanteClima.objects.select_related("campana"), pk=pk)
     headers = {"X-Robots-Tag": "noindex", "Referrer-Policy": "same-origin"}
-    if participante.campana.fecha_cierre < timezone.localdate():
+    if participante.campana.fecha_cierre < timezone.localdate() and not (participante.respondio and verificacion_habilitada()):
         return HttpResponse("Esta liga ya venció.", status=410, headers=headers)
-    if not participante.campana.recepcion_habilitada:
+    if not participante.campana.recepcion_habilitada and not (participante.respondio and verificacion_habilitada()):
         return HttpResponse("La encuesta todavía no está disponible. Conserva esta liga para cuando se abra la campaña.", headers=headers)
+    if verificacion_habilitada():
+        accion_publica = request.POST.get("accion") if request.method == "POST" else None
+        aviso = ""
+        if accion_publica == "solicitar_codigo":
+            try:
+                sufijo = solicitar_codigo(participante.pk)
+                aviso = f"Código solicitado al WhatsApp terminado en {sufijo}. Vigencia: 10 minutos."
+            except VerificacionClimaError as exc:
+                aviso = str(exc)
+        elif accion_publica == "verificar_codigo":
+            try:
+                verificar_codigo(participante, request.POST.get("codigo", ""), request)
+                aviso = "WhatsApp verificado."
+            except VerificacionClimaError as exc:
+                aviso = str(exc)
+        elif accion_publica == "reportar_disputa" and acceso_verificado(participante, request) and participante.respondio:
+            try:
+                registrar_disputa(participante)
+                aviso = "Reporte registrado. RR. HH. revisará la reapertura sin ver tus respuestas."
+            except VerificacionClimaError as exc:
+                aviso = str(exc)
+        if not acceso_verificado(participante, request) or participante.respondio:
+            response = render(request, "rrhh/clima_verificar.html", {
+                "verificado": acceso_verificado(participante, request), "respondio": participante.respondio,
+                "disputa_pendiente": DisputaAccesoClima.objects.filter(participante=participante, estado="PENDIENTE").exists(),
+                "aviso": aviso,
+            })
+            for name, value in headers.items(): response[name] = value
+            return response
     if participante.respondio:
         return HttpResponse("Tu respuesta ya fue registrada. Gracias.", headers=headers)
     form = RespuestasClimaForm(participante.campana.cuestionario, request.POST or None)
@@ -449,12 +499,15 @@ def acceso_publico_clima(request, token):
                 return HttpResponse("Esta encuesta ya no está disponible.", status=410, headers=headers)
             if locked.respondio:
                 return HttpResponse("Tu respuesta ya fue registrada. Gracias.", headers=headers)
-            RespuestaClima.objects.create(
+            if verificacion_habilitada() and not acceso_verificado(locked, request):
+                return HttpResponse("Verifica tu WhatsApp antes de enviar la encuesta.", status=403, headers=headers)
+            respuesta = RespuestaClima.objects.create(
                 campana=locked.campana, departamento=locked.departamento,
                 respuestas=form.cleaned_data,
             )
             locked.respondio = True
-            locked.save(update_fields=["respondio"])
+            locked.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+            locked.save(update_fields=["respondio", "respuesta_ref_cifrada"])
             from .services_clima_avisos import _habilitado
             from .models import AvisoClima
             if locked.envio_whatsapp_autorizado and _habilitado():

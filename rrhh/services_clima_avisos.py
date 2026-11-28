@@ -6,7 +6,6 @@ import hashlib
 from datetime import timedelta
 
 from django.conf import settings
-from django.core import signing
 from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
@@ -157,7 +156,8 @@ def _preparar_aviso(pk):
     else:
         return False
     aviso = AvisoClima.objects.create(participante=participante, tipo=tipo, estado="INCIERTO", intentado_en=timezone.now())
-    token = signing.Signer(salt="rrhh.clima").sign(str(participante.pk))
+    from .services_clima_verificacion import token_participante
+    token = token_participante(participante)
     liga = PUBLIC_BASE_URL + reverse("rrhh:clima_acceso_publico", args=[token])
     partes = participante.nombre.split()
     # shortcut: RRHH guarda dos apellidos antes del nombre en mayúsculas; usar un campo propio si cambia el padrón.
