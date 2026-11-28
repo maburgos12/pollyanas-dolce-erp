@@ -298,6 +298,16 @@ class AvisosVencimientoConcurrenciaTests(TransactionTestCase):
                     self.assertTrue(entro.wait(10))
                     segundo = procesar_avisos_vencimiento()
                     self.assertEqual(segundo["motivo"], "revision_en_curso")
+                    from django.core.exceptions import ValidationError
+                    from logistica.services_vencimientos import registrar_aviso_manual
+                    data = {"id":"manual-lock", "to":["maburgos12@pollyanasdolce.com"],
+                            "from":"avisos@pollyanasdolce.com", "last_event":"delivered",
+                            "created_at":timezone.now().isoformat(), "text":"Contenido cotejado"}
+                    with patch("logistica.services_vencimientos.retrieve_resend_email", return_value=data):
+                        with self.assertRaisesMessage(ValidationError, "revisión de vencimientos en curso"):
+                            registrar_aviso_manual(repartidor_id=1, destinatario="maburgos12@pollyanasdolce.com",
+                                                  resend_id="manual-lock", fecha_vencimiento=timezone.localdate(),
+                                                  aplicar=True, contenido_confirmado=True)
                 finally:
                     continuar.set()
                 self.assertEqual(primero.result(timeout=10)["enviadas"], 1)

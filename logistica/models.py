@@ -1596,6 +1596,7 @@ class ConfigAlertaFlota(models.Model):
     dias_anticipacion_3 = models.PositiveIntegerField(default=0)
     ultima_ejecucion = models.DateTimeField(null=True, blank=True, editable=False)
     ultimo_resultado = models.JSONField(default=dict, blank=True, editable=False)
+    reglas_licencias = models.JSONField(default=dict, blank=True, editable=False)
 
     class Meta:
         ordering = ["tipo"]
@@ -1624,6 +1625,7 @@ class AvisoVencimientoFlota(models.Model):
     actualizado_en = models.DateTimeField(auto_now=True)
     aceptado_en = models.DateTimeField(null=True, blank=True)
     error = models.CharField(max_length=80, blank=True, default="")
+    evidencia_manual = models.JSONField(default=dict, blank=True, editable=False)
 
     class Meta:
         verbose_name = "Aviso de vencimiento de flota"
