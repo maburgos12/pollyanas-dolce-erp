@@ -14,12 +14,14 @@ from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 from django.core import signing
 from django.db import connection, transaction
+from django.urls import reverse
 from django.utils import timezone
 
 from core import whatsapp
+from core.notificaciones import PUBLIC_BASE_URL
 
-from .models import CodigoAccesoClima, DisputaAccesoClima, EventoCampanaClima, ParticipanteClima, RespuestaClima
-from .services_clima_avisos import _telefono_unico, digest_telefono
+from .models import CodigoAccesoClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .services_clima_avisos import PLANTILLAS, _habilitado, _telefono_unico, digest_telefono
 
 
 logger = logging.getLogger(__name__)
@@ -81,7 +83,9 @@ def _descifrar_respuesta_ref(valor):
 
 def _telefono_vigente(participante):
     telefono = _telefono_unico(participante)
-    if not telefono or not participante.empleado.activo or not participante.envio_whatsapp_autorizado:
+    if (not telefono or not participante.empleado.activo
+            or participante.empleado.tipo_personal != Empleado.TIPO_POLLYANA
+            or not participante.envio_whatsapp_autorizado):
         return None
     if not hmac.compare_digest(participante.telefono_autorizado_digest, digest_telefono(telefono)):
         return None
@@ -218,3 +222,50 @@ def reabrir_disputa(participante_id, actor):
     EventoCampanaClima.objects.create(campana=p.campana, participante=p, accion="REABRIR_DISPUTA", actor=actor,
                                       detalle="Respuesta anterior excluida; liga anterior invalidada; sin envío")
     return p
+
+
+def enviar_liga_reemitida(participante_id, actor):
+    """Un clic explícito por versión; un timeout no dispara un segundo WhatsApp."""
+    with transaction.atomic():
+        p = (ParticipanteClima.objects.select_for_update().select_related("campana", "empleado")
+             .get(pk=participante_id))
+        if (p.respondio or p.acceso_version <= 1
+                or not DisputaAccesoClima.objects.filter(participante=p, estado="REABIERTA").exists()):
+            raise VerificacionClimaError("Este acceso no tiene una disputa reabierta")
+        if (not p.campana.recepcion_habilitada or p.campana.fecha_cierre < timezone.localdate()
+                or not verificacion_lista() or not _habilitado()):
+            raise VerificacionClimaError("La campaña aún no recibe respuestas verificadas")
+        telefono = _telefono_vigente(p)
+        if not telefono:
+            raise VerificacionClimaError("Revisa el WhatsApp autorizado antes de enviar la liga")
+        prefijo = f"v{p.acceso_version} "
+        anteriores = EventoCampanaClima.objects.filter(
+            campana=p.campana, participante=p, accion="ENVIAR_LIGA_REEMITIDA",
+            detalle__startswith=prefijo,
+        ).order_by("-id")
+        ultimo = anteriores.first()
+        if ultimo and not ultimo.detalle.startswith(prefijo + "FALLIDO"):
+            raise VerificacionClimaError("Esta liga ya tiene un intento de envío; revisa el estado antes de repetir")
+        evento = EventoCampanaClima.objects.create(
+            campana=p.campana, participante=p, accion="ENVIAR_LIGA_REEMITIDA", actor=actor,
+            detalle=prefijo + "INCIERTO",
+        )
+        liga = PUBLIC_BASE_URL + reverse("rrhh:clima_acceso_publico", args=[token_participante(p)])
+        partes = p.nombre.split()
+        primer_nombre = partes[2].capitalize() if len(partes) >= 3 and p.nombre.isupper() else "equipo"
+        parametros = [primer_nombre, p.campana.fecha_cierre.strftime("%d/%m/%Y"), liga]
+    try:
+        resultado = whatsapp.enviar_plantilla(
+            telefono=telefono, plantilla=PLANTILLAS["INVITACION"], parametros=parametros,
+        )
+    except Exception as exc:
+        logger.warning("Envío de liga reemitida incierto: %s", type(exc).__name__)
+        raise VerificacionClimaError("No pudimos confirmar el envío. Revisa el estado antes de repetir") from exc
+    EventoCampanaClima.objects.filter(pk=evento.pk, detalle=prefijo + "INCIERTO").update(
+        detalle=(prefijo + resultado.estado + " " + resultado.referencia)[:180],
+    )
+    if resultado.estado == whatsapp.RESULTADO_FALLIDO:
+        raise VerificacionClimaError("Meta rechazó la liga. Revisa el contacto antes de reintentar")
+    if resultado.estado != whatsapp.RESULTADO_ENVIADO:
+        raise VerificacionClimaError("El envío quedó incierto. No repitas el clic sin revisar Meta")
+    return telefono[-4:]

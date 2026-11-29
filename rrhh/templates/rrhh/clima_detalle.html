@@ -26,6 +26,19 @@
       {% if puede_decidir %}<form method="post" action="{% url 'rrhh:clima_accion' campana.pk %}#disputas-clima" data-async-action data-confirm-message="¿Reabrir este acceso? La respuesta anterior quedará fuera de los resultados y la liga vieja dejará de funcionar.">{% csrf_token %}<input type="hidden" name="accion" value="reabrir_disputa"><input type="hidden" name="participante_id" value="{{ caso.participante_id }}"><button type="submit" class="btn btn-primary" data-pending-label="Reabriendo…">Reabrir acceso</button></form>{% endif %}
     </span></div>{% endfor %}
   </section>{% endif %}
+  {% if disputas_reabiertas %}<section class="clima-section" id="accesos-reabiertos" aria-labelledby="accesos-reabiertos-titulo">
+    <h2 id="accesos-reabiertos-titulo">Ligas recuperadas</h2>
+    <p>La liga anterior quedó invalidada. El envío de la liga nueva requiere un clic y no muestra respuestas.</p>
+    {% for caso in disputas_reabiertas %}<div class="clima-persona"><span>
+      <strong>{{ caso.participante.nombre }}</strong>
+      <small>{% if caso.reenvio_estado == "ENVIADO" %}Meta aceptó el envío de la liga nueva.{% elif caso.reenvio_estado == "INCIERTO" %}Envío incierto: revisar antes de repetir.{% elif caso.reenvio_estado == "FALLIDO" %}Meta rechazó el envío; revisar contacto.{% else %}Liga nueva sin enviar.{% endif %}</small>
+      {% if puede_decidir and not caso.participante.respondio and campana.recepcion_habilitada and verificacion_lista and caso.reenvio_estado != "ENVIADO" and caso.reenvio_estado != "INCIERTO" %}
+      <form method="post" action="{% url 'rrhh:clima_accion' campana.pk %}#accesos-reabiertos" data-async-action data-confirm-message="¿Enviar la liga nueva por WhatsApp a esta persona?">
+        {% csrf_token %}<input type="hidden" name="accion" value="enviar_liga_reemitida"><input type="hidden" name="participante_id" value="{{ caso.participante_id }}">
+        <button type="submit" class="btn btn-primary" data-pending-label="Enviando…">Enviar liga nueva por WhatsApp</button>
+      </form>{% endif %}
+    </span></div>{% endfor %}
+  </section>{% endif %}
   <section class="clima-section" id="preparacion-clima" aria-labelledby="cobertura"><h2 id="cobertura">1. Revisar padrón y contactos</h2>
     <p>Pendientes: {{ cobertura.total }}; con contacto personal de formato utilizable y no compartido: {{ cobertura.listos }}; sin contacto: {{ cobertura.sin_contacto }}; con dato compartido: {{ cobertura.compartidos }}; ya inactivas: {{ cobertura.inactivos }}. Los casos pueden coincidir.</p>
     <p>Incluidas: {{ participantes|length }}; activas del padrón actual no incluidas: {{ activos_omitidos|length }}; pendientes con WhatsApp único y activo: {{ whatsapp_listos }}. La selección de esta campaña no cambia al actualizar el padrón. Verifica altas, bajas y exclusiones antes de abrirla.</p>

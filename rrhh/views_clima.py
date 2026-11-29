@@ -28,7 +28,7 @@ from core.contactos import normalizar_telefono
 
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
-                                           participante_del_token, reabrir_disputa, registrar_disputa,
+                                           enviar_liga_reemitida, participante_del_token, reabrir_disputa, registrar_disputa,
                                            solicitar_codigo, token_participante, verificacion_habilitada, verificacion_lista,
                                            verificar_codigo)
 
@@ -220,6 +220,16 @@ def detalle_clima(request, pk):
                     for opcion in pregunta["options"]
                 ]})
         resultados.append({"nombre": nombre, "total": len(valores), "preguntas": preguntas})
+    disputas_reabiertas = list(DisputaAccesoClima.objects.filter(
+        participante__campana=campana, estado="REABIERTA",
+    ).select_related("participante"))
+    for caso in disputas_reabiertas:
+        prefijo = f"v{caso.participante.acceso_version} "
+        evento = campana.eventos.filter(
+            participante=caso.participante, accion="ENVIAR_LIGA_REEMITIDA",
+            detalle__startswith=prefijo,
+        ).order_by("-id").first()
+        caso.reenvio_estado = evento.detalle[len(prefijo):].split(" ", 1)[0] if evento else "SIN_INTENTO"
     return render(request, "rrhh/clima_detalle.html", {
         "campana": campana,
         "participantes": participantes,
@@ -229,6 +239,7 @@ def detalle_clima(request, pk):
         "seguimiento": seguimiento,
         "disputas_pendientes": list(DisputaAccesoClima.objects.filter(
             participante__campana=campana, estado="PENDIENTE").select_related("participante")),
+        "disputas_reabiertas": disputas_reabiertas,
         "respuestas_excluidas": campana.respuestas.filter(excluida_de_resultados=True).count(),
         "porcentaje_avance": porcentaje_avance,
         "cerrada": cerrada,
@@ -279,6 +290,18 @@ def accion_clima(request, pk):
         return redirect(destino)
 
     accion = request.POST.get("accion")
+    if accion == "enviar_liga_reemitida":
+        campana = get_object_or_404(CampanaClima, pk=pk)
+        if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
+            raise PermissionDenied
+        destino = reverse("rrhh:clima_detalle", args=[pk]) + "#accesos-reabiertos"
+        try:
+            persona_id = int(request.POST.get("participante_id") or 0)
+            persona = get_object_or_404(ParticipanteClima, pk=persona_id, campana_id=pk)
+            sufijo = enviar_liga_reemitida(persona.pk, request.user)
+        except (ValueError, VerificacionClimaError) as exc:
+            return responder(str(exc) if isinstance(exc, VerificacionClimaError) else "Persona inválida", error=True)
+        return responder(f"Meta aceptó la liga nueva al WhatsApp terminado en {sufijo}. La entrega aún no está confirmada.")
     with transaction.atomic():
         campana = get_object_or_404(CampanaClima.objects.select_for_update(), pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
