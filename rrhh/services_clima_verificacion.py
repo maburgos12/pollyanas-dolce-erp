@@ -254,6 +254,14 @@ def enviar_liga_reemitida(participante_id, actor):
         partes = p.nombre.split()
         primer_nombre = partes[2].capitalize() if len(partes) >= 3 and p.nombre.isupper() else "equipo"
         parametros = [primer_nombre, p.campana.fecha_cierre.strftime("%d/%m/%Y"), liga]
+    vigente = (ParticipanteClima.objects.select_related("campana", "empleado")
+               .filter(pk=participante_id).first())
+    if (not vigente or vigente.respondio or vigente.acceso_version != p.acceso_version
+            or not vigente.campana.recepcion_habilitada
+            or vigente.campana.fecha_cierre < timezone.localdate()
+            or _telefono_vigente(vigente) != telefono):
+        EventoCampanaClima.objects.filter(pk=evento.pk).update(detalle=prefijo + "FALLIDO contacto o campaña cambió")
+        raise VerificacionClimaError("El contacto o la campaña cambió; no se envió la liga")
     try:
         resultado = whatsapp.enviar_plantilla(
             telefono=telefono, plantilla=PLANTILLAS["INVITACION"], parametros=parametros,
@@ -261,11 +269,13 @@ def enviar_liga_reemitida(participante_id, actor):
     except Exception as exc:
         logger.warning("Envío de liga reemitida incierto: %s", type(exc).__name__)
         raise VerificacionClimaError("No pudimos confirmar el envío. Revisa el estado antes de repetir") from exc
+    estado = (whatsapp.RESULTADO_FALLIDO if resultado.estado in {
+        whatsapp.RESULTADO_FALLIDO, whatsapp.RESULTADO_SIN_CANAL} else resultado.estado)
     EventoCampanaClima.objects.filter(pk=evento.pk, detalle=prefijo + "INCIERTO").update(
-        detalle=(prefijo + resultado.estado + " " + resultado.referencia)[:180],
+        detalle=(prefijo + estado + " " + resultado.referencia)[:180],
     )
-    if resultado.estado == whatsapp.RESULTADO_FALLIDO:
-        raise VerificacionClimaError("Meta rechazó la liga. Revisa el contacto antes de reintentar")
+    if estado == whatsapp.RESULTADO_FALLIDO:
+        raise VerificacionClimaError("La liga no se envió. Revisa el canal y el contacto antes de reintentar")
     if resultado.estado != whatsapp.RESULTADO_ENVIADO:
         raise VerificacionClimaError("El envío quedó incierto. No repitas el clic sin revisar Meta")
     return telefono[-4:]
