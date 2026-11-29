@@ -102,6 +102,41 @@ class VerificacionClimaTests(TestCase):
         self.assertEqual(self.client.get(vieja).status_code, 404)
         self.assertContains(self.client.get(reverse("rrhh:clima_acceso_publico", args=[token_participante(self.persona)])), "Verifica tu acceso")
 
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla")
+    def test_liga_reemitida_se_envia_solo_con_clic_y_una_vez(self, enviar, _config):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas={"q_0": "valor privado"})
+        self.persona.respondio = True
+        self.persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+        self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
+        DisputaAccesoClima.objects.create(participante=self.persona)
+        reabrir_disputa(self.persona.pk, self.admin)
+        self.client.force_login(self.admin)
+        detalle = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
+        self.assertContains(detalle, "Enviar liga nueva por WhatsApp")
+        enviar.assert_not_called()
+        enviar.return_value = ResultadoWhatsApp(estado="ENVIADO", referencia="wamid.REEMITIDA")
+        accion = reverse("rrhh:clima_accion", args=[self.campana.pk])
+        self.campana.recepcion_habilitada = False
+        self.campana.save(update_fields=["recepcion_habilitada"])
+        self.client.post(accion, {"accion": "enviar_liga_reemitida", "participante_id": self.persona.pk})
+        enviar.assert_not_called()
+        self.campana.recepcion_habilitada = True
+        self.campana.save(update_fields=["recepcion_habilitada"])
+        self.client.post(accion, {"accion": "enviar_liga_reemitida", "participante_id": self.persona.pk})
+        self.assertEqual(enviar.call_count, 1)
+        self.assertEqual(enviar.call_args.kwargs["plantilla"], "clima_laboral_invitacion_v2")
+        self.assertIn(":v2:", enviar.call_args.kwargs["parametros"][2])
+        self.assertEqual(EventoCampanaClima.objects.filter(
+            participante=self.persona, accion="ENVIAR_LIGA_REEMITIDA").count(), 1)
+        self.client.post(accion, {"accion": "enviar_liga_reemitida", "participante_id": self.persona.pk})
+        self.assertEqual(enviar.call_count, 1)
+        self.assertNotContains(self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk])),
+                               "Enviar liga nueva por WhatsApp")
+
     def test_registro_heredado_ambiguo_no_se_reabre(self):
         self.persona.respondio = True
         self.persona.save(update_fields=["respondio"])
