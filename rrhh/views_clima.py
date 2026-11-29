@@ -15,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef
+from django.db.models import Count, OuterRef, Subquery
 from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -27,6 +27,7 @@ from core.access import can_manage_rrhh
 from core.contactos import normalizar_telefono
 
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .services_clima_avisos import _pausa_vigente
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
                                            enviar_liga_reemitida, participante_del_token, reabrir_disputa, registrar_disputa,
                                            solicitar_codigo, token_participante, verificacion_habilitada, verificacion_lista,
@@ -141,10 +142,9 @@ def campanas_clima(request):
         "cobertura": cobertura,
         "campanas": CampanaClima.objects.select_related("creada_por").annotate(
             total=Count("participantes"),
-            pausa_registrada=Exists(EventoCampanaClima.objects.filter(
-                campana_id=OuterRef("pk"), accion="PAUSAR_VERIFICACION")),
-            reanudacion_registrada=Exists(EventoCampanaClima.objects.filter(
-                campana_id=OuterRef("pk"), accion="REANUDAR_VERIFICADA")),
+            ultimo_estado_verificacion=Subquery(EventoCampanaClima.objects.filter(
+                campana_id=OuterRef("pk"), accion__in={"PAUSAR_VERIFICACION", "REANUDAR_VERIFICADA"})
+                .order_by("-id").values("accion")[:1]),
         )[:20],
         "hoy": timezone.localdate(),
         "cuestionario": QUESTIONNAIRE,
@@ -203,8 +203,7 @@ def detalle_clima(request, pk):
     areas = {}
     for respuesta in respuestas:
         areas.setdefault(respuesta["departamento"] or "Sin departamento", []).append(respuesta["respuestas"])
-    pausada_verificacion = (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
-                            and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
+    pausada_verificacion = _pausa_vigente(campana)
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
     grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 else {}
     if cerrada and areas and all(len(valores) >= 5 for valores in areas.values()):
@@ -306,8 +305,7 @@ def accion_clima(request, pk):
         campana = get_object_or_404(CampanaClima.objects.select_for_update(), pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
             raise PermissionDenied
-        pausada_verificacion = (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
-                                and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
+        pausada_verificacion = _pausa_vigente(campana)
         if accion in {"abrir", "enviar"} and pausada_verificacion:
             return responder("Esta campaña está pausada por revisión de accesos. No se puede abrir ni enviar desde este botón.", error=True)
         if accion == "reabrir_disputa":
@@ -328,8 +326,8 @@ def accion_clima(request, pk):
             campana.recepcion_habilitada = True
             campana.save(update_fields=["recepcion_habilitada"])
             EventoCampanaClima.objects.create(campana=campana, accion="REANUDAR_VERIFICADA", actor=request.user,
-                                              detalle="Recepción con código WhatsApp; sin envío de invitaciones ni recordatorios")
-            return responder("Recepción verificada reanudada. No se enviaron mensajes; las ligas requieren código WhatsApp.")
+                                              detalle="Recepción con código WhatsApp; seguimiento programado vigente")
+            return responder("Recepción verificada reanudada. No se enviaron mensajes al pulsar; el seguimiento programado puede enviar recordatorios.")
         if accion == "padron":
             if (campana.recepcion_habilitada or campana.envio_solicitado_en or
                     campana.participantes.filter(envio_whatsapp_autorizado=True).exists() or

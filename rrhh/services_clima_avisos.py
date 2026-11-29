@@ -29,8 +29,9 @@ def _habilitado():
 
 
 def _pausa_vigente(campana):
-    return (campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()
-            and not campana.eventos.filter(accion="REANUDAR_VERIFICADA").exists())
+    ultimo = (campana.eventos.filter(accion__in={"PAUSAR_VERIFICACION", "REANUDAR_VERIFICADA"})
+              .order_by("-id").values_list("accion", flat=True).first())
+    return ultimo == "PAUSAR_VERIFICACION"
 
 
 def digest_telefono(telefono):
@@ -54,7 +55,7 @@ def procesar_avisos_clima(campana_id=None):
         campana__recepcion_habilitada=True,
         campana__envio_solicitado_en__isnull=False,
         campana__fecha_cierre__gte=timezone.localdate(),
-    ).exclude(campana__eventos__accion="PAUSAR_VERIFICACION")
+    )
     if campana_id is not None:
         candidatos = candidatos.filter(campana_id=campana_id)
     candidatos = candidatos.values_list("pk", flat=True)
@@ -67,9 +68,9 @@ def procesar_avisos_clima(campana_id=None):
                                empleado__activo=True, empleado__tipo_personal=Empleado.TIPO_POLLYANA,
                                campana__recepcion_habilitada=True,
                                campana__envio_solicitado_en__isnull=False,
-                               campana__fecha_cierre__gte=timezone.localdate())
-                       .exclude(campana__eventos__accion="PAUSAR_VERIFICACION").first())
+                               campana__fecha_cierre__gte=timezone.localdate()).first())
             if (not vigente or normalizar_telefono(vigente.empleado.telefono) != telefono
+                    or _pausa_vigente(vigente.campana)
                     or not hmac.compare_digest(vigente.telefono_autorizado_digest, digest_telefono(telefono))):
                 AvisoClima.objects.filter(pk=aviso_id, estado="INCIERTO").update(estado="SIN_CANAL")
                 continue
@@ -149,13 +150,24 @@ def _preparar_aviso(pk):
     if (participante.respondio or not empleado.activo or empleado.tipo_personal != Empleado.TIPO_POLLYANA
             or not campana.recepcion_habilitada or not campana.envio_solicitado_en
             or campana.fecha_cierre < timezone.localdate()
-            or campana.eventos.filter(accion="PAUSAR_VERIFICACION").exists()):
+            or _pausa_vigente(campana)):
         return False
     telefono = _telefono_unico(participante)
     if not telefono or not hmac.compare_digest(participante.telefono_autorizado_digest, digest_telefono(telefono)):
         return False
     invitacion = AvisoClima.objects.filter(participante=participante, tipo=AvisoClima.INVITACION).first()
-    if invitacion is None:
+    if participante.acceso_version > 1:
+        # La liga recuperada requiere su propio clic explícito. El intento
+        # anterior no autoriza enviar automáticamente una nueva versión.
+        reenvio = (campana.eventos.filter(
+            participante=participante, accion="ENVIAR_LIGA_REEMITIDA",
+            detalle__startswith=f"v{participante.acceso_version} ENVIADO",
+        ).order_by("-id").first())
+        if (not reenvio or reenvio.creado_en > timezone.now() - timedelta(days=3)
+                or AvisoClima.objects.filter(participante=participante, tipo=AvisoClima.RECORDATORIO).exists()):
+            return False
+        tipo = AvisoClima.RECORDATORIO
+    elif invitacion is None:
         tipo = AvisoClima.INVITACION
     elif (invitacion.estado == whatsapp.RESULTADO_ENVIADO and invitacion.entrega_estado != "FALLIDO"
           and invitacion.intentado_en <= timezone.now() - timedelta(days=3)
