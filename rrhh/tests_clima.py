@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from .models import AvisoClima, CampanaClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .views_clima import QUESTIONNAIRE
-from .services_clima_avisos import digest_telefono, enviar_confirmacion_clima, procesar_avisos_clima
+from .services_clima_avisos import _pausa_vigente, digest_telefono, enviar_confirmacion_clima, procesar_avisos_clima
 from core.whatsapp import ResultadoWhatsApp, enviar_plantilla
 
 
@@ -251,6 +251,66 @@ class AvisosClimaTests(TestCase):
             envio_whatsapp_autorizado=True,
             telefono_autorizado_digest=digest_telefono("526671234567"),
         )
+
+    @patch("rrhh.services_clima_avisos.whatsapp.enviar_plantilla")
+    def test_pausa_reanudacion_y_nueva_pausa_controlan_recordatorio(self, enviar):
+        enviar.return_value = ResultadoWhatsApp("ENVIADO", referencia="wamid.recordatorio")
+        self.campana.recepcion_habilitada = True
+        self.campana.save(update_fields=["recepcion_habilitada"])
+        AvisoClima.objects.create(
+            participante=self.persona, tipo=AvisoClima.INVITACION, estado="ENVIADO",
+            intentado_en=timezone.now() - timedelta(days=4),
+        )
+        EventoCampanaClima.objects.create(
+            campana=self.campana, accion="PAUSAR_VERIFICACION", actor=self.campana.creada_por,
+        )
+        with patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"}):
+            self.assertTrue(_pausa_vigente(self.campana))
+            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 0)
+            enviar.assert_not_called()
+            EventoCampanaClima.objects.create(
+                campana=self.campana, accion="REANUDAR_VERIFICADA", actor=self.campana.creada_por,
+            )
+            self.assertFalse(_pausa_vigente(self.campana))
+            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 1)
+            self.assertTrue(AvisoClima.objects.filter(participante=self.persona, tipo=AvisoClima.RECORDATORIO,
+                                                      estado="ENVIADO").exists())
+            enviar.assert_called_once()
+            EventoCampanaClima.objects.create(
+                campana=self.campana, accion="PAUSAR_VERIFICACION", actor=self.campana.creada_por,
+            )
+            self.assertTrue(_pausa_vigente(self.campana))
+
+    @patch("rrhh.services_clima_avisos.whatsapp.enviar_plantilla")
+    def test_liga_recuperada_no_recibe_recordatorio_antes_del_envio_explicito(self, enviar):
+        enviar.return_value = ResultadoWhatsApp("ENVIADO", referencia="wamid.recuperada")
+        self.campana.recepcion_habilitada = True
+        self.campana.save(update_fields=["recepcion_habilitada"])
+        self.persona.acceso_version = 2
+        self.persona.save(update_fields=["acceso_version"])
+        AvisoClima.objects.create(
+            participante=self.persona, tipo=AvisoClima.INVITACION, estado="ENVIADO",
+            intentado_en=timezone.now() - timedelta(days=4),
+        )
+        EventoCampanaClima.objects.create(
+            campana=self.campana, accion="PAUSAR_VERIFICACION", actor=self.campana.creada_por,
+        )
+        EventoCampanaClima.objects.create(
+            campana=self.campana, accion="REANUDAR_VERIFICADA", actor=self.campana.creada_por,
+        )
+        with patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"}):
+            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 0)
+            enviar.assert_not_called()
+            reenvio = EventoCampanaClima.objects.create(
+                campana=self.campana, participante=self.persona, accion="ENVIAR_LIGA_REEMITIDA",
+                actor=self.campana.creada_por, detalle="v2 ENVIADO wamid.recuperada",
+            )
+            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 0)
+            EventoCampanaClima.objects.filter(pk=reenvio.pk).update(creado_en=timezone.now() - timedelta(days=4))
+            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 1)
+            self.assertTrue(AvisoClima.objects.filter(participante=self.persona,
+                                                      tipo=AvisoClima.RECORDATORIO, estado="ENVIADO").exists())
+            enviar.assert_called_once()
 
     @patch("rrhh.services_clima_avisos.whatsapp.enviar_plantilla")
     def test_confirmacion_una_vez_y_sin_respuestas_ni_liga(self, enviar):

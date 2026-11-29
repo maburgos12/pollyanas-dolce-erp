@@ -35,7 +35,7 @@
     {% for seccion in cuestionario.sections %}<details class="clima-questions"><summary>{{ seccion.title }} · {{ seccion.questions|length }} preguntas</summary><ol>{% for pregunta in seccion.questions %}<li>{{ pregunta.text }} <span>{% if pregunta.type == 'text' %}Respuesta abierta{% else %}Opciones: {{ pregunta.options|join:" · " }}{% endif %}</span></li>{% endfor %}</ol></details>{% endfor %}
   </section>
   <section class="clima-section" aria-labelledby="campanas"><h2 id="campanas">Campañas</h2>
-    {% if campanas %}<ul class="clima-campanas">{% for campana in campanas %}<li><a href="{% url 'rrhh:clima_detalle' campana.pk %}">{{ campana.titulo }}</a><span>{% if campana.pausa_registrada and not campana.reanudacion_registrada %}Pausada por verificación{% elif campana.recepcion_habilitada %}{% if campana.fecha_cierre < hoy %}Vencida{% else %}Activa{% endif %}{% elif campana.abierta_en %}Cerrada{% else %}Borrador{% endif %} · {{ campana.total }} personas · límite {{ campana.fecha_cierre|date:"d/m/Y" }}</span></li>{% endfor %}</ul>{% else %}<p>Aún no hay campañas preparadas.</p>{% endif %}
+    {% if campanas %}<ul class="clima-campanas">{% for campana in campanas %}<li><a href="{% url 'rrhh:clima_detalle' campana.pk %}">{{ campana.titulo }}</a><span>{% if campana.ultimo_estado_verificacion == "PAUSAR_VERIFICACION" %}Pausada por verificación{% elif campana.recepcion_habilitada %}{% if campana.fecha_cierre < hoy %}Vencida{% else %}Activa{% endif %}{% elif campana.abierta_en %}Cerrada{% else %}Borrador{% endif %} · {{ campana.total }} personas · límite {{ campana.fecha_cierre|date:"d/m/Y" }}</span></li>{% endfor %}</ul>{% else %}<p>Aún no hay campañas preparadas.</p>{% endif %}
   </section>
 </div>
 {% endblock %}
