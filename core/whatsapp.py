@@ -94,7 +94,8 @@ def _detalle_error(cuerpo: str) -> str:
     return mensaje[:400]
 
 
-def enviar_plantilla(*, telefono: str, plantilla: str, parametros: list[str], timeout: float = 20.0) -> ResultadoWhatsApp:
+def enviar_plantilla(*, telefono: str, plantilla: str, parametros: list[str], timeout: float = 20.0,
+                    codigo_autenticacion: bool = False) -> ResultadoWhatsApp:
     """Envía una plantilla aprobada y reporta el resultado real del canal.
 
     ``ENVIADO`` solo se devuelve cuando Meta respondió 2xx con identificador de
@@ -115,11 +116,19 @@ def enviar_plantilla(*, telefono: str, plantilla: str, parametros: list[str], ti
             "language": {"code": _idioma()},
         },
     }
+    if codigo_autenticacion and (len(parametros) != 1 or not 1 <= len(str(parametros[0])) <= 15):
+        raise ValueError("La plantilla de autenticación requiere un único código de hasta 15 caracteres")
     if parametros:
-        payload["template"]["components"] = [{
+        componentes = [{
             "type": "body",
             "parameters": [{"type": "text", "text": str(valor)} for valor in parametros],
         }]
+        if codigo_autenticacion:
+            componentes.append({
+                "type": "button", "sub_type": "url", "index": "0",
+                "parameters": [{"type": "text", "text": str(parametros[0])}],
+            })
+        payload["template"]["components"] = componentes
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{_env('META_WHATSAPP_PHONE_NUMBER_ID')}/messages"
     request = urllib.request.Request(
         url,

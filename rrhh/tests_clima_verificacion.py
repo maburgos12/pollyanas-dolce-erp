@@ -50,6 +50,7 @@ class VerificacionClimaTests(TestCase):
             enviar.return_value = ResultadoWhatsApp(estado="ENVIADO")
             self.client.post(self.url, {"accion": "solicitar_codigo"})
         enviar.assert_called_once()
+        self.assertTrue(enviar.call_args.kwargs["codigo_autenticacion"])
         self.client.post(self.url, {"accion": "verificar_codigo", "codigo": codigo})
         incompleto = self._datos()
         incompleto.pop("q_25")
