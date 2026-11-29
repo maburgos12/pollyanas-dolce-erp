@@ -378,6 +378,41 @@ class WhatsAppCanalTests(TestCase):
         self.assertEqual(resultado.referencia, "wamid.ABC")
         self.assertEqual(capturado["payload"]["type"], "template")
         self.assertEqual(capturado["payload"]["template"]["name"], "compra_realizada_v1")
+        self.assertEqual(len(capturado["payload"]["template"]["components"]), 1)
+
+    def test_codigo_autenticacion_se_envia_en_cuerpo_y_boton_de_copia(self):
+        import json
+        from core import whatsapp
+
+        capturado = {}
+
+        class Respuesta:
+            def getcode(self):
+                return 200
+
+            def read(self):
+                return b'{"messages":[{"id":"wamid.CODIGO"}]}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def falso_urlopen(request, timeout=None):
+            capturado["payload"] = json.loads(request.data.decode())
+            return Respuesta()
+
+        with patch.dict("os.environ", WHATSAPP_ENV, clear=False), patch(
+                "urllib.request.urlopen", side_effect=falso_urlopen):
+            resultado = whatsapp.enviar_plantilla(
+                telefono="526871234567", plantilla="clima_laboral_codigo_v1",
+                parametros=["123456"], codigo_autenticacion=True)
+        self.assertEqual(resultado.estado, "ENVIADO")
+        componentes = capturado["payload"]["template"]["components"]
+        self.assertEqual(componentes[0]["parameters"][0]["text"], "123456")
+        self.assertEqual(componentes[1], {"type": "button", "sub_type": "url", "index": "0",
+                                         "parameters": [{"type": "text", "text": "123456"}]})
 
 
 class ReintentoAvisoTests(BaseAvisosMixin, TestCase):

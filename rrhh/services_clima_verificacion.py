@@ -124,7 +124,8 @@ def solicitar_codigo(participante_id):
         codigo_obj.save()
         codigo_id = codigo_obj.pk
     try:
-        resultado = whatsapp.enviar_plantilla(telefono=telefono, plantilla=plantilla, parametros=[codigo])
+        resultado = whatsapp.enviar_plantilla(telefono=telefono, plantilla=plantilla, parametros=[codigo],
+                                               codigo_autenticacion=True)
     except Exception as exc:
         logger.warning("Envío de código de clima incierto: %s", type(exc).__name__)
         raise VerificacionClimaError("No pudimos confirmar el envío del código. Si te llega, puedes usarlo aquí.") from exc
