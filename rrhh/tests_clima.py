@@ -315,6 +315,28 @@ class AvisosClimaTests(TestCase):
                                                       tipo=AvisoClima.RECORDATORIO).exists())
             enviar.assert_not_called()
 
+    def test_migracion_recupera_wamid_de_ligas_reemitidas(self):
+        from django.apps import apps
+        from importlib import import_module
+        recuperar = import_module("rrhh.migrations.0071_clima_trazabilidad_acceso_y_avisos").recuperar_reenvios
+        self.persona.acceso_version = 2
+        self.persona.save(update_fields=["acceso_version"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", referencia_externa="wamid.original")
+        EventoCampanaClima.objects.create(
+            campana=self.campana, participante=self.persona, accion="REENVIAR_INVITACION_DIRIGIDA",
+            actor=self.campana.creada_por, detalle="v1 ENVIADO wamid.dirigida",
+        )
+        EventoCampanaClima.objects.create(
+            campana=self.campana, participante=self.persona, accion="ENVIAR_LIGA_REEMITIDA",
+            actor=self.campana.creada_por, detalle="v2 ENVIADO wamid.historica",
+        )
+        recuperar(apps, None)
+        aviso = AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION, acceso_version=2)
+        self.assertEqual((aviso.acceso_version, aviso.referencia_externa), (2, "wamid.historica"))
+        self.assertEqual(AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                               acceso_version=1, intento=2).referencia_externa, "wamid.dirigida")
+
     @patch("rrhh.services_clima_avisos.whatsapp.enviar_plantilla")
     def test_confirmacion_una_vez_y_sin_respuestas_ni_liga(self, enviar):
         enviar.return_value = ResultadoWhatsApp("ENVIADO", referencia="wamid.confirmacion")

@@ -3,6 +3,28 @@
 from django.db import migrations, models
 
 
+def recuperar_reenvios(apps, schema_editor):
+    Aviso = apps.get_model('rrhh', 'AvisoClima')
+    Evento = apps.get_model('rrhh', 'EventoCampanaClima')
+    eventos = Evento.objects.filter(accion__in=['ENVIAR_LIGA_REEMITIDA', 'REENVIAR_INVITACION_DIRIGIDA']).order_by('creado_en', 'id')
+    for evento in eventos.iterator():
+        partes = evento.detalle.split(' ', 2)
+        if not evento.participante_id or len(partes) < 2 or not partes[0].startswith('v') or not partes[0][1:].isdigit():
+            continue
+        version, estado = int(partes[0][1:]), partes[1]
+        if estado not in {'ENVIADO', 'FALLIDO', 'INCIERTO', 'SIN_CANAL'}:
+            continue
+        referencia = partes[2] if len(partes) > 2 and partes[2].startswith('wamid.') else ''
+        if referencia and Aviso.objects.filter(referencia_externa=referencia).exists():
+            continue
+        ultimo = Aviso.objects.filter(participante_id=evento.participante_id, tipo='INVITACION', acceso_version=version).order_by('-intento').first()
+        Aviso.objects.create(
+            participante_id=evento.participante_id, tipo='INVITACION', acceso_version=version,
+            intento=ultimo.intento + 1 if ultimo else 1, estado=estado,
+            referencia_externa=referencia, intentado_en=evento.creado_en,
+        )
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -38,4 +60,5 @@ class Migration(migrations.Migration):
             model_name='avisoclima',
             constraint=models.UniqueConstraint(fields=('participante', 'tipo', 'acceso_version', 'intento'), name='clima_aviso_version_intento_unico'),
         ),
+        migrations.RunPython(recuperar_reenvios, migrations.RunPython.noop),
     ]
