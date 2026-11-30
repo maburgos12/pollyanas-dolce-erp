@@ -1,0 +1,19 @@
+[Unit]
+Description=Monitor both Mac-IA nodes and notify outage/recovery via Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/pastelerias-erp
+ExecStart=/usr/bin/python3 -IB /opt/pastelerias-erp/ops/erp-mac-ia/connectivity_monitor.py
+LoadCredential=telegram.json:/etc/erp-mac-ia-watchdog/telegram.json
+StateDirectory=pastelerias-mac-ia-connectivity
+StateDirectoryMode=0700
+TimeoutStartSec=90
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
