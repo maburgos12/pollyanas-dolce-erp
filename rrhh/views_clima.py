@@ -326,8 +326,8 @@ def accion_clima(request, pk):
             campana.recepcion_habilitada = True
             campana.save(update_fields=["recepcion_habilitada"])
             EventoCampanaClima.objects.create(campana=campana, accion="REANUDAR_VERIFICADA", actor=request.user,
-                                              detalle="Recepción con código WhatsApp; seguimiento programado vigente")
-            return responder("Recepción verificada reanudada. No se enviaron mensajes al pulsar; el seguimiento programado puede enviar recordatorios.")
+                                              detalle="SOLO_ENVIOS_DIRIGIDOS")
+            return responder("Recepción verificada reanudada. Sólo se enviarán ligas nuevas con un clic por persona; no habrá recordatorios automáticos.")
         if accion == "padron":
             if (campana.recepcion_habilitada or campana.envio_solicitado_en or
                     campana.participantes.filter(envio_whatsapp_autorizado=True).exists() or
