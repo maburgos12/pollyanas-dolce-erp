@@ -173,6 +173,36 @@ class TelegramHoursTests(TestCase):
                 self.assertEqual((rules[0]['kind'], rules[0]['start_date'], rules[0].get('end_date')), (kind, start, end))
         self.assertEqual(rules[0]['weekdays'], [0, 2])
 
+    @patch('horarios_especiales.services.telegram_reasoning.enabled', return_value=True)
+    def test_telegram_previews_two_weekly_blocks_for_one_branch(self, _enabled):
+        message = 'plaza Nio de lunes a sábado 11:00 a 21:00 y domingo de 13:00 a 21:00'
+        client = FakeTelegram([self.update(message)])
+        poll_once(self.config, client)
+
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW', row.receipt)
+        self.assertIsNone(row.request.approved_at)
+        payload = row.request.canonical_payload
+        self.assertEqual([location['branch_code'] for location in payload['locations']], ['PLAZA_NIO'])
+        self.assertEqual([(rule['kind'], rule['weekdays'], rule['time_windows']) for rule in payload['rules']], [
+            ('weekly', [0, 1, 2, 3, 4, 5], [{'open': '11:00', 'close': '21:00'}]),
+            ('weekly', [6], [{'open': '13:00', 'close': '21:00'}]),
+        ])
+        self.assertTrue(all(rule['start_date'] == '2026-11-22' and not rule.get('end_date')
+                            for rule in payload['rules']))
+        self.assertEqual(len(client.sent), 1)
+        for label in ('NO aplicada', '11:00–21:00', '13:00–21:00', 'PLAZA NIO'):
+            self.assertIn(label, client.sent[0]['text'])
+
+    def test_parser_rejects_overlapping_and_unconsumed_weekly_blocks(self):
+        for message in (
+            'Plaza Nio de lunes a sábado 11:00 a 21:00 y sábado de 13:00 a 21:00',
+            'Plaza Nio de lunes a sábado 11:00 a 21:00 tal vez domingo de 13:00 a 21:00',
+            'Plaza Nio y Matriz de lunes a sábado 11:00 a 21:00 y domingo de 13:00 a 21:00',
+        ):
+            with self.subTest(message=message), self.assertRaises(ValueError):
+                parse_instruction(message, STAMP)
+
 
     def test_one_preview_and_approval_for_notice_with_exceptions(self):
         from horarios_especiales.services.consumer_receipts import consumer_receipts

@@ -13,6 +13,36 @@ TARGET_CODES = ('MATRIZ', 'PAYAN', 'LAS_GLORIAS', 'PLAZA_NIO', 'COLOSIO', 'LEYVA
 DATE = r'(?:\d{4}-\d{2}-\d{2}|\d{1,2} de [a-z]+(?: de \d{4})?|hoy|manana)'
 TIME = r'\d{1,2}(?::\d{2})?\s*(?:am|pm)?'
 EXAMPLES = 'Ejemplos: Todas hoy cerradas; Plaza Nio mañana de 1 pm a 9 pm; Túnel todos los miércoles cerrado. Envía la instrucción completa.'
+WEEKDAY_TOKEN = rf'(?:{"|".join(WEEKDAYS)})'
+WEEKLY_HOURS_BLOCK = re.compile(
+    rf'\b(?:de |los |cada )?({WEEKDAY_TOKEN})(?: a ({WEEKDAY_TOKEN}))? '
+    rf'(?:de )?({TIME}) a ({TIME})(?=$|[\s,;])'
+)
+
+
+def parse_weekly_hours_blocks(text, today):
+    matches = list(WEEKLY_HOURS_BLOCK.finditer(text))
+    if len(matches) < 2 or matches[-1].end() != len(text):
+        return None
+    if any(text[left.end():right.start()].strip() not in {'y', ',', ', y', ';'}
+           for left, right in zip(matches, matches[1:])):
+        return None
+
+    rules = []
+    covered = set()
+    for match in matches:
+        first, last, opening, closing = match.groups()
+        first_day = WEEKDAYS.index(first)
+        last_day = WEEKDAYS.index(last or first)
+        days = list(range(first_day, last_day + 1))
+        if not days or covered.intersection(days):
+            raise ValueError('Los bloques semanales deben tener días distintos y rangos de lunes a domingo en orden.')
+        covered.update(days)
+        rules.append({'kind': 'weekly', 'start_date': today.isoformat(), 'weekdays': days,
+                      'closed_all_day': False, 'time_windows': [
+                          {'open': _parse_time_value(opening), 'close': _parse_time_value(closing)},
+                      ]})
+    return text[:matches[0].start()].strip(), validate_rules(rules)
 
 
 def parse_instruction(text, timestamp, *, strict_branches=False):
@@ -21,6 +51,13 @@ def parse_instruction(text, timestamp, *, strict_branches=False):
     today = datetime.fromtimestamp(timestamp, ZoneInfo('America/Mazatlan')).date()
     remaining = normalize_text(text).strip(' .')
     remaining = re.sub(r'\b(sabado|domingo)s\b', r'\1', remaining)
+    weekly_blocks = parse_weekly_hours_blocks(remaining, today)
+    if weekly_blocks:
+        branch, rules = weekly_blocks
+        ids = resolve_instruction_branches(branch, today, strict_branches=True)
+        if len(ids) != 1:
+            raise ValueError('Indica una sola sucursal para combinar bloques semanales.')
+        return ids, rules
 
     def parse_day(value):
         if value in ('hoy', 'manana'):
@@ -61,6 +98,11 @@ def parse_instruction(text, timestamp, *, strict_branches=False):
     else:
         raise ValueError('Falta una fecha o recurrencia inequívoca. ' + EXAMPLES)
     validate_rules([rule])
+    return resolve_instruction_branches(remaining, date.fromisoformat(rule['start_date']),
+                                        strict_branches=strict_branches), [rule]
+
+
+def resolve_instruction_branches(remaining, reference_date, *, strict_branches):
     configs = SucursalPlataformaExterna.objects.filter(platform=SucursalPlataformaExterna.PLATFORM_GOOGLE, is_active=True, sucursal__codigo__in=TARGET_CODES).exclude(external_location_name='')
     allowed = set(configs.values_list('sucursal_id', flat=True))
     if remaining in ('todas', 'todas las sucursales'):
@@ -70,13 +112,13 @@ def parse_instruction(text, timestamp, *, strict_branches=False):
     else:
         ids = []
         for token in split_branch_tokens(remaining):
-            matches, errors = resolve_branch_token(token, reference_date=date.fromisoformat(rule['start_date']))
+            matches, errors = resolve_branch_token(token, reference_date=reference_date)
             if errors or len(matches) != 1 or matches[0].branch.pk not in allowed or (strict_branches and matches[0].matched_by not in {'codigo_exacto', 'nombre_exacto', 'alias_exacto'}):
                 raise ValueError('Sucursal no configurada o ambigua. ' + EXAMPLES)
             ids.append(matches[0].branch.pk)
     if not ids or len(ids) > 10 or len(set(ids)) != len(ids):
         raise ValueError('Indica sucursales únicas con Google configurado.')
-    return ids, [rule]
+    return ids
 
 GROUP_SEPARATOR = r'\b(?:excepto|salvo|(?:en|con)\s+excepcion de)\s+'
 GROUP_PERIOD = rf'\bdel (?:dia )?(?P<start>{DATE}|\d{{1,2}}) al (?:dia )?(?P<end>{DATE})\b'
