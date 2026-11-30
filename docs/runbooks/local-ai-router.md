@@ -73,6 +73,11 @@ Fuentes idénticas no crean otra inferencia. Si un nodo está desconectado se co
 la cola, se registra el contacto fallido y no se usa proveedor pagado. No se
 llenan equipos con trabajo redundante para aparentar ocupación.
 
+Los avisos de caída/recuperación de ambos equipos se ejecutan por separado con
+`pastelerias-mac-ia-connectivity.timer`, incluso sin cola. Ver
+[instalación, umbral y recibos](../../ops/erp-mac-ia/README.md#avisos-de-conectividad-de-ambos-equipos).
+Guardar `offline` en este router no envía una notificación por sí mismo.
+
 Pantalla: `/orquestacion/#mac-ia-02`, fragmento existente autenticado con el mismo
 refresco15s mientras esté visible. Muestra agente, tipo, equipo, modelo, motivo,
 estado, resultado y tiempo. Resolver cómputo técnico no resuelve el expediente

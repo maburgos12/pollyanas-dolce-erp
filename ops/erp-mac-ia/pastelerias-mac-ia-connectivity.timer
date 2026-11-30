@@ -1,0 +1,11 @@
+[Unit]
+Description=Check both Mac-IA nodes every minute, independent of job queues
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+Unit=pastelerias-mac-ia-connectivity.service
+
+[Install]
+WantedBy=timers.target
