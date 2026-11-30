@@ -128,6 +128,13 @@ class VerificacionClimaTests(TestCase):
         self.campana.save(update_fields=["recepcion_habilitada"])
         self.client.post(accion, {"accion": "enviar_liga_reemitida", "participante_id": self.persona.pk})
         self.assertEqual(enviar.call_count, 1)
+        aviso = AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION)
+        self.assertEqual((aviso.acceso_version, aviso.intento, aviso.referencia_externa), (2, 1, "wamid.REEMITIDA"))
+        from .services_clima_meta import registrar_estado
+        self.assertTrue(registrar_estado("wamid.REEMITIDA", "delivered", timezone.now().timestamp()))
+        self.assertTrue(registrar_estado("wamid.REEMITIDA", "read", timezone.now().timestamp()))
+        aviso.refresh_from_db()
+        self.assertEqual(aviso.entrega_estado, "LEIDO")
         self.assertEqual(enviar.call_args.kwargs["plantilla"], "clima_laboral_invitacion_v2")
         self.assertIn(":v2:", enviar.call_args.kwargs["parametros"][2])
         self.assertEqual(EventoCampanaClima.objects.filter(
