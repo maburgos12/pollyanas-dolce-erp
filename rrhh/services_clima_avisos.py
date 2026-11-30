@@ -150,7 +150,8 @@ def _preparar_aviso(pk):
     if (participante.respondio or not empleado.activo or empleado.tipo_personal != Empleado.TIPO_POLLYANA
             or not campana.recepcion_habilitada or not campana.envio_solicitado_en
             or campana.fecha_cierre < timezone.localdate()
-            or _pausa_vigente(campana)):
+            or _pausa_vigente(campana)
+            or campana.eventos.filter(accion="REANUDAR_VERIFICADA", detalle="SOLO_ENVIOS_DIRIGIDOS").exists()):
         return False
     telefono = _telefono_unico(participante)
     if not telefono or not hmac.compare_digest(participante.telefono_autorizado_digest, digest_telefono(telefono)):

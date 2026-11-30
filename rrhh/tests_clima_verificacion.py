@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from core.whatsapp import ResultadoWhatsApp
 
-from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import digest_telefono
 from .services_clima_verificacion import (VerificacionClimaError, reabrir_disputa,
                                            solicitar_codigo, token_participante, verificar_codigo)
@@ -155,7 +155,8 @@ class VerificacionClimaTests(TestCase):
 
     def test_pausa_no_publica_resultados_ni_permite_reabrir_desde_boton_antiguo(self):
         self.campana.recepcion_habilitada = False
-        self.campana.save(update_fields=["recepcion_habilitada"])
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["recepcion_habilitada", "envio_solicitado_en"])
         EventoCampanaClima.objects.create(campana=self.campana, accion="PAUSAR_VERIFICACION", actor=self.admin)
         self.client.force_login(self.admin)
         self.assertContains(self.client.get(reverse("rrhh:clima_campanas")), "Pausada por verificación")
@@ -177,8 +178,12 @@ class VerificacionClimaTests(TestCase):
             self.assertContains(respuesta, "Recepción verificada reanudada")
             enviar.assert_not_called()
         self.assertTrue(CampanaClima.objects.get(pk=self.campana.pk).recepcion_habilitada)
-        from .services_clima_avisos import _preparar_aviso
-        self.assertFalse(_preparar_aviso(self.persona.pk))
+        from .services_clima_avisos import procesar_avisos_clima
+        with patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"}), patch(
+                "rrhh.services_clima_avisos.whatsapp.enviar_plantilla") as enviar:
+            self.assertEqual(procesar_avisos_clima(self.campana.pk)["procesados"], 0)
+            enviar.assert_not_called()
+        self.assertFalse(AvisoClima.objects.filter(participante=self.persona).exists())
 
 
 class ReaperturaHeredadaTests(TransactionTestCase):
