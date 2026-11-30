@@ -1,4 +1,4 @@
-"""Mutaciones transaccionales y alcance propio de Empleado del mes CEDIS."""
+"""Mutaciones transaccionales y alcance por reconocimiento de Empleado del mes."""
 import json
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -12,11 +12,12 @@ from django.utils import timezone
 from core.access import ROLE_DG, can_manage_rrhh, has_any_role
 from core.models import AuditLog
 from .models import Empleado, EvaluacionEmpleadoMes, PeriodoEmpleadoMes
-from .models_empleado_mes import CRITERIOS
+from .models_empleado_mes import CRITERIOS, DEPARTAMENTOS_POR_CATEGORIA
 from .services_catalogos import etiquetas_puestos, puesto_presentacion
 from .services_identidad import empleado_vinculado_usuario
 
 DEPARTAMENTOS = ("PRODUCCION", "ADMINISTRACION")
+DEPARTAMENTOS_EVALUADORES = (*DEPARTAMENTOS, "VENTAS")
 
 
 def _activo(user):
@@ -32,7 +33,7 @@ def puede_ver_todo(user):
 
 
 def _jefatura(user):
-    return Empleado.objects.filter(usuario_erp=user, activo=True, tipo_personal="POLLYANA", nivel_organizacional="JEFATURA", departamento__in=DEPARTAMENTOS).first() if _activo(user) else None
+    return Empleado.objects.filter(usuario_erp=user, activo=True, tipo_personal="POLLYANA", nivel_organizacional="JEFATURA", departamento__in=DEPARTAMENTOS_EVALUADORES).first() if _activo(user) else None
 
 
 def puede_acceder(user):
@@ -43,9 +44,9 @@ def puede_acceder(user):
     jefe = empleado_vinculado_usuario(user)
     if jefe is None:
         return False
-    es_jefe = jefe and jefe.activo and jefe.tipo_personal == "POLLYANA" and jefe.nivel_organizacional == "JEFATURA" and jefe.departamento in DEPARTAMENTOS
+    es_jefe = jefe and jefe.activo and jefe.tipo_personal == "POLLYANA" and jefe.nivel_organizacional == "JEFATURA" and jefe.departamento in DEPARTAMENTOS_EVALUADORES
     tiene_equipo = bool(es_jefe and Empleado.objects.filter(jefe_directo=jefe, activo=True, tipo_personal="POLLYANA", departamento=jefe.departamento).exclude(nivel_organizacional__in=["JEFATURA", "DIRECCION"]).exists())
-    return tiene_equipo or PeriodoEmpleadoMes.objects.filter(Q(evaluador_produccion=user) | Q(evaluador_administracion=user)).exists()
+    return tiene_equipo or periodos_visibles(user).exists()
 
 
 def periodos_visibles(user):
@@ -54,7 +55,7 @@ def periodos_visibles(user):
         return qs
     if not _activo(user):
         return qs.none()
-    return qs.filter(Q(evaluador_produccion=user) | Q(evaluador_administracion=user))
+    return qs.filter(Q(evaluador_produccion=user) | Q(evaluador_administracion=user) | Q(evaluador_ventas=user))
 
 
 def evaluaciones_visibles(user, periodo):
@@ -66,16 +67,29 @@ def evaluaciones_visibles(user, periodo):
 
 def _equipo(user, periodo):
     jefe = _jefatura(user)
-    if not jefe or puede_ver_todo(user) or getattr(periodo, 'evaluador_' + jefe.departamento.lower() + '_id') != user.pk:
+    if not jefe or jefe.departamento not in periodo.departamentos or puede_ver_todo(user) or getattr(periodo, 'evaluador_' + jefe.departamento.lower() + '_id') != user.pk:
         return Empleado.objects.none()
-    return Empleado.objects.filter(activo=True, tipo_personal="POLLYANA", departamento=jefe.departamento, jefe_directo=jefe).exclude(pk=jefe.pk).exclude(usuario_erp=user).exclude(nivel_organizacional__in=["JEFATURA", "DIRECCION"])
+    equipo = Empleado.objects.filter(activo=True, tipo_personal="POLLYANA", departamento=jefe.departamento, jefe_directo=jefe).exclude(pk=jefe.pk).exclude(usuario_erp=user).exclude(nivel_organizacional__in=["JEFATURA", "DIRECCION"])
+    if periodo.categoria.startswith("LOGISTICA_"):
+        equipo = equipo.filter(departamento_origen="LOGISTICA")
+    elif not (periodo.categoria == "CEDIS" and periodo.incluye_logistica_cedis):
+        equipo = equipo.exclude(departamento_origen="LOGISTICA")
+    if periodo.categoria == "VENTAS":
+        equipo = equipo.filter(sucursal_ref__activa=True).exclude(sucursal_ref__codigo__in=["CEDIS", "ALMACEN", "DEVOLUCIONES"])
+    return equipo
 
 
 def candidatos(user, periodo):
     equipo = _equipo(user, periodo)
     if periodo.evaluaciones.filter(evaluador_id=getattr(user, "pk", None)).count() >= 2:
         return equipo.none()
-    return equipo.exclude(pk__in=periodo.evaluaciones.values("empleado_id"))
+    return equipo.exclude(pk__in=EvaluacionEmpleadoMes.objects.filter(periodo__mes=periodo.mes).values("empleado_id"))
+
+
+def listo_para_elegir(periodo, evaluaciones):
+    return (len(evaluaciones) == 2 * len(periodo.departamentos)
+            and all(sum(e.departamento_snapshot == dep for e in evaluaciones) == 2 for dep in periodo.departamentos)
+            and all(e.estado == "enviada" and e.completa for e in evaluaciones))
 
 
 def _gestor(user):
@@ -118,25 +132,27 @@ def _texto(value, nombre):
 
 
 @transaction.atomic
-def abrir_periodo(user, mes, fecha_limite=None):
+def abrir_periodo(user, mes, fecha_limite=None, categoria="CEDIS"):
     _gestor(user)
+    if categoria not in DEPARTAMENTOS_POR_CATEGORIA:
+        raise ValidationError("Selecciona un reconocimiento válido.")
     _fecha(mes)
     if fecha_limite is not None:
         _fecha(fecha_limite)
     if mes.day != 1 or fecha_limite is not None and (fecha_limite < mes or fecha_limite < timezone.localdate()):
         raise ValidationError("Indica el primer día del mes y un plazo vigente posterior al inicio.")
     responsables = {}
-    for dep in DEPARTAMENTOS:
+    for dep in DEPARTAMENTOS_POR_CATEGORIA[categoria]:
         jefes = list(Empleado.objects.filter(activo=True, tipo_personal="POLLYANA", nivel_organizacional="JEFATURA", departamento=dep))
         if len(jefes) != 1 or not jefes[0].usuario_erp_id or not jefes[0].usuario_erp.is_active:
             raise ValidationError(f"{dep}: debe existir una única jefatura activa con cuenta activa vinculada.")
         responsables['evaluador_' + dep.lower()] = jefes[0].usuario_erp
     try:
         with transaction.atomic():
-            return _guardar(user, PeriodoEmpleadoMes(mes=mes, fecha_limite=fecha_limite, creado_por=user, **responsables), "EM_MES_ABRIR")
+            return _guardar(user, PeriodoEmpleadoMes(mes=mes, categoria=categoria, fecha_limite=fecha_limite, creado_por=user, **responsables), "EM_MES_ABRIR")
     except IntegrityError as exc:
-        if PeriodoEmpleadoMes.objects.filter(mes=mes).exists():
-            raise ValidationError("Ya existe un periodo para este mes.") from exc
+        if PeriodoEmpleadoMes.objects.filter(mes=mes, categoria=categoria).exists():
+            raise ValidationError("Ya existe este reconocimiento para este mes.") from exc
         raise
 
 
@@ -144,9 +160,12 @@ def abrir_periodo(user, mes, fecha_limite=None):
 def postular(user, periodo_id, empleado_id):
     periodo = PeriodoEmpleadoMes.objects.select_for_update().get(pk=periodo_id)
     _abierto(periodo)
-    empleado = _equipo(user, periodo).filter(pk=empleado_id).first()
+    empleado = _equipo(user, periodo).select_for_update(of=("self",)).filter(pk=empleado_id).first()
     if empleado is None:
         raise PermissionDenied("Solo puedes postular colaboradores activos de tu equipo autorizado.")
+    # El bloqueo de la persona serializa postulaciones entre categorías del mismo mes.
+    if EvaluacionEmpleadoMes.objects.filter(periodo__mes=periodo.mes, empleado=empleado).exists():
+        raise ValidationError("El colaborador ya está postulado en un reconocimiento de este mes.")
     if periodo.evaluaciones.filter(departamento_snapshot=empleado.departamento).count() >= 2:
         raise ValidationError("Ya existen dos postulaciones para este departamento.")
     return _guardar(user, EvaluacionEmpleadoMes(periodo=periodo, empleado=empleado, evaluador=user, nombre_snapshot=empleado.nombre, codigo_snapshot=empleado.codigo, puesto_snapshot=puesto_presentacion(empleado, etiquetas_puestos()), departamento_snapshot=empleado.departamento), "EM_MES_POSTULAR")
@@ -237,7 +256,7 @@ def elegir(user, periodo_id, evaluacion_id, motivo, version):
     if periodo.ganador_id:
         raise ValidationError("La decisión ya está cerrada.")
     evaluaciones = list(periodo.evaluaciones.select_for_update())
-    if len(evaluaciones) != 4 or any(sum(e.departamento_snapshot == dep for e in evaluaciones) != 2 for dep in DEPARTAMENTOS) or any(e.estado != "enviada" or not e.completa for e in evaluaciones):
+    if not listo_para_elegir(periodo, evaluaciones):
         raise ValidationError("Se requieren dos evaluaciones completas y enviadas por cada departamento.")
     ganador = next((e for e in evaluaciones if e.pk == evaluacion_id), None)
     if ganador is None or ganador.recomienda is not True:

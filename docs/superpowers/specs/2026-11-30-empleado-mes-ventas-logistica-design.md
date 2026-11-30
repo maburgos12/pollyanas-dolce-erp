@@ -34,7 +34,7 @@ El Túnel 2; Guamúchil 3; Plaza Las Glorias 2; Leyva 3; Plaza Nío 1; Bamoa 3;
 Sinaloa de Leyva 3. Total 30. CEDIS es la sucursal 10, código `CEDIS`, y tiene cero
 colaboradores de este grupo. Matriz y CEDIS son registros distintos.
 
-## Diseño propuesto para implementar
+## Diseño aprobado para implementar
 
 Extender el módulo existente de RRHH, sin crear otro padrón ni otra aplicación.
 Cuatro reconocimientos mensuales independientes:
@@ -93,10 +93,13 @@ OCR delegada por los cambios de alcance de datos y concurrencia. PR borrador,
 CI `test` del SHA vigente, integración y despliegue según autorización aplicable,
 lectura del consumidor real y cierre de recursos propios.
 
-## Estado de esta entrega de diseño
+## Estado de implementación
 
-Distribución y contratos actuales revisados en solo lectura. No se ha modificado
-aplicación, esquema ni dato operativo; no hay Docker, puerto ni volumen propios.
-La ficha de fuentes asociada distingue evidencia productiva del inventario local
-todavía pendiente. Diseño pendiente de revisión de Mauricio antes de escribir el
-plan y ejecutar la implementación, conforme a la habilidad brainstorming.
+Mauricio aprobó el diagrama de cuatro reconocimientos con «correcto».
+Implementación en rama propia: categorías, evaluadores, separación y exclusión
+mensual de candidaturas; migración aditiva preserva alcance de periodos previos.
+Pruebas locales de servicio/HTTP/concurrencia/migración y contrato de acciones:
+39 casos aprobados; PWA y presentación compartida: 15 casos aprobados.
+PostgreSQL 16 propio, sin modificaciones del padrón ni datos operativos.
+Revisión, navegador, CI e integración se registran en la evidencia de la tarea;
+no se presenta esta especificación como recibo de despliegue.

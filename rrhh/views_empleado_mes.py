@@ -4,14 +4,16 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count, Q
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 from core.models import AuditLog
 from . import forms_empleado_mes as forms
 from . import services_empleado_mes as service
-from .models import AsistenciaEmpleado, IncidenciaAsistencia
+from .models import AsistenciaEmpleado, IncidenciaAsistencia, Empleado
 from .models_empleado_mes import SECCIONES
 
 
@@ -35,6 +37,20 @@ def _error(form, error):
     form.add_error(None, " ".join(error.messages))
 
 
+def _guardado(request, vista, pk, mensaje, fragmento):
+    destino = reverse(vista, args=[pk]) + "#" + fragmento
+    if "application/json" in request.headers.get("Accept", ""):
+        return JsonResponse({"ok": True, "toast": {"type": "success", "message": mensaje}, "redirect": destino, "reload": True})
+    messages.success(request, mensaje)
+    return redirect(destino)
+
+
+def _error_progresivo(request, form):
+    if "application/json" in request.headers.get("Accept", ""):
+        mensaje = "; ".join(f"{form.fields[campo].label}: {error}" if campo in form.fields else str(error) for campo, errores in form.errors.items() for error in errores)
+        return JsonResponse({"ok": False, "toast": {"type": "error", "message": mensaje, "persistent": True}}, status=400)
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
@@ -51,8 +67,10 @@ def periodos(request):
             except ValidationError as exc:
                 _error(form, exc)
             else:
-                messages.success(request, "Periodo abierto. Las jefaturas ya pueden postular a sus equipos.")
-                return redirect("rrhh:empleado_mes_detalle", pk=p.pk)
+                return _guardado(request, "rrhh:empleado_mes_detalle", p.pk, "Periodo abierto. Las jefaturas ya pueden postular a sus equipos.", "reconocimiento")
+        error = _error_progresivo(request, form)
+        if error is not None:
+            return error
     return render(request, "rrhh/empleado_mes/periodos.html", {"periodos": service.periodos_visibles(request.user).order_by("-mes"), "form": form, "gestiona": gestiona})
 
 
@@ -95,7 +113,7 @@ def detalle(request, pk):
             try:
                 if action == "postular":
                     e = service.postular(request.user, periodo.pk, d["empleado"].pk)
-                    return redirect("rrhh:empleado_mes_evaluacion", pk=e.pk)
+                    return _guardado(request, "rrhh:empleado_mes_evaluacion", e.pk, "Candidato postulado. Completa su evaluación.", "evaluacion")
                 if action == "elegir":
                     service.elegir(request.user, periodo.pk, d["evaluacion"].pk, d["motivo"], d["version"])
                 elif action == "premio":
@@ -107,17 +125,20 @@ def detalle(request, pk):
             except ValidationError as exc:
                 _error(form, exc)
             else:
-                messages.success(request, "Cambio registrado en el historial.")
-                return redirect("rrhh:empleado_mes_detalle", pk=periodo.pk)
+                return _guardado(request, "rrhh:empleado_mes_detalle", periodo.pk, "Cambio registrado en el historial.", "reconocimiento")
+        error = _error_progresivo(request, form)
+        if error is not None:
+            return error
     evaluaciones = list(qs)
     grupos = []
-    for dep, nombre in [("PRODUCCION", "Producción"), ("ADMINISTRACION", "Administración")]:
+    nombres = dict(Empleado.DEP_CHOICES)
+    for dep in periodo.departamentos:
         filas = [e for e in evaluaciones if e.departamento_snapshot == dep]
-        if service.puede_ver_todo(request.user) or filas or request.user.pk == getattr(periodo, "evaluador_produccion_id" if dep == "PRODUCCION" else "evaluador_administracion_id"):
-            grupos.append({"nombre": nombre, "filas": filas, "enviadas": sum(e.estado == "enviada" for e in filas)})
+        if service.puede_ver_todo(request.user) or filas or request.user.pk == getattr(periodo, "evaluador_" + dep.lower() + "_id"):
+            grupos.append({"nombre": nombres[dep], "filas": filas, "enviadas": sum(e.estado == "enviada" for e in filas)})
     ganador = periodo.ganador if service.puede_ver_todo(request.user) or any(e.pk == periodo.ganador_id for e in evaluaciones) else None
     historial = _historial("rrhh.PeriodoEmpleadoMes", periodo.pk) if service.puede_ver_todo(request.user) else []
-    return render(request, "rrhh/empleado_mes/detalle.html", {"periodo": periodo, "grupos": grupos, "forms": forms_by_action, "gestiona": gestiona, "ganador": ganador, "ver_todo": service.puede_ver_todo(request.user), "puede_postular": opciones.exists() and not periodo.ganador_id and not periodo.plazo_vencido, "historial": historial, "listo": len(evaluaciones) == 4 and all(e.estado == "enviada" for e in evaluaciones), "vencido": periodo.plazo_vencido, "fin_mes": periodo.mes.replace(day=monthrange(periodo.mes.year, periodo.mes.month)[1])})
+    return render(request, "rrhh/empleado_mes/detalle.html", {"periodo": periodo, "grupos": grupos, "forms": forms_by_action, "gestiona": gestiona, "ganador": ganador, "ver_todo": service.puede_ver_todo(request.user), "puede_postular": opciones.exists() and not periodo.ganador_id and not periodo.plazo_vencido, "historial": historial, "listo": service.listo_para_elegir(periodo, evaluaciones), "vencido": periodo.plazo_vencido, "fin_mes": periodo.mes.replace(day=monthrange(periodo.mes.year, periodo.mes.month)[1])})
 
 
 @login_required
@@ -143,8 +164,7 @@ def evaluacion(request, pk):
                 except ValidationError as exc:
                     _error(devolver_form, exc)
                 else:
-                    messages.success(request, "Evaluación devuelta. Si venció el plazo, amplíalo para permitir la corrección.")
-                    return redirect("rrhh:empleado_mes_evaluacion", pk=e.pk)
+                    return _guardado(request, "rrhh:empleado_mes_evaluacion", e.pk, "Evaluación devuelta. Si venció el plazo, amplíalo para permitir la corrección.", "evaluacion")
         elif action in {"guardar", "enviar"}:
             if e.evaluador_id != request.user.pk or service.puede_ver_todo(request.user):
                 raise PermissionDenied
@@ -155,10 +175,12 @@ def evaluacion(request, pk):
                 except ValidationError as exc:
                     _error(form, exc)
                 else:
-                    messages.success(request, "Evaluación enviada a RRHH." if action == "enviar" else "Borrador guardado.")
-                    return redirect("rrhh:empleado_mes_evaluacion", pk=e.pk)
+                    return _guardado(request, "rrhh:empleado_mes_evaluacion", e.pk, "Evaluación enviada a RRHH." if action == "enviar" else "Borrador guardado.", "evaluacion")
         else:
             raise PermissionDenied
+        error = _error_progresivo(request, devolver_form if action == "devolver" else form)
+        if error is not None:
+            return error
     if form.is_bound and not editable:
         for field in form.fields.values():
             field.widget.attrs["disabled"] = True

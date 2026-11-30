@@ -48,7 +48,7 @@ Grafo consultado de otro worktree del ERP: no devolvió símbolos suficientes pa
 estos servicios; no acredita el SHA actual. Se verificó el código local vigente
 de modelos, catálogo, organización y empleado del mes con lecturas acotadas.
 
-Pendiente de implementación: `inventario_fuentes_datos --term empleado --term
+Inventario ejecutado: `inventario_fuentes_datos --term empleado --term
 evaluacion --term reconocimiento --term logistica` en PostgreSQL 16 propio y
 registrado. El inventario local solo acredita metadatos; no sustituye esta lectura
 de cobertura productiva. Revalidar adscripciones antes de la verificación final.
