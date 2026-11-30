@@ -46,11 +46,9 @@ def validate_reply(text, result):
         raise ValueError('invalid_output')
     for group in groups:
         if (not isinstance(group, dict) or set(group) != {'days', 'clause'}
-                or any(not isinstance(s, str) or not 1 <= len(s.strip()) <= 240 for s in group.values())
-                or normalized(group['clause']) not in source
-                or not re.search(rf'(?<!\w){re.escape(normalized(group["days"]))}(?!\w)',
-                                 normalized(group['clause']))):
+                or any(not isinstance(s, str) or not 1 <= len(s.strip()) <= 240 for s in group.values())):
             raise ValueError('invalid_output')
+        source_span(source, normalized(group['clause']), normalized(group['days']))
 
 
 def day_set(text):
@@ -101,6 +99,37 @@ def window_from_clause(clause):
     ]}
 
 
+def source_span(source, clause, label):
+    clauses = list(re.finditer(rf'(?<!\w){re.escape(clause)}(?!\w)', source))
+    labels = list(re.finditer(rf'(?<!\w){re.escape(label)}(?!\w)', source))
+    direct = [(c.start(), c.end()) for c in clauses
+              if any(c.start() <= d.start() and d.end() <= c.end() for d in labels)]
+    if len(direct) == 1:
+        return direct[0]
+    if not direct:
+        # Match complete source clock tokens even if the model omits connecting words.
+        clocks = list(CLOCK.finditer(source))
+        pair = [m.groups() for m in CLOCK.finditer(clause)]
+        if len(pair) == 2 and not CLOSED.search(clause):
+            anchors = [(first.start(), last.end()) for first, last in zip(clocks, clocks[1:])
+                       if [first.groups(), last.groups()] == pair]
+        elif not pair and CLOSED.search(clause):
+            anchors = [m.span() for m in CLOSED.finditer(source)]
+        else:
+            anchors = []
+        candidates = set()
+        for (left, right), day in product(anchors, labels):
+            start, end = min(left, day.start()), max(right, day.end())
+            span = source[start:end]
+            if (day_set(span) == day_set(label)
+                    and [m.groups() for m in CLOCK.finditer(span)] == pair
+                    and bool(CLOSED.search(span)) == bool(CLOSED.search(clause))):
+                candidates.add((start, end))
+        if len(candidates) == 1:
+            return candidates.pop()
+    raise ValueError('invalid_output')
+
+
 def compile_reply(text, result):
     validate_reply(text, result)
     source = normalized(text)
@@ -109,11 +138,15 @@ def compile_reply(text, result):
     spans, exceptions, default, covered = [], [], None, set()
     for group in result['groups']:
         clause, label = (normalized(group[key]) for key in ('clause', 'days'))
-        start = source.find(clause)
-        end = start + len(clause)
-        if source.find(clause, start + 1) != -1 or any(start < right and left < end for left, right in spans):
+        start, end = source_span(source, clause, label)
+        if any(start < right and left < end for left, right in spans):
             raise ValueError('No pude distinguir los bloques semanales del mensaje.')
         spans.append((start, end))
+        if any(clock.start() < end and start < clock.end()
+               and not (start <= clock.start() and clock.end() <= end)
+               for clock in CLOCK.finditer(source)):
+            raise ValueError('No pude confirmar el indicador de a. m. o p. m. de una hora.')
+        clause = source[start:end]
         days = day_set(label)
         if not days or days != day_set(clause) or set(DAY.findall(label)) != set(DAY.findall(clause)):
             raise ValueError('No pude confirmar los días de uno de los bloques semanales.')

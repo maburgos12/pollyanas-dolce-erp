@@ -34,3 +34,28 @@ class WeeklyHoursTests(TestCase):
         rules = compile_reply(text, reply)
         self.assertEqual(rules[0][0], list(range(6)))
         self.assertEqual(rules[1], ([6], {'closed_all_day': True, 'time_windows': []}))
+
+    def test_blocks_cannot_be_paired_across_other_days_or_drop_meridiem(self):
+        cases = (
+            ('Leyva lunes 09:00 a 19:00 y domingo 10:00 a 18:00',
+             [{'days': 'domingo', 'clause': '09:00 a 19:00'},
+              {'days': 'lunes', 'clause': '10:00 a 18:00'}]),
+            ('Leyva todos los días 9:00 a 7:30 am',
+             [{'days': 'todos los días', 'clause': '9:00 a 7:30'}]),
+        )
+        for text, groups in cases:
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                compile_reply(text, {'branch': 'Leyva', 'groups': groups})
+
+
+    def test_model_can_omit_connecting_words_without_changing_the_source_hours(self):
+        text = 'Matriz de lunes a jueves de 8 am a 6 pm, viernes de 10 am a 4 pm y los domingos cerrado'
+        groups = [
+            {'days': 'lunes a jueves', 'clause': 'lunes a jueves 8 am a 6 pm'},
+            {'days': 'viernes', 'clause': 'viernes 10 am a 4 pm'},
+            {'days': 'domingos', 'clause': 'domingos cerrado'},
+        ]
+        rules = compile_reply(text, {'branch': 'Matriz', 'groups': groups})
+        self.assertEqual([days for days, _ in rules], [[0, 1, 2, 3], [4], [6]])
+        self.assertEqual(rules[0][1]['time_windows'], [{'open': '08:00', 'close': '18:00'}])
+        self.assertTrue(rules[2][1]['closed_all_day'])

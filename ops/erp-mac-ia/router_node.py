@@ -82,12 +82,13 @@ def weekly_hours_prompt(text):
               "properties": {"branch": {"type": ["string", "null"]},
                              "groups": {"type": "array", "items": group, "maxItems": 7}}}
     prompt = (
-        "Extrae un horario semanal recurrente de una sola sucursal en JSON. "
-        "branch copia el nombre literal. Un grupo por franja o cierre, incluida la franja general y cada excepción. "
-        "days copia las palabras exactas que nombran los días del grupo. "
-        "clause copia un fragmento continuo que contenga days y las dos horas o cierre de ese mismo grupo. "
-        "Los fragmentos no deben solaparse. Copia las horas tal como aparecen, sin convertir ni completar nada. "
-        'Si faltan la sucursal o los días, o no es horario recurrente, devuelve {"branch":null,"groups":[]}.'
+        "Extrae en JSON el horario semanal de una sucursal. Copia su nombre en branch. "
+        "En groups haz un elemento por horario o cierre. days copia los días de ese elemento. "
+        "clause contiene SOLO las palabras de ese horario, copiadas literalmente y en el mismo orden. "
+        "Cada clause debe ser el fragmento más corto que incluye sus días y su horario. "
+        "No copies ninguna palabra de otro elemento. Ejemplo: «Centro 8 a 17 diario y viernes 9 a 15» "
+        "devuelve dos clauses: «8 a 17 diario» y «viernes 9 a 15». "
+        "Si no hay sucursal o días semanales, branch es null y groups vacío."
     )
     return prompt + "\nSolicitud: " + text, schema
 

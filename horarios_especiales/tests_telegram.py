@@ -494,8 +494,8 @@ Seguimos atendiendo sus pedidos con el gusto de siempre dentro de este horario. 
         local_router.finish(job['id'], job['lease'], result={
             'branch': 'Leyva',
             'groups': [
-                {'days': 'todos los días', 'clause': 'Leyva es de 9:00 a 7:30 todos los días'},
-                {'days': 'domingo', 'clause': 'domingo 10:00 a 6:00'},
+                {'days': 'todos los días', 'clause': '9:00 a 7:30'},
+                {'days': 'domingo', 'clause': '10:00 a 6:00'},
             ],
         })
 
