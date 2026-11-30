@@ -1,5 +1,6 @@
 import json
 import threading
+from contextlib import nullcontext
 from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
@@ -62,6 +63,12 @@ class CargaPointErpColaTests(TestCase):
     def test_cambio_de_fecha_en_espera_no_importa_otro_dia(self):
         with patch("logistica.tasks.actualizar_carga_point_repartidor.apply_async"):
             response = self.client.post(self.url, {"action": "sync_carga_point"}, HTTP_ACCEPT="application/json")
+        with (
+            patch("logistica.tasks.point_account_session_lock", return_value=nullcontext(False)),
+            patch.object(actualizar_carga_point_repartidor, "apply_async") as enqueue,
+        ):
+            actualizar_carga_point_repartidor.run(job_id=response.json()["solicitud_id"])
+        enqueue.assert_called_once()
         self.ruta.fecha_ruta -= timedelta(days=1)
         self.ruta.save(update_fields=["fecha_ruta"])
         with patch("logistica.services_carga_ruta.OpenTransferSyncService") as point:
@@ -70,6 +77,21 @@ class CargaPointErpColaTests(TestCase):
         job = PointSyncJob.objects.get(pk=response.json()["solicitud_id"])
         self.assertEqual(job.status, "FAILED")
         self.assertIn("fecha cambiaron", job.error_message)
+
+    def test_fallo_al_reencolar_se_registra_sin_dejar_la_solicitud_pendiente(self):
+        with patch.object(actualizar_carga_point_repartidor, "apply_async"):
+            response = self.client.post(self.url, {"action": "sync_carga_point"}, HTTP_ACCEPT="application/json")
+        with (
+            patch("logistica.tasks.point_account_session_lock", return_value=nullcontext(False)),
+            patch.object(actualizar_carga_point_repartidor, "apply_async", side_effect=ConnectionError),
+            patch("logistica.services_carga_ruta.OpenTransferSyncService") as point,
+        ):
+            actualizar_carga_point_repartidor.run(job_id=response.json()["solicitud_id"])
+        point.assert_not_called()
+        job = PointSyncJob.objects.get(pk=response.json()["solicitud_id"])
+        self.assertEqual(job.status, "FAILED")
+        self.assertIsNotNone(job.finished_at)
+        self.assertTrue(job.error_message)
 
     def test_cambio_de_punto_con_mismo_orden_no_actualiza_otra_planeacion(self):
         from logistica.models import PuntoLogistico
@@ -109,7 +131,41 @@ class CargaPointContencionTests(TransactionTestCase):
         fixtures.PersistenciaCargaSucursalTests.setUp(self)
         UserModuleAccess.objects.create(user=self.jefe, module="logistica", access="manage")
 
-    def test_erp_y_app_esperan_el_candado_real_y_permiten_guardar_sin_tocar_capturas(self):
+    def test_candado_ocupado_devuelve_solicitud_a_cola_sin_retener_worker_ni_renovar_vigencia(self):
+        from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID
+        from logistica.services_carga_ruta import VIGENCIA_SYNC_CARGA_REPARTIDOR
+        job = PointSyncJob.objects.create(
+            job_type="transfers", triggered_by=self.user,
+            parameters={"mode": "logistica_carga_repartidor", "ruta_id": self.ruta.pk},
+        )
+        started = timezone.now() - VIGENCIA_SYNC_CARGA_REPARTIDOR + timedelta(seconds=2)
+        PointSyncJob.objects.filter(pk=job.pk).update(started_at=started)
+
+        def worker():
+            close_old_connections()
+            try:
+                actualizar_carga_point_repartidor.run(job_id=job.pk)
+            finally:
+                connection.close()
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
+        try:
+            with patch.object(actualizar_carga_point_repartidor, "apply_async") as enqueue:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(worker).result(timeout=5)
+            job.refresh_from_db()
+            self.assertEqual(job.status, "PENDING", job.error_message)
+            self.assertIsNone(job.finished_at)
+            self.assertEqual(job.started_at, started)
+            enqueue.assert_called_once()
+            self.assertEqual(enqueue.call_args.kwargs["kwargs"], {"job_id": job.pk})
+            self.assertEqual(enqueue.call_args.kwargs["expires"], started + VIGENCIA_SYNC_CARGA_REPARTIDOR)
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
+
+    def test_erp_y_app_reencolan_y_luego_permiten_guardar_sin_tocar_capturas(self):
         from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID
         point = fixtures.GuardarCargaSucursalTests.asociar_point(self, self.linea, enviada=True, sent="10")
         # Captura y entrega previas de una parada anterior al CEDIS actual.
@@ -148,18 +204,25 @@ class CargaPointContencionTests(TransactionTestCase):
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_lock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
             try:
-                with patch("logistica.services_carga_ruta.OpenTransferSyncService") as service:
+                with (
+                    patch("logistica.services_carga_ruta.OpenTransferSyncService") as service,
+                    patch.object(actualizar_carga_point_repartidor, "apply_async") as enqueue,
+                ):
                     service.return_value.sync_open_transfers.return_value = sync_job
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         future = pool.submit(worker)
                         try:
                             self.assertTrue(attempted.wait(3), "El worker debe intentar el candado ocupado de otra conexión")
-                            self.assertFalse(future.done())
+                            future.result(timeout=3)
                             service.return_value.sync_open_transfers.assert_not_called()
+                            enqueue.assert_called_once()
+                            job.refresh_from_db()
+                            self.assertEqual(job.status, "PENDING")
                         finally:
                             with connection.cursor() as cursor:
                                 cursor.execute("SELECT pg_advisory_unlock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
                         future.result(timeout=10)
+                    actualizar_carga_point_repartidor.run(job_id=job.pk)
                     self.assertEqual(service.return_value.sync_open_transfers.call_count, 2)
             finally:
                 with connection.cursor() as cursor:

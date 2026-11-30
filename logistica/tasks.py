@@ -101,10 +101,19 @@ def actualizar_carga_point_repartidor(*, job_id):
     try:
         ruta = RutaEntrega.objects.get(pk=job.parameters["ruta_id"])
         vence_en = job.started_at + VIGENCIA_SYNC_CARGA_REPARTIDOR
-        espera = max(0, (vence_en - timezone.now()).total_seconds())
-        with point_account_session_lock(wait=True, timeout_seconds=espera) as adquirido:
-            if not adquirido or timezone.now() >= vence_en:
+        with point_account_session_lock(wait=False) as adquirido:
+            if timezone.now() >= vence_en:
                 raise ValidationError(ERROR_SYNC_CARGA_VENCIDA)
+            if not adquirido:
+                # Un despliegue puede retener Point mientras espera la salida del worker.
+                solicitudes.filter(status=PointSyncJob.STATUS_RUNNING).update(
+                    status=PointSyncJob.STATUS_PENDING, updated_at=timezone.now(),
+                )
+                actualizar_carga_point_repartidor.apply_async(
+                    kwargs={"job_id": job.pk}, countdown=3, expires=vence_en,
+                    retry=True, retry_policy={"max_retries": 0},
+                )
+                return
             desde_erp = job.parameters.get("origen") == "erp"
             if desde_erp and not isinstance(job.parameters.get("contexto"), dict):
                 raise ValidationError("Falta el contexto de la carga. Solicita una nueva actualización.")
