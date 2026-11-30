@@ -150,7 +150,7 @@ class VerificacionClimaTests(TestCase):
         self.persona.save(update_fields=["respondio"])
         self.client.force_login(self.admin)
         detalle = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
-        self.assertContains(detalle, "Registro anterior; identidad sin verificar")
+        self.assertContains(detalle, "Formulario recibido · autoría por confirmar")
         self.assertNotContains(detalle, "valor privado")
 
     def test_pausa_no_publica_resultados_ni_permite_reabrir_desde_boton_antiguo(self):

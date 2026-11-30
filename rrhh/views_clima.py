@@ -196,8 +196,12 @@ def detalle_clima(request, pk):
     entrega_resumen = Counter(a.entrega_estado for a in avisos.values() if a.estado == "ENVIADO")
     sin_intento = sum(p.autorizacion_vigente and not p.respondio and p.pk not in avisos for p in participantes)
     respondieron = len(participantes) - cobertura["total"]
+    registros_anteriores = sum(p.respondio and not p.respuesta_ref_cifrada for p in participantes)
     porcentaje_avance = round(respondieron * 100 / len(participantes)) if participantes else 0
-    seguimiento = sorted(participantes, key=lambda persona: (persona.respondio, persona.nombre))
+    seguimiento = sorted(participantes, key=lambda persona: (
+        0 if not persona.respondio else 1 if not persona.respuesta_ref_cifrada else 2,
+        persona.nombre,
+    ))
     respuestas = list(campana.respuestas.filter(excluida_de_resultados=False).values("departamento", "respuestas"))
     # No publicar un desglose que permita deducir el grupo pequeño por diferencia.
     areas = {}
@@ -234,6 +238,7 @@ def detalle_clima(request, pk):
         "participantes": participantes,
         "cobertura": cobertura,
         "respondieron": respondieron,
+        "registros_anteriores": registros_anteriores,
         "pendientes_respuesta": len(participantes) - respondieron,
         "seguimiento": seguimiento,
         "disputas_pendientes": list(DisputaAccesoClima.objects.filter(
