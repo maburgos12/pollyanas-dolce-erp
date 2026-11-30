@@ -14,7 +14,18 @@ no requieren desplegar ni reiniciar la aplicación por sí solos.
 La fuente ejecutable es `.github/workflows/ci.yml`: Python 3.12, PostgreSQL 16 y
 Redis 7 en la prueba específica de recuperación. `checks` conserva comprobaciones
 Django, migraciones, contratos de respaldos/ciclo de trabajo y service worker real.
-`recipe-recovery` prueba recuperación de la cola. Cuatro jobs `suite` descubren
+`recipe-recovery` prueba recuperación de la cola de recetas y de carga Point.
+La prueba `scripts/verify_logistica_point_recovery.py` usa PostgreSQL, Redis y
+Celery prefork reales: retiene el candado Point, exige que el worker termine warm
+en menos de 15 segundos, coteja identidad y vencimiento de la solicitud en el
+broker y verifica su reanudación y validación de contexto con otro worker.
+Usa una ruta sintética sin actor; no consulta Point ni guarda capturas/entregas
+operativas. Conserva logs y resultado como artefacto `point-worker-recovery`.
+Su fallo bloquea `recipe-recovery`, el check obligatorio `test` y, por tanto,
+la integración/publicación por Software Factory. No se permite omitirla o aceptar
+un resultado de otro SHA. Esto cubre la regresión de candado durante el relevo;
+no sustituye la verificación operativa con Point real después de una corrección.
+Cuatro jobs `suite` descubren
 la suite completa, sin etiquetas ni filtros. El gate obligatorio `test` exige que
 todos terminen correctamente y coteja los inventarios completos: ni una prueba
 omitida, duplicada ni un perfil distinto entre shards permite aprobarlo.

@@ -65,6 +65,18 @@ jobs:
         run: python manage.py migrate --noinput
       - name: Prove recipe crash recovery and queue isolation
         run: python scripts/verify_catalog_worker_recovery.py
+      - name: Prove Point load request survives lease and warm shutdown
+        env:
+          POINT_WORKER_PROOF: "1"
+        run: python scripts/verify_logistica_point_recovery.py
+      - name: Preserve Point warm shutdown evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: point-worker-recovery
+          path: /tmp/point-proof-*/
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve worker failure evidence
         if: failure()
         uses: actions/upload-artifact@v4
