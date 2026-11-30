@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from core.models import Sucursal, sucursales_operativas
@@ -24,6 +25,21 @@ def split_branch_tokens(raw_segment: str) -> list[str]:
             if token:
                 chunks.append(token)
     return list(dict.fromkeys(chunks))
+
+
+def named_branch_ids(text, *, reference_date):
+    """Keep full catalog names over shorter names contained in the same mention."""
+    branches = sucursales_operativas(reference_date=reference_date)
+    names = [(pk, normalize_text(value)) for pk, code, name in branches.values_list('pk', 'codigo', 'nombre')
+             for value in (code, name)]
+    names.extend(SucursalAlias.objects.filter(is_active=True, sucursal__in=branches)
+                 .values_list('sucursal_id', 'alias_normalizado'))
+    source = normalize_text(text)
+    matches = {(m.start(), m.end(), pk) for pk, name in names if name
+               for m in re.finditer(rf'(?<!\w){re.escape(name)}(?!\w)', source)}
+    return {pk for start, end, pk in matches if not any(
+        left <= start and end <= right and right - left > end - start for left, right, _ in matches
+    )}
 
 
 def resolve_branch_token(token: str, *, reference_date=None) -> tuple[list[BranchResolution], list[str]]:
