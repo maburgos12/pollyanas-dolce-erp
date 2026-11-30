@@ -479,6 +479,56 @@ Seguimos atendiendo sus pedidos con el gusto de siempre dentro de este horario. 
         self.assertEqual(draft.request.status, 'BORRADOR')
         self.assertEqual(draft.nonce, '')
 
+    def test_local_ai_previews_original_weekly_instruction_for_one_branch(self):
+        from django.core.management import call_command
+        from orquestacion.services import local_router
+
+        local_router.configure(enabled=True)
+        call_command('configure_hours_reasoning', 'enable')
+        text = 'Leyva es de 9:00 a 7:30 todos los días y domingo 10:00 a 6:00'
+        client = FakeTelegram([self.update(text)])
+        poll_once(self.config, client)
+        job = local_router.claim('mac_ia')
+        self.assertEqual(job['data']['mode'], 'weekly')
+        self.assertEqual(job['data']['text'], text)
+        local_router.finish(job['id'], job['lease'], result={
+            'branch': 'Leyva',
+            'groups': [
+                {'days': 'todos los días', 'clause': '9:00 a 7:30'},
+                {'days': 'domingo', 'clause': '10:00 a 6:00'},
+            ],
+        })
+
+        poll_once(self.config, client)
+        poll_once(self.config, client)
+
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW', row.receipt)
+        self.assertIsNone(row.request.approved_at)
+        payload = row.request.canonical_payload
+        self.assertEqual([location['branch_code'] for location in payload['locations']], ['LEYVA'])
+        self.assertEqual([(r['kind'], r['weekdays'], r['time_windows']) for r in payload['rules']], [
+            ('weekly', [0, 1, 2, 3, 4, 5], [{'open': '09:00', 'close': '19:30'}]),
+            ('weekly', [6], [{'open': '10:00', 'close': '18:00'}]),
+        ])
+        self.assertEqual(sum('reply_markup' in sent for sent in client.sent), 1)
+
+    def test_weekly_ai_cannot_substitute_leyva_for_sinaloa_de_leyva(self):
+        from horarios_especiales.services.telegram_reasoning import weekly_schedule
+
+        SucursalAlias.objects.create(alias='Sinaloa de Leyva', sucursal=self.branches['SINALOA_LEYVA'])
+        text = 'Sinaloa de Leyva entre semana de 9 a 7 y fines de semana de 10 a 6'
+        result = {'branch': 'Leyva', 'groups': [
+            {'days': 'entre semana', 'clause': 'entre semana de 9 a 7'},
+            {'days': 'fines de semana', 'clause': 'fines de semana de 10 a 6'},
+        ]}
+        with self.assertRaisesMessage(ValueError, 'Indica su nombre completo'):
+            weekly_schedule(STAMP, text, result)
+        result['branch'] = 'Sinaloa de Leyva'
+        ids, rules = weekly_schedule(STAMP, text, result)
+        self.assertEqual(ids, [self.branches['SINALOA_LEYVA'].pk])
+        self.assertEqual([rule['weekdays'] for rule in rules], [list(range(5)), [5, 6]])
+
     def test_complex_first_notice_is_interpreted_with_dated_exceptions(self):
         from django.core.management import call_command
         from orquestacion.services import local_router

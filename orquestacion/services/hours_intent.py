@@ -3,6 +3,7 @@ import re
 from datetime import date, timedelta
 
 from unidecode import unidecode
+from . import weekly_hours
 
 AGENT = "telegram_hours"
 KIND = "hours_draft_edit"
@@ -11,7 +12,8 @@ INITIAL_WAIT = timedelta(minutes=6)
 
 
 def validate_input(data):
-    if set(data) not in ({"text", "draft"}, {"text", "draft", "mode", "windows"}) or data.get("mode", "initial") != "initial":
+    if (set(data) not in ({"text", "draft"}, {"text", "draft", "mode", "windows"})
+            or data.get("mode", "initial") not in ("initial", "weekly")):
         raise ValueError("invalid_fields")
     for key, limit in (("text", 800), ("draft", 1600)):
         value = data[key]
@@ -20,6 +22,8 @@ def validate_input(data):
             raise ValueError("invalid_text")
     windows = data.get("windows", [])
     if not isinstance(windows, list) or len(windows) > 10:
+        raise ValueError("invalid_fields")
+    if data.get("mode") == "weekly" and (windows or not weekly_hours.weekly_candidate(data["text"])):
         raise ValueError("invalid_fields")
     for value in windows:
         if initial_window(value)['closed_all_day']:
@@ -37,6 +41,9 @@ def replacement_dates(detail):
 
 
 def validate_output(data, result):
+    if data.get("mode") == "weekly":
+        weekly_hours.validate_reply(data["text"], result)
+        return
     if data.get("mode") == "initial":
         validate_initial_output(result)
         allowed = set(data['windows']) | {'closed', None}
