@@ -173,6 +173,26 @@ class TelegramHoursTests(TestCase):
                 self.assertEqual((rules[0]['kind'], rules[0]['start_date'], rules[0].get('end_date')), (kind, start, end))
         self.assertEqual(rules[0]['weekdays'], [0, 2])
 
+    @patch('horarios_especiales.services.telegram_reasoning.enabled', return_value=True)
+    def test_telegram_bare_plural_weekday_previews_only_named_branch(self, _enabled):
+        branch = self.branches['LAS_GLORIAS']
+        SucursalAlias.objects.create(sucursal=branch, alias='Plaza Las Glorias')
+        client = FakeTelegram([self.update('Plaza Las Glorias domingos de 10 am a 6 pm')])
+
+        poll_once(self.config, client)
+
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW', row.receipt)
+        self.assertIsNone(row.request.approved_at)
+        self.assertEqual([location['branch_id'] for location in row.request.canonical_payload['locations']], [branch.pk])
+        self.assertEqual(row.request.canonical_payload['rules'], [{
+            'kind': 'weekly', 'start_date': '2026-11-22', 'weekdays': [6],
+            'closed_all_day': False, 'time_windows': [{'open': '10:00', 'close': '18:00'}],
+        }])
+        self.assertEqual(len(client.sent), 1)
+        self.assertIn('NO aplicada', client.sent[0]['text'])
+        self.assertIn('10:00–18:00', client.sent[0]['text'])
+
 
     def test_one_preview_and_approval_for_notice_with_exceptions(self):
         from horarios_especiales.services.consumer_receipts import consumer_receipts

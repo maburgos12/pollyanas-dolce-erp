@@ -20,7 +20,6 @@ def parse_instruction(text, timestamp, *, strict_branches=False):
         raise ValueError(EXAMPLES)
     today = datetime.fromtimestamp(timestamp, ZoneInfo('America/Mazatlan')).date()
     remaining = normalize_text(text).strip(' .')
-    remaining = re.sub(r'\b(sabado|domingo)s\b', r'\1', remaining)
 
     def parse_day(value):
         if value in ('hoy', 'manana'):
@@ -40,12 +39,20 @@ def parse_instruction(text, timestamp, *, strict_branches=False):
         remaining = remaining[:window.start()]
     else:
         raise ValueError('Indica cerrado todo el día o apertura y cierre con am/pm o HH:MM. ' + EXAMPLES)
-    weekly = re.search(rf'\s+(?:todos los|cada)\s+((?:{"|".join(WEEKDAYS)})(?:\s*(?:,|y)\s*(?:{"|".join(WEEKDAYS)}))*)(?:\s+desde\s+({DATE}))?(?:\s+hasta\s+({DATE}))?$', remaining)
+    weekday = rf'(?:{"|".join(WEEKDAYS)}|sabados|domingos)'
+    weekly = re.search(
+        rf'\s+(?:(?:todos los|cada|los)\s+|(?=(?:sabados|domingos)\b))'
+        rf'({weekday}(?:\s*(?:,|y)\s*{weekday})*)'
+        rf'(?:\s+desde\s+({DATE}))?(?:\s+hasta\s+({DATE}))?$',
+        remaining,
+    )
+    if not weekly:
+        remaining = re.sub(r'\b(sabado|domingo)s\b', r'\1', remaining)
     period = re.search(rf'\s+del\s+({DATE})\s+al\s+({DATE})$', remaining)
     single = re.search(rf'\s+(?:el\s+)?(?:({"|".join(WEEKDAYS)})\s+)?({DATE})$', remaining)
     if weekly:
         start = parse_day(weekly[2]) if weekly[2] else today
-        rule.update(kind='weekly', start_date=start.isoformat(), weekdays=[i for i, day in enumerate(WEEKDAYS) if re.search(rf'\b{day}\b', weekly[1])])
+        rule.update(kind='weekly', start_date=start.isoformat(), weekdays=[i for i, day in enumerate(WEEKDAYS) if re.search(rf'\b{day}s?\b', weekly[1])])
         if weekly[3]:
             rule['end_date'] = parse_day(weekly[3]).isoformat()
         remaining = remaining[:weekly.start()]
