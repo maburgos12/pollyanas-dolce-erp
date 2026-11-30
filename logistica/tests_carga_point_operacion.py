@@ -100,15 +100,17 @@ class AlertaCargaPointTests(TestCase):
             job_type=PointSyncJob.JOB_TYPE_TRANSFERS,
             parameters={"mode": MODO_SYNC_CARGA_REPARTIDOR, "ruta_id": ruta.pk},
         )
+        ahora = timezone.now()
+        instantes = iter([ahora])
         with (
             patch("logistica.tasks.point_account_session_lock") as lock,
             patch("logistica.tasks.sincronizar_checklist_carga_desde_point") as sync,
+            patch("logistica.tasks.timezone.now", side_effect=lambda: next(instantes, ahora + timedelta(minutes=6))),
         ):
             lock.return_value.__enter__.return_value = False
             actualizar_carga_point_repartidor.run(job_id=job.pk)
 
-        self.assertTrue(lock.call_args.kwargs["wait"])
-        self.assertGreater(lock.call_args.kwargs["timeout_seconds"], 0)
+        self.assertFalse(lock.call_args.kwargs["wait"])
         sync.assert_not_called()
         job.refresh_from_db()
         self.assertEqual(job.status, PointSyncJob.STATUS_FAILED)
