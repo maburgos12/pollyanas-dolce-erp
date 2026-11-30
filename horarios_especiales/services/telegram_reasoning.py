@@ -9,18 +9,19 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from horarios_especiales.models import SucursalAlias, normalize_text
-from horarios_especiales.services.branch_resolution import resolve_branch_token
+from horarios_especiales.services.branch_resolution import named_branch_ids, resolve_branch_token
 from horarios_especiales.services.command_parser import MONTHS, _parse_time_value
 from horarios_especiales.services.google_projection import approved_rules
 from horarios_especiales.services.rules import indexed_branch_rules, projection_rank, rule_applies, validate_rule_payload
-from horarios_especiales.services.telegram_parser import WEEKDAYS
+from horarios_especiales.services.telegram_parser import WEEKDAYS, resolve_instruction_branches
 from orquestacion.models import AgentDefinition, AgentTask
-from orquestacion.services import hours_intent, local_router
+from orquestacion.services import hours_intent, local_router, weekly_hours
 
 CLARIFY = (
     'Tu borrador sigue pendiente y su botón está en pausa.'
 )
 INITIAL_CLARIFY = 'No pude preparar la vista previa. Confirma el periodo, las sucursales y los horarios.'
+WEEKLY_CLARIFY = 'No pude confirmar el horario semanal.'
 
 
 MONTH_LABELS = {**MONTHS, **dict(zip(
@@ -75,6 +76,8 @@ def queue(row, text, draft=None):
         if exceptions:
             schedule += '\nExcepciones que conserva el borrador:\n' + '\n'.join(exceptions)
         data = {'text': text, 'draft': schedule}
+    elif weekly_hours.weekly_candidate(text):
+        data = {'text': text, 'draft': 'Horario semanal de una sucursal', 'mode': 'weekly', 'windows': []}
     else:
         reference = datetime.fromtimestamp(row.payload['message']['date'], ZoneInfo('America/Mazatlan')).date()
         windows = set()
@@ -440,6 +443,18 @@ def initial_schedule(timestamp, data, result):
     return ids, preserve_approved_days(rules)
 
 
+def weekly_schedule(timestamp, text, result):
+    groups = weekly_hours.compile_reply(text, result)
+    start = datetime.fromtimestamp(timestamp, ZoneInfo('America/Mazatlan')).date()
+    ids = resolve_instruction_branches(normalize_text(result['branch']), start, strict_branches=True)
+    if len(ids) != 1 or named_branch_ids(text, reference_date=start) != set(ids):
+        raise ValueError('No pude confirmar una sola sucursal. Indica su nombre completo.')
+    return ids, [
+        {'kind': 'weekly', 'start_date': start.isoformat(), 'weekdays': days, **window}
+        for days, window in groups
+    ]
+
+
 @transaction.atomic
 def advance(row, config):
     from horarios_especiales.services import telegram_bot as bot
@@ -455,7 +470,12 @@ def advance(row, config):
                                    agent__code=hours_intent.AGENT, input_payload__kind=hours_intent.KIND).first()
     draft_id = row.receipt.get('draft_id')
     draft = draft_for(config, row) if draft_id else None
-    clarify = CLARIFY if draft else INITIAL_CLARIFY
+    if draft:
+        clarify = CLARIFY
+    elif task and task.input_payload.get('data', {}).get('mode') == 'weekly':
+        clarify = WEEKLY_CLARIFY
+    else:
+        clarify = INITIAL_CLARIFY
     expired = (not row.expires_at or row.expires_at <= timezone.now()) and not timely_result(task, row.expires_at)
     if (not enabled() or expired or draft_id and (not draft or draft.pk != draft_id
             or draft.revision != row.receipt['draft_revision']) or not task
@@ -467,7 +487,10 @@ def advance(row, config):
         try:
             data = task.input_payload['data']
             result = task.output_payload.get('result')
-            if data.get('mode') == 'initial' and draft is None:
+            if data.get('mode') == 'weekly' and draft is None:
+                ids, rules = weekly_schedule(row.payload['message']['date'], data['text'], result)
+                bot.build_preview(row, data['text'], config, actor, ids, rules, after=row.update_id)
+            elif data.get('mode') == 'initial' and draft is None:
                 timestamp = row.payload['message']['date']
                 ids, rules = initial_schedule(timestamp, data, result)
                 bot.build_preview(row, data['text'], config, actor, ids, rules, after=row.update_id)

@@ -75,6 +75,23 @@ def initial_hours_prompt(data):
     return prompt + "\nSolicitud: " + data["text"], schema
 
 
+def weekly_hours_prompt(text):
+    group = {"type": "object", "additionalProperties": False, "required": ["days", "clause"],
+             "properties": {"days": {"type": "string"}, "clause": {"type": "string"}}}
+    schema = {"type": "object", "additionalProperties": False, "required": ["branch", "groups"],
+              "properties": {"branch": {"type": ["string", "null"]},
+                             "groups": {"type": "array", "items": group, "maxItems": 7}}}
+    prompt = (
+        "Extrae un horario semanal recurrente de una sola sucursal en JSON. "
+        "branch copia el nombre literal. Un grupo por franja o cierre, incluida la franja general y cada excepción. "
+        "days copia las palabras exactas que nombran los días del grupo. "
+        "clause copia un fragmento continuo que contenga days y las dos horas o cierre de ese mismo grupo. "
+        "Los fragmentos no deben solaparse. Copia las horas tal como aparecen, sin convertir ni completar nada. "
+        'Si faltan la sucursal o los días, o no es horario recurrente, devuelve {"branch":null,"groups":[]}.'
+    )
+    return prompt + "\nSolicitud: " + text, schema
+
+
 def prepare(job):
     if not isinstance(job, dict) or set(job) != {"model", "kind", "data"}:
         raise ValueError("invalid_output")
@@ -86,10 +103,14 @@ def prepare(job):
     if len(json.dumps(data, allow_nan=False).encode()) > 12000:
         raise ValueError("invalid_output")
     if kind == "hours_draft_edit":
-        if set(data) not in ({"text", "draft"}, {"text", "draft", "mode", "windows"}) or data.get("mode", "initial") != "initial" or any(
+        if set(data) not in ({"text", "draft"}, {"text", "draft", "mode", "windows"}) or data.get("mode", "initial") not in ("initial", "weekly") or any(
                 not isinstance(data[key], str) or not data[key].strip() or len(data[key].encode()) > limit
                 for key, limit in (("text", 800), ("draft", 1600))):
             raise ValueError("invalid_output")
+        if data.get("mode") == "weekly":
+            if data["windows"] != []:
+                raise ValueError("invalid_output")
+            return weekly_hours_prompt(data["text"])
         if data.get("mode") == "initial":
             if (not isinstance(data["windows"], list) or len(data["windows"]) > 10
                     or any(not isinstance(value, str) or not re.fullmatch(r"[0-9]{2}:[0-9]{2}-[0-9]{2}:[0-9]{2}", value)
