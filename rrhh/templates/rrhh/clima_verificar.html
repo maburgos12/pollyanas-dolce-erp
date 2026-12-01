@@ -7,7 +7,9 @@ body{font:1rem/1.55 system-ui,sans-serif;color:#3d2b2b;background:#fffaf5;max-wi
 <body><main><h1>Verifica tu acceso</h1><p>Te enviaremos un código al WhatsApp personal registrado. No necesitas entrar al ERP.</p>
 {% if aviso %}<p class="aviso" role="status">{{ aviso }}</p>{% endif %}
 {% if verificado %}
-  {% if respondio %}<p>Esta liga tiene una encuesta registrada. Si tú no la enviaste, puedes pedir una revisión.</p>
+  {% if respondio %}<p>Esta liga tiene una encuesta registrada. Confirma si tú la enviaste; tus respuestas no se muestran aquí.</p>
+    {% if autoria_confirmada %}<p class="aviso">Confirmaste que tú enviaste esta encuesta.</p>
+    {% elif not disputa_pendiente %}<form method="post">{% csrf_token %}<input type="hidden" name="accion" value="confirmar_autoria"><button type="submit">Sí, yo envié esta encuesta</button></form>{% endif %}
     {% if disputa_pendiente %}<p>Tu revisión ya está registrada. RR. HH. revisará el caso.</p>
     {% else %}<form method="post">{% csrf_token %}<input type="hidden" name="accion" value="reportar_disputa"><button type="submit">Yo no envié esta encuesta</button></form>{% endif %}
   {% endif %}
