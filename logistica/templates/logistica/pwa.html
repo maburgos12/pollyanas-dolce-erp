@@ -1833,9 +1833,11 @@
         const loading = draft.geoStatus === "loading";
         const unavailable = draft.geoStatus === "unavailable";
         const message = denied
-          ? "Bloqueaste el acceso a tu ubicación. Para continuar:\n1. Toca el ícono 🔒 en la barra de tu navegador\n2. Activa el permiso de Ubicación\n3. Recarga la página"
+          ? "El navegador o el sistema no permitió obtener tu ubicación. Si ya diste permiso, toca Reintentar.\nEn Safari: menú de la página → Configuración del sitio web → Ubicación → Permitir. Revisa también el permiso de Safari en Localización del iPhone."
           : unavailable
-            ? "No pudimos obtener tu ubicación. Verifica que el GPS de tu teléfono esté activado y vuelve a intentar."
+            ? (draft.geoErrorCode === 3
+              ? "La ubicación tardó demasiado en responder. Busca un lugar con mejor señal y toca Reintentar."
+              : "No pudimos obtener tu ubicación. Verifica la señal y el permiso de ubicación del navegador, y toca Reintentar.")
             : "Esta acción requiere tu ubicación para continuar.\nPresiona \"Permitir\" cuando el navegador lo solicite.";
         const buttonLabel = denied || unavailable ? "Reintentar" : "Activar ubicación";
         return `
@@ -1853,6 +1855,8 @@
       }
 
       function requestLocation(draft, renderFn, latField, lngField) {
+        if (draft.geoStatus === "loading") return;
+        draft.geoErrorCode = null;
         if (!navigator.geolocation) {
           draft.geoStatus = "unavailable";
           draft.geoLabel = "GPS no disponible";
@@ -1875,10 +1879,22 @@
           draft[latField] = "";
           draft[lngField] = "";
           draft.precision_metros = null;
+          draft.geoErrorCode = error.code;
           draft.geoStatus = error.code === 1 ? "denied" : "unavailable";
           draft.geoLabel = "Se requiere ubicación para continuar";
           renderFn();
         }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+      }
+
+      function resumeCaptureLocation() {
+        if (document.hidden) return;
+        const capture = {
+          bitacora_salida: [state.bitacoraSalidaDraft, capturarUbicacionSalida],
+          nuevo_reporte: [state.reporteDraft, capturarUbicacionReporte],
+          lavado: [state.lavadoDraft, capturarUbicacionLavado],
+          inspeccion_vehiculo: [state.inspeccionDraft, capturarUbicacionInspeccion]
+        }[state.pantallaActual];
+        if (capture && ["denied", "unavailable"].includes(capture[0]?.geoStatus)) capture[1]();
       }
 
       function newClientEventId() {
@@ -5803,17 +5819,27 @@
 
       async function boot() {
         if ("serviceWorker" in navigator) {
-          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v106-responsables-licencias", { scope: "/logistica/" }).catch(() => {});
+          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v107-safari-ubicacion", { scope: "/logistica/" }).catch(() => {});
         }
         window.addEventListener("online", () => {
           flushAllOfflineQueues();
         });
         document.addEventListener("visibilitychange", () => {
           if (!document.hidden) {
+            resumeCaptureLocation();
             resumeRutaTrackingAfterVisibility();
             if (state.pantallaActual === "ruta_activa") renderRutaActiva();
           }
         });
+        window.addEventListener("pageshow", resumeCaptureLocation);
+        window.addEventListener("focus", resumeCaptureLocation);
+        if (navigator.permissions?.query) {
+          navigator.permissions.query({ name: "geolocation" }).then((permission) => {
+            permission.addEventListener("change", () => {
+              if (permission.state === "granted") resumeCaptureLocation();
+            });
+          }).catch(() => {}); // Safari puede no admitir la consulta de este permiso.
+        }
         window.addEventListener("pagehide", () => stopRutaAutoTracking({ stopNative: false }));
         document.addEventListener("keydown", (event) => {
           if (!state.tutorialCarga.abierto) return;
