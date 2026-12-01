@@ -159,10 +159,14 @@ def detalle_clima(request, pk):
     participantes = list(campana.participantes.select_related("empleado"))
     cobertura = _cobertura_contacto(((persona, persona.empleado) for persona in participantes), solo_pendientes=True)
     from .services_clima_avisos import _habilitado, digest_telefono
-    avisos_todos = list(AvisoClima.objects.filter(participante__campana=campana))
-    avisos = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.INVITACION}
-    recordatorios = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.RECORDATORIO}
-    confirmaciones = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.CONFIRMACION}
+    avisos_todos = list(AvisoClima.objects.filter(participante__campana=campana).order_by("acceso_version", "intento", "id"))
+    versiones = {p.pk: p.acceso_version for p in participantes}
+    avisos = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.INVITACION
+              and a.acceso_version == versiones[a.participante_id]}
+    recordatorios = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.RECORDATORIO
+                    and a.acceso_version == versiones[a.participante_id]}
+    confirmaciones = {a.participante_id: a for a in avisos_todos if a.tipo == AvisoClima.CONFIRMACION
+                     and a.acceso_version == versiones[a.participante_id]}
     telefonos = {persona.pk: normalizar_telefono(persona.empleado.telefono) for persona in participantes}
     frecuencia = Counter(telefono for telefono in telefonos.values() if telefono)
     for persona in participantes:
@@ -175,6 +179,21 @@ def detalle_clima(request, pk):
         persona.aviso_invitacion = avisos.get(persona.pk)
         persona.aviso_recordatorio = recordatorios.get(persona.pk)
         persona.aviso_confirmacion = confirmaciones.get(persona.pk)
+        aviso = persona.aviso_invitacion
+        if aviso and aviso.entrega_estado == "LEIDO":
+            persona.whatsapp_estado = "Leído en WhatsApp"
+        elif aviso and aviso.entrega_estado == "ENTREGADO":
+            persona.whatsapp_estado = "Entregado en WhatsApp"
+        elif aviso and (aviso.estado == "FALLIDO" or aviso.entrega_estado == "FALLIDO"):
+            persona.whatsapp_estado = "Fallido"
+        elif aviso and aviso.entrega_estado == "ENVIADO":
+            persona.whatsapp_estado = "Meta reportó enviado · entrega sin confirmar"
+        elif aviso and aviso.estado == "ENVIADO":
+            persona.whatsapp_estado = "Meta aceptó · entrega sin confirmar"
+        elif aviso and aviso.estado == "INCIERTO":
+            persona.whatsapp_estado = "Envío incierto"
+        else:
+            persona.whatsapp_estado = "Sin envío confirmado"
     activos_omitidos = list(Empleado.objects.filter(activo=True, tipo_personal=Empleado.TIPO_POLLYANA).exclude(
         pk__in=[p.empleado_id for p in participantes]
     ).order_by("nombre").values("id", "nombre", "departamento"))
@@ -227,12 +246,9 @@ def detalle_clima(request, pk):
         participante__campana=campana, estado="REABIERTA",
     ).select_related("participante"))
     for caso in disputas_reabiertas:
-        prefijo = f"v{caso.participante.acceso_version} "
-        evento = campana.eventos.filter(
-            participante=caso.participante, accion="ENVIAR_LIGA_REEMITIDA",
-            detalle__startswith=prefijo,
-        ).order_by("-id").first()
-        caso.reenvio_estado = evento.detalle[len(prefijo):].split(" ", 1)[0] if evento else "SIN_INTENTO"
+        aviso = avisos.get(caso.participante_id)
+        caso.reenvio_estado = aviso.estado if aviso else "SIN_INTENTO"
+        caso.reenvio_entrega = aviso.entrega_estado if aviso else ""
     return render(request, "rrhh/clima_detalle.html", {
         "campana": campana,
         "participantes": participantes,
@@ -502,6 +518,11 @@ def acceso_publico_clima(request, token):
         return HttpResponse("Esta liga ya venció.", status=410, headers=headers)
     if not participante.campana.recepcion_habilitada and not (participante.respondio and verificacion_habilitada()):
         return HttpResponse("La encuesta todavía no está disponible. Conserva esta liga para cuando se abra la campaña.", headers=headers)
+    if request.method == "GET" and not participante.respondio:
+        ParticipanteClima.objects.filter(
+            pk=participante.pk, acceso_version=participante.acceso_version,
+            respondio=False, liga_consultada_en__isnull=True,
+        ).update(liga_consultada_en=timezone.now())
     if verificacion_habilitada():
         accion_publica = request.POST.get("accion") if request.method == "POST" else None
         aviso = ""
@@ -534,7 +555,7 @@ def acceso_publico_clima(request, token):
     if participante.respondio:
         return HttpResponse("Tu respuesta ya fue registrada. Gracias.", headers=headers)
     form = RespuestasClimaForm(participante.campana.cuestionario, request.POST or None)
-    if request.method == "POST" and form.is_valid():
+    if request.method == "POST" and request.POST.get("accion") == "enviar_encuesta" and form.is_valid():
         with transaction.atomic():
             locked = ParticipanteClima.objects.select_for_update().select_related("campana").get(pk=participante.pk)
             if not locked.campana.recepcion_habilitada or locked.campana.fecha_cierre < timezone.localdate():
@@ -555,6 +576,7 @@ def acceso_publico_clima(request, token):
             if locked.envio_whatsapp_autorizado and _habilitado():
                 aviso, _ = AvisoClima.objects.get_or_create(
                     participante=locked, tipo=AvisoClima.CONFIRMACION,
+                    acceso_version=locked.acceso_version, intento=1,
                 )
                 transaction.on_commit(lambda: _encolar_confirmacion(aviso.pk))
         return HttpResponse("¡Gracias por tus respuestas! Tu encuesta completa quedó registrada correctamente.", headers=headers)
