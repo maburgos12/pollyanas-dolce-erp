@@ -265,6 +265,28 @@ class VerificacionClimaTests(TestCase):
 
     @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
     @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.services_clima_reenvio.whatsapp.enviar_plantilla")
+    def test_liga_reemitida_sin_recibo_tambien_puede_reenviarse(self, enviar, _config):
+        from .services_clima_reenvio import preparar_reenvios, enviar_reenvio
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["envio_solicitado_en"])
+        self.persona.acceso_version = 2
+        self.persona.save(update_fields=["acceso_version"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=1, intento=1,
+                                  intentado_en=timezone.now() - timedelta(days=3))
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=2, intento=1,
+                                  intentado_en=timezone.now() - timedelta(days=2))
+        aviso_id = preparar_reenvios(self.campana.pk, [self.persona.pk], self.admin)[0]
+        enviar.return_value = ResultadoWhatsApp(estado="ENVIADO", referencia="wamid.VERSION2")
+        self.assertTrue(enviar_reenvio(aviso_id))
+        aviso = AvisoClima.objects.get(pk=aviso_id)
+        self.assertEqual(aviso.acceso_version, 2)
+        self.assertIn(":v2:", enviar.call_args.kwargs["parametros"][2])
+
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
     def test_invitacion_reciente_no_se_reenvia(self, _config):
         from .services_clima_reenvio import ReenvioClimaError, preparar_reenvios
         self.campana.envio_solicitado_en = timezone.now()

@@ -337,9 +337,9 @@ def accion_clima(request, pk):
             participantes_ids = list(AvisoClima.objects.filter(pk__in=avisos_ids).values_list("participante_id", flat=True))
             AvisoClima.objects.filter(pk__in=avisos_ids, estado="PENDIENTE").update(estado="INCIERTO")
             EventoCampanaClima.objects.filter(campana=campana, accion="REENVIO_DIRIGIDO",
-                                               detalle="v1 intento 2 pendiente de despacho",
+                                               detalle="intento 2 pendiente de despacho",
                                                participante_id__in=participantes_ids).update(
-                detalle="v1 intento 2 cola INCIERTA; revisar antes de repetir")
+                detalle="intento 2 cola INCIERTA; revisar antes de repetir")
             return responder("No se confirmó el despacho. Revisa los intentos antes de repetir.", error=True)
         return responder(f"Se solicitaron {len(avisos_ids)} reenvíos dirigidos. Consulta entrega y lectura en la tabla.")
     if accion == "enviar_liga_reemitida":

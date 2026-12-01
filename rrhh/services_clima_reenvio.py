@@ -27,8 +27,8 @@ def candidatos_reenvio(participantes):
     candidatos = []
     for p in participantes:
         aviso = getattr(p, "aviso_invitacion", None)
-        if (not p.respondio and p.acceso_version == 1 and aviso
-                and aviso.acceso_version == 1 and aviso.intento == 1
+        if (not p.respondio and aviso
+                and aviso.acceso_version == p.acceso_version and aviso.intento == 1
                 and aviso.estado == whatsapp.RESULTADO_ENVIADO and not aviso.entrega_estado
                 and aviso.intentado_en and aviso.intentado_en <= timezone.now() - timedelta(days=1)
                 and (getattr(p, "autorizacion_vigente", False) or _telefono_vigente(p))):
@@ -51,7 +51,7 @@ def preparar_reenvios(campana_id, participante_ids, actor):
         if len(personas) != len(ids):
             raise ReenvioClimaError("La selección cambió; actualiza la página.")
         avisos = {a.participante_id: a for a in AvisoClima.objects.select_for_update().filter(
-            participante__in=personas, tipo=AvisoClima.INVITACION).order_by("participante_id", "intento")}
+            participante__in=personas, tipo=AvisoClima.INVITACION).order_by("participante_id", "acceso_version", "intento")}
         for p in personas:
             p.aviso_invitacion = avisos.get(p.pk)
         if len(candidatos_reenvio(personas)) != len(ids):
@@ -59,9 +59,9 @@ def preparar_reenvios(campana_id, participante_ids, actor):
         nuevos = []
         for p in personas:
             aviso = AvisoClima.objects.create(participante=p, tipo=AvisoClima.INVITACION,
-                                              acceso_version=1, intento=2, estado="PENDIENTE")
+                                              acceso_version=p.acceso_version, intento=2, estado="PENDIENTE")
             EventoCampanaClima.objects.create(campana=campana, participante=p, actor=actor,
-                                              accion="REENVIO_DIRIGIDO", detalle="v1 intento 2 pendiente de despacho")
+                                              accion="REENVIO_DIRIGIDO", detalle="intento 2 pendiente de despacho")
             nuevos.append(aviso.pk)
         return nuevos
 
@@ -74,12 +74,12 @@ def enviar_reenvio(aviso_id):
             return False
         p = aviso.participante
         anterior = AvisoClima.objects.select_for_update().get(
-            participante=p, tipo=AvisoClima.INVITACION, acceso_version=1, intento=1)
+            participante=p, tipo=AvisoClima.INVITACION, acceso_version=aviso.acceso_version, intento=1)
         if anterior.entrega_estado in {"ENTREGADO", "LEIDO"}:
             aviso.delete()
             EventoCampanaClima.objects.filter(campana=p.campana, participante=p,
                                                accion="REENVIO_DIRIGIDO",
-                                               detalle="v1 intento 2 pendiente de despacho").update(
+                                               detalle="intento 2 pendiente de despacho").update(
                 detalle="Intento 2 cancelado: llegó entrega del intento anterior")
             return False
         telefono = _telefono_vigente(p)
@@ -90,8 +90,8 @@ def enviar_reenvio(aviso_id):
             aviso.save(update_fields=["estado"])
             EventoCampanaClima.objects.filter(campana=p.campana, participante=p,
                                                accion="REENVIO_DIRIGIDO",
-                                               detalle="v1 intento 2 pendiente de despacho").update(
-                detalle="v1 intento 2 cancelado: cambió acceso, contacto o campaña")
+                                               detalle="intento 2 pendiente de despacho").update(
+                detalle="intento 2 cancelado: cambió acceso, contacto o campaña")
             return False
         aviso.estado = "INCIERTO"
         aviso.intentado_en = timezone.now()
@@ -108,8 +108,8 @@ def enviar_reenvio(aviso_id):
         AvisoClima.objects.filter(pk=aviso_id, estado="INCIERTO").update(estado=whatsapp.RESULTADO_FALLIDO)
         EventoCampanaClima.objects.filter(campana=p.campana, participante=p,
                                            accion="REENVIO_DIRIGIDO",
-                                           detalle="v1 intento 2 pendiente de despacho").update(
-            detalle="v1 intento 2 cancelado: cambió acceso, contacto o campaña")
+                                           detalle="intento 2 pendiente de despacho").update(
+            detalle="intento 2 cancelado: cambió acceso, contacto o campaña")
         return False
     try:
         resultado = whatsapp.enviar_plantilla(telefono=telefono, plantilla=PLANTILLAS[AvisoClima.INVITACION],
@@ -118,8 +118,8 @@ def enviar_reenvio(aviso_id):
         logger.warning("Reenvío de clima incierto: %s", type(exc).__name__)
         EventoCampanaClima.objects.filter(campana=p.campana, participante=p,
                                            accion="REENVIO_DIRIGIDO",
-                                           detalle="v1 intento 2 pendiente de despacho").update(
-            detalle="v1 intento 2 INCIERTO; revisar antes de repetir")
+                                           detalle="intento 2 pendiente de despacho").update(
+            detalle="intento 2 INCIERTO; revisar antes de repetir")
         return False  # El estado INCIERTO impide repetir sin investigar.
     AvisoClima.objects.filter(pk=aviso_id, estado="INCIERTO").update(
         estado=resultado.estado, referencia_externa=resultado.referencia)
@@ -127,6 +127,6 @@ def enviar_reenvio(aviso_id):
         conciliar_estado(aviso_id)
     EventoCampanaClima.objects.filter(campana=p.campana, participante=p,
                                        accion="REENVIO_DIRIGIDO",
-                                       detalle="v1 intento 2 pendiente de despacho").update(
-        detalle=f"v1 intento 2 {resultado.estado} {resultado.referencia}"[:180])
+                                       detalle="intento 2 pendiente de despacho").update(
+        detalle=f"intento 2 {resultado.estado} {resultado.referencia}"[:180])
     return resultado.estado == whatsapp.RESULTADO_ENVIADO
