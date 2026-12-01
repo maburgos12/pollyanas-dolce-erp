@@ -30,6 +30,16 @@ la suite completa, sin etiquetas ni filtros. El gate obligatorio `test` exige qu
 todos terminen correctamente y coteja los inventarios completos: ni una prueba
 omitida, duplicada ni un perfil distinto entre shards permite aprobarlo.
 
+## Base efímera de los grupos de CI
+
+Sólo los cuatro jobs `suite` montan el directorio PostgreSQL 16 en `tmpfs`, con
+límite de 2 GiB por job. Cada job conserva su base exclusiva y la elimina al terminar;
+no usa ni comparte bases operativas o resultados anteriores. Antes de probar, CI
+exige el montaje real y `fsync`, `full_page_writes` y `synchronous_commit` activos.
+`checks` y `recipe-recovery` conservan sus servicios y todas sus comprobaciones.
+La aceptación de una mejora exige comparar el tiempo total y los inventarios del
+mismo código; la configuración por sí sola no acredita ahorro.
+
 ## Reparto medido
 
 `scripts/ci_class_durations.json` contiene duraciones observadas de clases completas,
