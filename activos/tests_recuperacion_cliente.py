@@ -11,11 +11,25 @@ from django.test import RequestFactory, SimpleTestCase
 
 class CapturaRecuperacionClienteTests(SimpleTestCase):
     def test_motor_real_recupera_formulario_con_csrf_vigente_y_adjuntos_identicos(self):
-        result = subprocess.run(
-            ["node", "activos/tests_capturas_web_harness.js"],
-            cwd=settings.BASE_DIR, text=True, capture_output=True, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        delayed_hash = """
+const crypto = require('node:crypto');
+const digest = crypto.webcrypto.subtle.digest.bind(crypto.webcrypto.subtle);
+crypto.webcrypto.subtle.digest = async (...args) => {
+  await new Promise(resolve => setTimeout(resolve, 75));
+  return digest(...args);
+};
+require('./activos/tests_capturas_web_harness.js');
+"""
+        for mode, command in (
+            ("normal", ["node", "activos/tests_capturas_web_harness.js"]),
+            ("slow_hash", ["node", "-e", delayed_hash]),
+        ):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    command, cwd=settings.BASE_DIR,
+                    text=True, capture_output=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_contexto_privado_contiene_actor_y_superficie_sin_token(self):
         request = RequestFactory().get("/activos/ordenes/")

@@ -165,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     services:
       postgres:
         image: docker.io/library/postgres:16
@@ -211,7 +211,7 @@ jobs:
           esac
           python manage.py test --keepdb --noinput --timing --durations 25 \
             --testrunner scripts.ci_test_runner.ShardedDiscoverRunner \
-            --shard-count 4 --shard-index "$SHARD_INDEX" \
+            --shard-count 6 --shard-index "$SHARD_INDEX" \
             --shard-manifest "shard-$SHARD_INDEX.json" "${weights[@]}"
       - name: Preserve discovered and assigned test inventory
         if: always()
@@ -248,4 +248,4 @@ jobs:
           path: test-inventory
           merge-multiple: true
       - name: Prove complete coverage without omissions or duplicates
-        run: python scripts/ci_test_shards.py test-inventory 4
+        run: python scripts/ci_test_shards.py test-inventory 6
