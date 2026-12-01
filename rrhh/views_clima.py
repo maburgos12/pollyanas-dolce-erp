@@ -29,6 +29,7 @@ from core.contactos import normalizar_telefono
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import _pausa_vigente
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
+                                           _descifrar_respuesta_ref,
                                            enviar_liga_reemitida, participante_del_token, reabrir_disputa, registrar_disputa,
                                            solicitar_codigo, token_participante, verificacion_habilitada, verificacion_lista,
                                            verificar_codigo)
@@ -190,6 +191,8 @@ def detalle_clima(request, pk):
             persona.whatsapp_estado = "Meta reportó enviado · entrega sin confirmar"
         elif aviso and aviso.estado == "ENVIADO":
             persona.whatsapp_estado = "Meta aceptó · entrega sin confirmar"
+        elif aviso and aviso.estado == "PENDIENTE":
+            persona.whatsapp_estado = "Reenvío solicitado · pendiente de despacho"
         elif aviso and aviso.estado == "INCIERTO":
             persona.whatsapp_estado = "Envío incierto"
         else:
@@ -209,16 +212,19 @@ def detalle_clima(request, pk):
     contactos_por_corregir = [p for p in participantes if not p.whatsapp_listo and not p.respondio]
     casos_visibles = {p.pk for p in pendientes_autorizacion + contactos_por_corregir}
     otros_participantes = [p for p in participantes if p.pk not in casos_visibles]
+    from .services_clima_reenvio import candidatos_reenvio
+    candidatos_reenvio_sin_entrega = candidatos_reenvio(participantes)
     lote_autorizables = len(pendientes_autorizacion)
     lote_revisar = len(contactos_por_corregir)
     avisos_resumen = Counter(a.estado for a in avisos.values())
     entrega_resumen = Counter(a.entrega_estado for a in avisos.values() if a.estado == "ENVIADO")
     sin_intento = sum(p.autorizacion_vigente and not p.respondio and p.pk not in avisos for p in participantes)
     respondieron = len(participantes) - cobertura["total"]
-    registros_anteriores = sum(p.respondio and not p.respuesta_ref_cifrada for p in participantes)
+    registros_anteriores = sum(p.respondio and not p.autoria_confirmada_en for p in participantes)
+    autorias_confirmadas = sum(p.respondio and bool(p.autoria_confirmada_en) for p in participantes)
     porcentaje_avance = round(respondieron * 100 / len(participantes)) if participantes else 0
     seguimiento = sorted(participantes, key=lambda persona: (
-        0 if not persona.respondio else 1 if not persona.respuesta_ref_cifrada else 2,
+        0 if not persona.respondio else 1 if not persona.autoria_confirmada_en else 2,
         persona.nombre,
     ))
     respuestas = list(campana.respuestas.filter(excluida_de_resultados=False).values("departamento", "respuestas"))
@@ -228,8 +234,8 @@ def detalle_clima(request, pk):
         areas.setdefault(respuesta["departamento"] or "Sin departamento", []).append(respuesta["respuestas"])
     pausada_verificacion = _pausa_vigente(campana)
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
-    grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 else {}
-    if cerrada and areas and all(len(valores) >= 5 for valores in areas.values()):
+    grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 and not registros_anteriores else {}
+    if cerrada and not registros_anteriores and areas and all(len(valores) >= 5 for valores in areas.values()):
         grupos.update(areas)
     resultados = []
     for nombre, valores in grupos.items():
@@ -255,8 +261,10 @@ def detalle_clima(request, pk):
         "cobertura": cobertura,
         "respondieron": respondieron,
         "registros_anteriores": registros_anteriores,
+        "autorias_confirmadas": autorias_confirmadas,
         "pendientes_respuesta": len(participantes) - respondieron,
         "seguimiento": seguimiento,
+        "candidatos_reenvio_sin_entrega": candidatos_reenvio_sin_entrega,
         "disputas_pendientes": list(DisputaAccesoClima.objects.filter(
             participante__campana=campana, estado="PENDIENTE").select_related("participante")),
         "disputas_reabiertas": disputas_reabiertas,
@@ -310,6 +318,30 @@ def accion_clima(request, pk):
         return redirect(destino)
 
     accion = request.POST.get("accion")
+    if accion == "reenviar_sin_entrega":
+        campana = get_object_or_404(CampanaClima, pk=pk)
+        if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
+            raise PermissionDenied
+        destino = reverse("rrhh:clima_detalle", args=[pk]) + "#reenvio-clima"
+        from .services_clima_reenvio import ReenvioClimaError, preparar_reenvios
+        from .tasks import enviar_reenvios_clima
+        try:
+            ids = [int(value) for value in request.POST.getlist("participantes")]
+            avisos_ids = preparar_reenvios(pk, ids, request.user)
+        except (ValueError, ReenvioClimaError) as exc:
+            return responder(str(exc) if isinstance(exc, ReenvioClimaError) else "Selección inválida.", error=True)
+        try:
+            enviar_reenvios_clima.delay(avisos_ids)
+        except Exception:
+            logger.exception("No se pudo confirmar la cola del reenvío de clima %s", pk)
+            participantes_ids = list(AvisoClima.objects.filter(pk__in=avisos_ids).values_list("participante_id", flat=True))
+            AvisoClima.objects.filter(pk__in=avisos_ids, estado="PENDIENTE").update(estado="INCIERTO")
+            EventoCampanaClima.objects.filter(campana=campana, accion="REENVIO_DIRIGIDO",
+                                               detalle="intento 2 pendiente de despacho",
+                                               participante_id__in=participantes_ids).update(
+                detalle="intento 2 cola INCIERTA; revisar antes de repetir")
+            return responder("No se confirmó el despacho. Revisa los intentos antes de repetir.", error=True)
+        return responder(f"Se solicitaron {len(avisos_ids)} reenvíos dirigidos. Consulta entrega y lectura en la tabla.")
     if accion == "enviar_liga_reemitida":
         campana = get_object_or_404(CampanaClima, pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
@@ -544,9 +576,31 @@ def acceso_publico_clima(request, token):
                 aviso = "Reporte registrado. RR. HH. revisará la reapertura sin ver tus respuestas."
             except VerificacionClimaError as exc:
                 aviso = str(exc)
+        elif accion_publica == "confirmar_autoria" and acceso_verificado(participante, request):
+            with transaction.atomic():
+                locked = ParticipanteClima.objects.select_for_update().select_related("campana").get(pk=participante.pk)
+                respuesta = None
+                if locked.respuesta_ref_cifrada:
+                    try:
+                        respuesta_id = _descifrar_respuesta_ref(locked.respuesta_ref_cifrada)
+                    except VerificacionClimaError:
+                        respuesta_id = None
+                    if respuesta_id:
+                        respuesta = RespuestaClima.objects.filter(
+                            pk=respuesta_id, campana=locked.campana, excluida_de_resultados=False).first()
+                if (locked.respondio and locked.acceso_version == participante.acceso_version
+                        and respuesta and RespuestasClimaForm(locked.campana.cuestionario, respuesta.respuestas).is_valid()
+                        and not DisputaAccesoClima.objects.filter(participante=locked, estado="PENDIENTE").exists()):
+                    locked.autoria_confirmada_en = timezone.now()
+                    locked.save(update_fields=["autoria_confirmada_en"])
+                    aviso = "Confirmaste que tú enviaste esta encuesta. Gracias."
+                else:
+                    aviso = "No se pudo confirmar este formulario; RR. HH. debe revisar el registro."
+            participante.refresh_from_db(fields=["autoria_confirmada_en"])
         if not acceso_verificado(participante, request) or participante.respondio:
             response = render(request, "rrhh/clima_verificar.html", {
                 "verificado": acceso_verificado(participante, request), "respondio": participante.respondio,
+                "autoria_confirmada": bool(participante.autoria_confirmada_en),
                 "disputa_pendiente": DisputaAccesoClima.objects.filter(participante=participante, estado="PENDIENTE").exists(),
                 "aviso": aviso,
             })
@@ -570,7 +624,8 @@ def acceso_publico_clima(request, token):
             )
             locked.respondio = True
             locked.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
-            locked.save(update_fields=["respondio", "respuesta_ref_cifrada"])
+            locked.autoria_confirmada_en = timezone.now() if verificacion_habilitada() else None
+            locked.save(update_fields=["respondio", "respuesta_ref_cifrada", "autoria_confirmada_en"])
             from .services_clima_avisos import _habilitado
             from .models import AvisoClima
             if locked.envio_whatsapp_autorizado and _habilitado():

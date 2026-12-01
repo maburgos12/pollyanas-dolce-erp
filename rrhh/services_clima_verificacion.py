@@ -176,7 +176,9 @@ def acceso_verificado(participante, request):
                 and dato.get("vence", 0) > int(timezone.now().timestamp()))
 
 
+@transaction.atomic
 def registrar_disputa(participante):
+    ParticipanteClima.objects.filter(pk=participante.pk, respondio=True).update(autoria_confirmada_en=None)
     disputa, _ = DisputaAccesoClima.objects.get_or_create(participante=participante)
     if disputa.estado == "REABIERTA":
         disputa.estado = "PENDIENTE"
@@ -217,7 +219,8 @@ def reabrir_disputa(participante_id, actor):
     p.respuesta_ref_cifrada = ""
     p.liga_consultada_en = None
     p.whatsapp_verificado_en = None
-    p.save(update_fields=["respondio", "acceso_version", "respuesta_ref_cifrada", "liga_consultada_en", "whatsapp_verificado_en"])
+    p.autoria_confirmada_en = None
+    p.save(update_fields=["respondio", "acceso_version", "respuesta_ref_cifrada", "liga_consultada_en", "whatsapp_verificado_en", "autoria_confirmada_en"])
     CodigoAccesoClima.objects.filter(participante=p).delete()
     disputa.estado = "REABIERTA"
     disputa.resuelta_en = timezone.now()

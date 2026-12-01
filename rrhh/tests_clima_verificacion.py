@@ -59,6 +59,7 @@ class VerificacionClimaTests(TestCase):
         self.assertEqual(RespuestaClima.objects.count(), 0)
         self.assertContains(self.client.post(self.url, dict(self._datos(), accion="enviar_encuesta")), "encuesta completa quedó registrada")
         self.assertTrue(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+        self.assertIsNotNone(ParticipanteClima.objects.get(pk=self.persona.pk).autoria_confirmada_en)
         self.assertEqual(RespuestaClima.objects.count(), 1)
 
     @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla")
@@ -159,6 +160,143 @@ class VerificacionClimaTests(TestCase):
         detalle = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(detalle, "Formulario recibido · autoría por confirmar")
         self.assertNotContains(detalle, "valor privado")
+
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.services_clima_verificacion.whatsapp.enviar_plantilla")
+    def test_autoria_anterior_requiere_codigo_y_confirmacion_explicita(self, enviar, _config):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas=self._datos())
+        self.persona.respondio = True
+        self.persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+        self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
+        self.client.post(self.url, {"accion": "confirmar_autoria"})
+        self.assertIsNone(ParticipanteClima.objects.get(pk=self.persona.pk).autoria_confirmada_en)
+        with patch("rrhh.services_clima_verificacion.secrets.randbelow", return_value=123456):
+            enviar.return_value = ResultadoWhatsApp(estado="ENVIADO")
+            self.client.post(self.url, {"accion": "solicitar_codigo"})
+        self.client.post(self.url, {"accion": "verificar_codigo", "codigo": "123456"})
+        self.assertIsNone(ParticipanteClima.objects.get(pk=self.persona.pk).autoria_confirmada_en)
+        self.assertContains(self.client.post(self.url, {"accion": "confirmar_autoria"}),
+                            "Confirmaste que tú enviaste esta encuesta")
+        self.assertIsNotNone(ParticipanteClima.objects.get(pk=self.persona.pk).autoria_confirmada_en)
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk])),
+                            "Formulario y autoría confirmados")
+
+    def test_migracion_conserva_referencia_cifrada_sin_leer_respuestas(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from django.apps import apps
+        from django.db import connection
+        from .services_clima_verificacion import _descifrar_respuesta_ref
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas={"q_0": "contenido privado"})
+        self.persona.respondio = True
+        self.persona.save(update_fields=["respondio"])
+        migracion = import_module("rrhh.migrations.0073_clima_autoria_confirmada")
+        migracion.conservar_referencias_anteriores(apps, SimpleNamespace(connection=connection))
+        self.persona.refresh_from_db()
+        self.assertEqual(_descifrar_respuesta_ref(self.persona.respuesta_ref_cifrada), respuesta.pk)
+
+    def test_migracion_detiene_coincidencia_ambigua(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+        from django.apps import apps
+        from django.db import connection
+        self.persona.respondio = True
+        self.persona.save(update_fields=["respondio"])
+        migracion = import_module("rrhh.migrations.0073_clima_autoria_confirmada")
+        with self.assertRaisesRegex(RuntimeError, "no tiene coincidencia única"):
+            migracion.conservar_referencias_anteriores(apps, SimpleNamespace(connection=connection))
+        self.assertEqual(ParticipanteClima.objects.get(pk=self.persona.pk).respuesta_ref_cifrada, "")
+
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.tasks.enviar_reenvios_clima")
+    @patch("rrhh.services_clima_reenvio.whatsapp.enviar_plantilla")
+    def test_reenvio_seleccionado_tiene_intento_y_recibo_propios(self, enviar, _tarea, _config):
+        from .services_clima_reenvio import enviar_reenvio
+        from .services_clima_meta import registrar_estado
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["envio_solicitado_en"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=1, intento=1,
+                                  referencia_externa="wamid.ANTIGUO",
+                                  intentado_en=timezone.now() - timedelta(days=2))
+        self.client.force_login(self.admin)
+        url = reverse("rrhh:clima_accion", args=[self.campana.pk])
+        self.assertContains(self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk])),
+                            "Revisar 1 invitación antigua")
+        self.client.post(url, {"accion": "reenviar_sin_entrega", "participantes": [self.persona.pk]})
+        aviso = AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION, intento=2)
+        self.assertEqual(aviso.estado, "PENDIENTE")
+        enviar.assert_not_called()
+        self.client.post(url, {"accion": "reenviar_sin_entrega", "participantes": [self.persona.pk]})
+        self.assertEqual(AvisoClima.objects.filter(participante=self.persona, tipo=AvisoClima.INVITACION).count(), 2)
+        enviar.return_value = ResultadoWhatsApp(estado="ENVIADO", referencia="wamid.NUEVO")
+        self.assertTrue(enviar_reenvio(aviso.pk))
+        self.assertEqual(enviar.call_count, 1)
+        self.assertIn(":v1:", enviar.call_args.kwargs["parametros"][2])
+        self.assertTrue(registrar_estado("wamid.NUEVO", "delivered", timezone.now().timestamp()))
+        aviso.refresh_from_db()
+        self.assertEqual(aviso.entrega_estado, "ENTREGADO")
+        self.assertFalse(ParticipanteClima.objects.get(pk=self.persona.pk).respondio)
+        self.assertTrue(EventoCampanaClima.objects.filter(
+            participante=self.persona, accion="REENVIO_DIRIGIDO", detalle__contains="wamid.NUEVO").exists())
+
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.services_clima_reenvio.whatsapp.enviar_plantilla")
+    def test_entrega_tardia_cancela_reenvio_antes_de_meta(self, enviar, _config):
+        from .services_clima_reenvio import preparar_reenvios, enviar_reenvio
+        from .services_clima_meta import registrar_estado
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["envio_solicitado_en"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=1, intento=1,
+                                  referencia_externa="wamid.ANTIGUO",
+                                  intentado_en=timezone.now() - timedelta(days=2))
+        aviso_id = preparar_reenvios(self.campana.pk, [self.persona.pk], self.admin)[0]
+        self.assertTrue(registrar_estado("wamid.ANTIGUO", "delivered", timezone.now().timestamp()))
+        self.assertFalse(enviar_reenvio(aviso_id))
+        enviar.assert_not_called()
+        self.assertFalse(AvisoClima.objects.filter(pk=aviso_id).exists())
+
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    @patch("rrhh.services_clima_reenvio.whatsapp.enviar_plantilla")
+    def test_liga_reemitida_sin_recibo_tambien_puede_reenviarse(self, enviar, _config):
+        from .services_clima_reenvio import preparar_reenvios, enviar_reenvio
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["envio_solicitado_en"])
+        self.persona.acceso_version = 2
+        self.persona.save(update_fields=["acceso_version"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=1, intento=1,
+                                  intentado_en=timezone.now() - timedelta(days=3))
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=2, intento=1,
+                                  intentado_en=timezone.now() - timedelta(days=2))
+        aviso_id = preparar_reenvios(self.campana.pk, [self.persona.pk], self.admin)[0]
+        enviar.return_value = ResultadoWhatsApp(estado="ENVIADO", referencia="wamid.VERSION2")
+        self.assertTrue(enviar_reenvio(aviso_id))
+        aviso = AvisoClima.objects.get(pk=aviso_id)
+        self.assertEqual(aviso.acceso_version, 2)
+        self.assertIn(":v2:", enviar.call_args.kwargs["parametros"][2])
+
+    @patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"})
+    @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
+    def test_invitacion_reciente_no_se_reenvia(self, _config):
+        from .services_clima_reenvio import ReenvioClimaError, preparar_reenvios
+        self.campana.envio_solicitado_en = timezone.now()
+        self.campana.save(update_fields=["envio_solicitado_en"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", acceso_version=1, intento=1,
+                                  referencia_externa="wamid.RECIENTE", intentado_en=timezone.now())
+        with self.assertRaisesRegex(ReenvioClimaError, "estado cambió"):
+            preparar_reenvios(self.campana.pk, [self.persona.pk], self.admin)
+        self.assertFalse(AvisoClima.objects.filter(participante=self.persona, intento=2).exists())
 
     def test_pausa_no_publica_resultados_ni_permite_reabrir_desde_boton_antiguo(self):
         self.campana.recepcion_habilitada = False

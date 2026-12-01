@@ -511,22 +511,22 @@ class ControlCampanaClimaTests(TestCase):
         self.campana.save(update_fields=["recepcion_habilitada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(response, "1 sin formulario")
-        self.assertContains(response, "1 formulario completo de 2 accesos")
-        self.assertContains(response, "1 registro anterior requiere confirmar autoría")
+        self.assertContains(response, "1 recibido · 0 con autoría confirmada, de 2 accesos")
+        self.assertContains(response, "1 formulario requiere confirmar autoría")
         self.assertNotContains(response, "Dato privado de Paula")
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertLess(tabla.index("ANA PENDIENTE"), tabla.index("LUGO ESPINOZA PAULA"))
         self.assertIn("Formulario recibido · autoría por confirmar", tabla)
         self.assertIn("Sin formulario", tabla)
 
-    def test_registro_nuevo_no_se_presenta_como_autoria_confirmada(self):
+    def test_recibo_cifrado_no_prueba_autoria(self):
         self.persona.respondio = True
         self.persona.respuesta_ref_cifrada = "referencia-cifrada"
         self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertIn("Formulario recibido", tabla)
-        self.assertNotIn("autoría por confirmar", tabla)
+        self.assertIn("autoría por confirmar", tabla)
         self.assertNotIn("Respondió", tabla)
 
     def test_envio_inmediato_va_a_cola_de_notificaciones(self):
@@ -534,6 +534,10 @@ class ControlCampanaClimaTests(TestCase):
 
         self.assertEqual(
             app.amqp.router.route({}, "rrhh.procesar_avisos_clima_campana", args=(self.campana.pk,), kwargs={})["queue"].name,
+            "notificaciones",
+        )
+        self.assertEqual(
+            app.amqp.router.route({}, "rrhh.enviar_reenvios_clima", args=([1],), kwargs={})["queue"].name,
             "notificaciones",
         )
 

@@ -2933,6 +2933,7 @@ class ParticipanteClima(models.Model):
     acceso_version = models.PositiveIntegerField(default=1)
     liga_consultada_en = models.DateTimeField(null=True, blank=True)
     whatsapp_verificado_en = models.DateTimeField(null=True, blank=True)
+    autoria_confirmada_en = models.DateTimeField(null=True, blank=True)
     respuesta_ref_cifrada = models.TextField(blank=True)
     envio_whatsapp_autorizado = models.BooleanField(default=False)
     telefono_autorizado_digest = models.CharField(max_length=64, blank=True)

@@ -28,6 +28,22 @@ def enviar_confirmacion_clima(aviso_id):
     return enviar(aviso_id)
 
 
+@shared_task(name="rrhh.enviar_reenvios_clima")
+def enviar_reenvios_clima(aviso_ids):
+    import logging
+    from .models import AvisoClima
+    from .services_clima_reenvio import enviar_reenvio
+
+    aceptados = 0
+    for pk in aviso_ids:
+        try:
+            aceptados += int(enviar_reenvio(pk))
+        except Exception:
+            logging.getLogger(__name__).exception("Reenvío de clima %s sin confirmar", pk)
+            AvisoClima.objects.filter(pk=pk, estado="PENDIENTE").update(estado="INCIERTO")
+    return {"procesados": len(aviso_ids), "aceptados": aceptados}
+
+
 @shared_task(bind=True, max_retries=3)
 def avisar_cumpleanos(self, fecha_envio=None):
     """Avisos de hoy; reintentos confirmados sólo durante el mismo día local."""
