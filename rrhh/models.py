@@ -2931,6 +2931,8 @@ class ParticipanteClima(models.Model):
     sucursal = models.CharField(max_length=120, blank=True)
     respondio = models.BooleanField(default=False)
     acceso_version = models.PositiveIntegerField(default=1)
+    liga_consultada_en = models.DateTimeField(null=True, blank=True)
+    whatsapp_verificado_en = models.DateTimeField(null=True, blank=True)
     respuesta_ref_cifrada = models.TextField(blank=True)
     envio_whatsapp_autorizado = models.BooleanField(default=False)
     telefono_autorizado_digest = models.CharField(max_length=64, blank=True)
@@ -2948,6 +2950,8 @@ class AvisoClima(models.Model):
     CONFIRMACION = "CONFIRMACION"
     participante = models.ForeignKey(ParticipanteClima, on_delete=models.CASCADE, related_name="avisos")
     tipo = models.CharField(max_length=20, choices=[(INVITACION, "Invitación"), (RECORDATORIO, "Recordatorio"), (CONFIRMACION, "Confirmación")])
+    acceso_version = models.PositiveIntegerField(default=1)
+    intento = models.PositiveSmallIntegerField(default=1)
     estado = models.CharField(max_length=20, default="PENDIENTE")
     referencia_externa = models.CharField(max_length=180, blank=True, db_index=True)
     intentado_en = models.DateTimeField(null=True, blank=True)
@@ -2955,7 +2959,7 @@ class AvisoClima(models.Model):
     entrega_evento_en = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["participante", "tipo"], name="clima_aviso_unico")]
+        constraints = [models.UniqueConstraint(fields=["participante", "tipo", "acceso_version", "intento"], name="clima_aviso_version_intento_unico")]
 
 
 class EstadoMetaClimaPendiente(models.Model):

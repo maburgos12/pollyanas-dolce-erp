@@ -20,7 +20,7 @@ from django.utils import timezone
 from core import whatsapp
 from core.notificaciones import PUBLIC_BASE_URL
 
-from .models import CodigoAccesoClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .models import AvisoClima, CodigoAccesoClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import PLANTILLAS, _habilitado, _telefono_unico, digest_telefono
 
 
@@ -156,6 +156,8 @@ def verificar_codigo(participante, codigo, request):
             error = "El código es incorrecto"
         else:
             reto.delete()
+            participante.whatsapp_verificado_en = timezone.now()
+            participante.save(update_fields=["whatsapp_verificado_en"])
     if error:
         raise VerificacionClimaError(error)
     request.session["clima_verificado"] = {
@@ -213,7 +215,9 @@ def reabrir_disputa(participante_id, actor):
     p.respondio = False
     p.acceso_version += 1
     p.respuesta_ref_cifrada = ""
-    p.save(update_fields=["respondio", "acceso_version", "respuesta_ref_cifrada"])
+    p.liga_consultada_en = None
+    p.whatsapp_verificado_en = None
+    p.save(update_fields=["respondio", "acceso_version", "respuesta_ref_cifrada", "liga_consultada_en", "whatsapp_verificado_en"])
     CodigoAccesoClima.objects.filter(participante=p).delete()
     disputa.estado = "REABIERTA"
     disputa.resuelta_en = timezone.now()
@@ -239,13 +243,15 @@ def enviar_liga_reemitida(participante_id, actor):
         if not telefono:
             raise VerificacionClimaError("Revisa el WhatsApp autorizado antes de enviar la liga")
         prefijo = f"v{p.acceso_version} "
-        anteriores = EventoCampanaClima.objects.filter(
-            campana=p.campana, participante=p, accion="ENVIAR_LIGA_REEMITIDA",
-            detalle__startswith=prefijo,
-        ).order_by("-id")
-        ultimo = anteriores.first()
-        if ultimo and not ultimo.detalle.startswith(prefijo + "FALLIDO"):
+        ultimo = AvisoClima.objects.filter(
+            participante=p, tipo=AvisoClima.INVITACION, acceso_version=p.acceso_version,
+        ).order_by("-intento").first()
+        if ultimo and ultimo.estado != whatsapp.RESULTADO_FALLIDO:
             raise VerificacionClimaError("Esta liga ya tiene un intento de envío; revisa el estado antes de repetir")
+        aviso = AvisoClima.objects.create(
+            participante=p, tipo=AvisoClima.INVITACION, acceso_version=p.acceso_version,
+            intento=ultimo.intento + 1 if ultimo else 1, estado="INCIERTO", intentado_en=timezone.now(),
+        )
         evento = EventoCampanaClima.objects.create(
             campana=p.campana, participante=p, accion="ENVIAR_LIGA_REEMITIDA", actor=actor,
             detalle=prefijo + "INCIERTO",
@@ -261,6 +267,7 @@ def enviar_liga_reemitida(participante_id, actor):
             or vigente.campana.fecha_cierre < timezone.localdate()
             or _telefono_vigente(vigente) != telefono):
         EventoCampanaClima.objects.filter(pk=evento.pk).update(detalle=prefijo + "FALLIDO contacto o campaña cambió")
+        AvisoClima.objects.filter(pk=aviso.pk, estado="INCIERTO").update(estado=whatsapp.RESULTADO_FALLIDO)
         raise VerificacionClimaError("El contacto o la campaña cambió; no se envió la liga")
     try:
         resultado = whatsapp.enviar_plantilla(
@@ -271,6 +278,12 @@ def enviar_liga_reemitida(participante_id, actor):
         raise VerificacionClimaError("No pudimos confirmar el envío. Revisa el estado antes de repetir") from exc
     estado = (whatsapp.RESULTADO_FALLIDO if resultado.estado in {
         whatsapp.RESULTADO_FALLIDO, whatsapp.RESULTADO_SIN_CANAL} else resultado.estado)
+    AvisoClima.objects.filter(pk=aviso.pk, estado="INCIERTO").update(
+        estado=estado, referencia_externa=resultado.referencia,
+    )
+    if resultado.referencia:
+        from .services_clima_meta import conciliar_estado
+        conciliar_estado(aviso.pk)
     EventoCampanaClima.objects.filter(pk=evento.pk, detalle=prefijo + "INCIERTO").update(
         detalle=(prefijo + estado + " " + resultado.referencia)[:180],
     )

@@ -156,19 +156,11 @@ def _preparar_aviso(pk):
     telefono = _telefono_unico(participante)
     if not telefono or not hmac.compare_digest(participante.telefono_autorizado_digest, digest_telefono(telefono)):
         return False
-    invitacion = AvisoClima.objects.filter(participante=participante, tipo=AvisoClima.INVITACION).first()
     if participante.acceso_version > 1:
-        # La liga recuperada requiere su propio clic explícito. El intento
-        # anterior no autoriza enviar automáticamente una nueva versión.
-        reenvio = (campana.eventos.filter(
-            participante=participante, accion="ENVIAR_LIGA_REEMITIDA",
-            detalle__startswith=f"v{participante.acceso_version} ENVIADO",
-        ).order_by("-id").first())
-        if (not reenvio or reenvio.creado_en > timezone.now() - timedelta(days=3)
-                or AvisoClima.objects.filter(participante=participante, tipo=AvisoClima.RECORDATORIO).exists()):
-            return False
-        tipo = AvisoClima.RECORDATORIO
-    elif invitacion is None:
+        # La liga recuperada y sus recordatorios requieren envío dirigido.
+        return False
+    invitacion = AvisoClima.objects.filter(participante=participante, tipo=AvisoClima.INVITACION).first()
+    if invitacion is None:
         tipo = AvisoClima.INVITACION
     elif (invitacion.estado == whatsapp.RESULTADO_ENVIADO and invitacion.entrega_estado != "FALLIDO"
           and invitacion.intentado_en <= timezone.now() - timedelta(days=3)

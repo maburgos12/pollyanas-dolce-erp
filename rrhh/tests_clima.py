@@ -109,22 +109,27 @@ class PreparacionClimaTests(TestCase):
         campana.recepcion_habilitada = True
         campana.save(update_fields=["recepcion_habilitada"])
         self.assertContains(self.client.get(url), "Encuesta de clima laboral")
+        self.assertFalse(ParticipanteClima.objects.get(pk=participante.pk).respondio)
+        self.assertIsNotNone(ParticipanteClima.objects.get(pk=participante.pk).liga_consultada_en)
         preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
         datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "No tengo comentarios"
                  for i, q in enumerate(preguntas)}
         invalidos = dict(datos, q_0="opción inventada")
-        self.assertEqual(self.client.post(url, invalidos).status_code, 200)
+        self.assertEqual(self.client.post(url, dict(invalidos, accion="enviar_encuesta")).status_code, 200)
         self.assertEqual(RespuestaClima.objects.count(), 0)
         incompletos = dict(datos, q_23="   ")
-        self.assertContains(self.client.post(url, incompletos), "Faltan respuestas")
+        self.assertContains(self.client.post(url, dict(incompletos, accion="enviar_encuesta")), "Faltan respuestas")
         self.assertEqual(RespuestaClima.objects.count(), 0)
-        self.assertContains(self.client.post(url, datos), "encuesta completa quedó registrada")
+        self.assertContains(self.client.get(url), "Encuesta de clima laboral")
+        self.client.post(url, datos)
+        self.assertEqual(RespuestaClima.objects.count(), 0)
+        self.assertContains(self.client.post(url, dict(datos, accion="enviar_encuesta")), "encuesta completa quedó registrada")
         self.assertEqual(RespuestaClima.objects.count(), 1)
         self.assertEqual(len(RespuestaClima.objects.get().respuestas), len(preguntas))
         self.assertTrue(ParticipanteClima.objects.get(pk=participante.pk).respondio)
         self.assertNotIn("empleado", [f.name for f in RespuestaClima._meta.fields])
         self.assertNotIn("participante", [f.name for f in RespuestaClima._meta.fields])
-        self.assertContains(self.client.post(url, datos), "ya fue registrada")
+        self.assertContains(self.client.post(url, dict(datos, accion="enviar_encuesta")), "ya fue registrada")
         self.assertEqual(RespuestaClima.objects.count(), 1)
 
     @patch("rrhh.tasks.enviar_confirmacion_clima.delay")
@@ -144,14 +149,14 @@ class PreparacionClimaTests(TestCase):
         datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
                  for i, q in enumerate(preguntas)}
         with patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"}):
-            self.client.post(url, {k: v for k, v in datos.items() if k != "q_25"})
+            self.client.post(url, {**{k: v for k, v in datos.items() if k != "q_25"}, "accion": "enviar_encuesta"})
             self.assertFalse(AvisoClima.objects.filter(tipo=AvisoClima.CONFIRMACION).exists())
             encolar.assert_not_called()
             with self.captureOnCommitCallbacks(execute=True):
-                self.client.post(url, datos)
+                self.client.post(url, dict(datos, accion="enviar_encuesta"))
             self.assertEqual(AvisoClima.objects.filter(tipo=AvisoClima.CONFIRMACION).count(), 1)
             encolar.assert_called_once()
-            self.client.post(url, datos)
+            self.client.post(url, dict(datos, accion="enviar_encuesta"))
             self.assertEqual(AvisoClima.objects.filter(tipo=AvisoClima.CONFIRMACION).count(), 1)
 
     def test_resultados_ocultos_con_menos_de_cinco_respuestas(self):
@@ -301,16 +306,36 @@ class AvisosClimaTests(TestCase):
         with patch.dict("os.environ", {"CLIMA_META_ENVIOS_HABILITADOS": "1"}):
             self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 0)
             enviar.assert_not_called()
-            reenvio = EventoCampanaClima.objects.create(
+            EventoCampanaClima.objects.create(
                 campana=self.campana, participante=self.persona, accion="ENVIAR_LIGA_REEMITIDA",
                 actor=self.campana.creada_por, detalle="v2 ENVIADO wamid.recuperada",
             )
             self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 0)
-            EventoCampanaClima.objects.filter(pk=reenvio.pk).update(creado_en=timezone.now() - timedelta(days=4))
-            self.assertEqual(procesar_avisos_clima(campana_id=self.campana.pk)["procesados"], 1)
-            self.assertTrue(AvisoClima.objects.filter(participante=self.persona,
-                                                      tipo=AvisoClima.RECORDATORIO, estado="ENVIADO").exists())
-            enviar.assert_called_once()
+            self.assertFalse(AvisoClima.objects.filter(participante=self.persona,
+                                                      tipo=AvisoClima.RECORDATORIO).exists())
+            enviar.assert_not_called()
+
+    def test_migracion_recupera_wamid_de_ligas_reemitidas(self):
+        from django.apps import apps
+        from importlib import import_module
+        recuperar = import_module("rrhh.migrations.0071_clima_trazabilidad_acceso_y_avisos").recuperar_reenvios
+        self.persona.acceso_version = 2
+        self.persona.save(update_fields=["acceso_version"])
+        AvisoClima.objects.create(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                  estado="ENVIADO", referencia_externa="wamid.original")
+        EventoCampanaClima.objects.create(
+            campana=self.campana, participante=self.persona, accion="REENVIAR_INVITACION_DIRIGIDA",
+            actor=self.campana.creada_por, detalle="v1 ENVIADO wamid.dirigida",
+        )
+        EventoCampanaClima.objects.create(
+            campana=self.campana, participante=self.persona, accion="ENVIAR_LIGA_REEMITIDA",
+            actor=self.campana.creada_por, detalle="v2 ENVIADO wamid.historica",
+        )
+        recuperar(apps, None)
+        aviso = AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION, acceso_version=2)
+        self.assertEqual((aviso.acceso_version, aviso.referencia_externa), (2, "wamid.historica"))
+        self.assertEqual(AvisoClima.objects.get(participante=self.persona, tipo=AvisoClima.INVITACION,
+                                               acceso_version=1, intento=2).referencia_externa, "wamid.dirigida")
 
     @patch("rrhh.services_clima_avisos.whatsapp.enviar_plantilla")
     def test_confirmacion_una_vez_y_sin_respuestas_ni_liga(self, enviar):
