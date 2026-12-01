@@ -262,6 +262,41 @@ class ClosedSalesTests(TestCase):
         self.assertIsNone(row['amount'])
         self.assertIn(self.branches[1].name, row['coverage_note'])
 
+    def test_downloaded_nonempty_report_cannot_turn_missing_detail_into_zero(self):
+        from reportes.closed_sales import closed_month_comparison
+        current = date(2026, 11, 1)
+        for branch in self.branches:
+            job = self.official_report(current, branch)
+            job.logs.update(context={
+                'branch_external_id': branch.external_id, 'sale_date': current.isoformat(),
+                'rows_imported': 10, 'reports_downloaded': 1,
+            })
+        with patch('reportes.closed_sales.get_daily_sales_bulk', return_value={'dates': {}}):
+            row = closed_month_comparison(cutoff=current,
+                previous_totals={'amount': Decimal('100'), 'quantity': Decimal('2')})
+        self.assertIsNone(row['amount'])
+        self.assertIsNone(row['amount_delta_pct'])
+        self.assertEqual(row['comparison_label'], 'N/D')
+
+    def test_old_empty_report_cannot_override_latest_nonempty_report(self):
+        from reportes.closed_sales import official_backfill_evidence
+        current = date(2026, 11, 1)
+        branch = self.branches[0]
+        self.official_report(current, branch)
+        job = self.official_report(current, branch)
+        job.logs.update(context={
+            'branch_external_id': branch.external_id, 'sale_date': current.isoformat(),
+            'rows_imported': 10, 'reports_downloaded': 1,
+        })
+        from reportes.closed_sales import closed_month_comparison
+        with patch('reportes.closed_sales.get_daily_sales_bulk', return_value={'dates': {}}):
+            row = closed_month_comparison(cutoff=current,
+                previous_totals={'amount': Decimal('100'), 'quantity': Decimal('2')})
+        self.assertIsNone(row['amount'])
+        self.assertIn(branch.name, row['coverage_note'])
+        self.assertIn((current, branch.erp_branch_id),
+            official_backfill_evidence([current], {branch.erp_branch_id}))
+
     def test_leap_day_uses_equal_days_in_both_years(self):
         from reportes.closed_sales import closed_month_comparison
         with patch('reportes.closed_sales.get_daily_sales_bulk', return_value={'dates': {}}) as bulk:

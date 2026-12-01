@@ -11,7 +11,7 @@ from core.models import Sucursal
 from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtractionLog, PointSyncJob
 from ventas.services.sales_read_service import get_daily_sales_bulk
 
-CLOSED_SALES_VERSION = 'closed-sales-v6-official-cut-tickets'
+CLOSED_SALES_VERSION = 'closed-sales-v7-current-source-comparison'
 MONTHS = ('', 'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic')
 
 
@@ -32,7 +32,7 @@ def closed_indicator_evidence():
     ).exclude(branch__erp_branch_id__isnull=True)
 
 
-def official_backfill_evidence(days: list[date], expected_branch_ids: set[int], *, closed_only: bool = False) -> set[tuple[date, int]]:
+def official_backfill_evidence(days: list[date], expected_branch_ids: set[int], *, closed_only: bool = False, empty_only: bool = False) -> set[tuple[date, int]]:
     """Return branch-days proven by a successfully downloaded official report."""
     if not days or not expected_branch_ids:
         return set()
@@ -54,7 +54,8 @@ def official_backfill_evidence(days: list[date], expected_branch_ids: set[int], 
     if closed_only:
         logs = logs.filter(sync_job__status=PointSyncJob.STATUS_SUCCESS, sync_job__finished_at__isnull=False)
     evidence: set[tuple[date, int]] = set()
-    for context, started_at in logs.values_list("context", "sync_job__started_at"):
+    seen: set[tuple[date, int]] = set()
+    for context, started_at in logs.order_by('-created_at', '-pk').values_list("context", "sync_job__started_at"):
         payload = context or {}
         branch_id = branch_ids_by_external.get(str(payload.get("branch_external_id") or "").strip())
         try:
@@ -65,6 +66,13 @@ def official_backfill_evidence(days: list[date], expected_branch_ids: set[int], 
         if closed_only and (started_at is None or timezone.localdate(started_at) <= sale_date):
             continue
         if branch_id is not None and reports_downloaded > 0:
+            if empty_only:
+                key = (sale_date, branch_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if payload.get('rows_imported') != 0:
+                    continue
             evidence.add((sale_date, branch_id))
     return evidence
 
@@ -131,7 +139,7 @@ def closed_month_comparison(*, cutoff: date, previous_totals: dict | None = None
         indicator_date__in=read_days,
         branch__erp_branch_id__in=expected, total_amount=0,
     ).values_list('indicator_date', 'branch__erp_branch_id'))
-    confirmed_zeros.update(official_backfill_evidence(read_days, expected))
+    confirmed_zeros.update(official_backfill_evidence(read_days, expected, empty_only=True))
 
     def totals(days):
         amount = quantity = Decimal('0')

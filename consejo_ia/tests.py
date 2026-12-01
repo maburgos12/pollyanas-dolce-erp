@@ -105,7 +105,9 @@ class ConstruirSnapshotTests(TestCase):
             contribucion_total=1000,
         )
 
-        with patch("consejo_ia.services.get_materialized_dashboard_full_payload", return_value=None):
+        with patch("consejo_ia.services.get_materialized_dashboard_full_payload", return_value=None), patch(
+            "consejo_ia.services.timezone.localdate", return_value=date(2026, 6, 1),
+        ):
             snapshot = construir_snapshot()
 
         self.assertTrue(snapshot["rentabilidad_sucursal"]["disponible"])
