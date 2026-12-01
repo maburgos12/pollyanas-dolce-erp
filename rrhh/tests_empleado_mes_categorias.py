@@ -218,6 +218,7 @@ class EmpleadoMesCategoriasMigracionTests(TransactionTestCase):
         antes = ('rrhh', '0070_clima_limite_codigos')
         despues = ('rrhh', '0071_empleado_mes_categorias')
         executor = MigrationExecutor(connection)
+        finales = executor.loader.graph.leaf_nodes()
         executor.migrate([antes])
         try:
             apps = executor.loader.project_state([antes]).apps
@@ -240,4 +241,4 @@ class EmpleadoMesCategoriasMigracionTests(TransactionTestCase):
             self.assertEqual(e_actual.nombre_snapshot, 'Nombre conservado')
             self.assertEqual(e_actual.version, 2)
         finally:
-            MigrationExecutor(connection).migrate([despues])
+            MigrationExecutor(connection).migrate(finales)
