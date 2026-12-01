@@ -25,10 +25,15 @@ Su fallo bloquea `recipe-recovery`, el check obligatorio `test` y, por tanto,
 la integración/publicación por Software Factory. No se permite omitirla o aceptar
 un resultado de otro SHA. Esto cubre la regresión de candado durante el relevo;
 no sustituye la verificación operativa con Point real después de una corrección.
-Cuatro jobs `suite` descubren
+Seis jobs `suite` descubren
 la suite completa, sin etiquetas ni filtros. El gate obligatorio `test` exige que
 todos terminen correctamente y coteja los inventarios completos: ni una prueba
 omitida, duplicada ni un perfil distinto entre shards permite aprobarlo.
+
+Los seis grupos usan seis runners y bases PostgreSQL independientes, sin compartir
+estado mutable. El perfil y cada clase completa se conservan; el gate exige los
+seis manifiestos. El mayor paralelismo se acepta sólo con ahorro total medido y
+requiere vigilar la cola cuando coincidan varios PR. No cambia recursos productivos.
 
 ## Reparto medido
 
