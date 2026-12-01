@@ -36,7 +36,8 @@ class PublicBranchHoursTests(TestCase):
         self.assertTrue(row['closed_all_day'])
         self.assertEqual(row['schedule_type'], 'WEEKLY')
         self.assertEqual(row['weekly_rule'], {'closed_all_day': True, 'windows': []})
-        self.assertEqual(set(row), {'branch_code','branch_name','target_date','timezone','checked_at','status','source','revision','closed_all_day','windows','schedule_type','weekly_rule'})
+        self.assertEqual(set(row), {'branch_code','branch_name','target_date','timezone','checked_at','status','source','revision','closed_all_day','windows','schedule_type','weekly_rule','temporary_range'})
+        self.assertIsNone(row['temporary_range'])
         for private in ('private command', 'private reason', 'hours_owner', 'request_id', 'branch_id', 'approved_at'):
             self.assertNotIn(private, response.content.decode())
         self.assertEqual(response['Cache-Control'], 'no-store')
@@ -71,3 +72,14 @@ class PublicBranchHoursTests(TestCase):
                        {'branch_codes': 'EL'}, {'branch_codes': 'EL_TUNEL,EL_TUNEL'}, {'branch_codes': ''}):
             self.assertEqual(self.read(**kwargs).status_code, 400)
         self.assertEqual(self.client.post('/api/public/branch-hours/', {}).status_code, 405)
+
+    def test_explicit_range_exposes_its_dates_and_expires(self):
+        start = self.day.isoformat()
+        end = (self.day + timedelta(days=12)).isoformat()
+        rule = {'kind': 'range', 'start_date': start, 'end_date': end,
+                'closed_all_day': False, 'time_windows': [{'open': '09:00', 'close': '18:00'}]}
+        obj, payload = create_request_from_rules(raw_text='test', branch_ids=[self.branch.pk], rules=[rule], actor=self.user)
+        approve_request(request_obj=obj, actor=self.user, expected_revision=payload['revision'])
+        self.assertEqual(self.read().json()['branches'][0]['temporary_range'], {'start_date': start, 'end_date': end})
+        next_day = (self.day + timedelta(days=13)).isoformat()
+        self.assertIsNone(self.read(target_date=next_day).json()['branches'][0]['temporary_range'])
