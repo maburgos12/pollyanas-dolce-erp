@@ -1,11 +1,12 @@
 """Formularios del reconocimiento mensual; reglas compartidas en el servicio."""
 from django import forms
-from .models_empleado_mes import SECCIONES
+from .models_empleado_mes import SECCIONES, CATEGORIAS
 
 DATE = {"type": "date"}
 
 
 class PeriodoForm(forms.Form):
+    categoria = forms.ChoiceField(label="Reconocimiento", choices=CATEGORIAS, initial="CEDIS")
     mes = forms.DateField(label="Mes evaluado", widget=forms.DateInput(format="%Y-%m", attrs={"type": "month"}), input_formats=["%Y-%m", "%Y-%m-%d"])
     fecha_limite = forms.DateField(label="Fecha límite de captura (opcional)", required=False, widget=forms.DateInput(format="%Y-%m-%d", attrs=DATE), help_text="Deja vacío para capturar hasta que RRHH registre al ganador y cierre las evaluaciones.")
 
