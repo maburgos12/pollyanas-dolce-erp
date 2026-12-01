@@ -34,11 +34,36 @@ class PublicBranchHoursTests(TestCase):
         self.assertEqual(row['revision'], obj.canonical_payload['revision'])
         self.assertEqual(row['status'], 'VERIFIED')
         self.assertTrue(row['closed_all_day'])
-        self.assertEqual(set(row), {'branch_code','branch_name','target_date','timezone','checked_at','status','source','revision','closed_all_day','windows'})
+        self.assertEqual(row['schedule_type'], 'WEEKLY')
+        self.assertEqual(row['weekly_rule'], {'closed_all_day': True, 'windows': []})
+        self.assertEqual(set(row), {'branch_code','branch_name','target_date','timezone','checked_at','status','source','revision','closed_all_day','windows','schedule_type','weekly_rule'})
         for private in ('private command', 'private reason', 'hours_owner', 'request_id', 'branch_id', 'approved_at'):
             self.assertNotIn(private, response.content.decode())
         self.assertEqual(response['Cache-Control'], 'no-store')
         read_regular.assert_not_called()
+
+    def test_dated_change_leaves_standing_week_intact(self):
+        current = self.day.isoformat()
+        windows = [{'open': '11:00', 'close': '21:00'}]
+        def approve(rule):
+            obj, _ = create_request_from_rules(raw_text='test', branch_ids=[self.branch.pk],
+                                               rules=[rule], actor=self.user)
+            approve_request(request_obj=obj, actor=self.user, expected_revision=obj.canonical_payload['revision'])
+        approve({'kind': 'weekly', 'start_date': current, 'weekdays': list(range(7)),
+                 'closed_all_day': False, 'time_windows': windows})
+        approve({'kind': 'date', 'start_date': current, 'closed_all_day': True, 'time_windows': []})
+        today = self.read().json()['branches'][0]
+        self.assertTrue(today['closed_all_day'])
+        self.assertEqual(today['schedule_type'], 'TEMPORARY')
+        self.assertEqual(today['weekly_rule'], {'closed_all_day': False, 'windows': windows})
+
+        tomorrow = (self.day + timedelta(days=1)).isoformat()
+        approve({'kind': 'weekly', 'start_date': tomorrow, 'weekdays': list(range(7)),
+                 'closed_all_day': True, 'time_windows': []})
+        future = self.read(target_date=tomorrow).json()['branches'][0]
+        self.assertTrue(future['closed_all_day'])
+        self.assertEqual(future['schedule_type'], 'WEEKLY')
+        self.assertEqual(future['weekly_rule'], {'closed_all_day': False, 'windows': windows})
 
     def test_bounded_dates_exact_codes_and_get_only(self):
         for kwargs in ({'target_date': '2026-02-30'}, {'target_date': '20261122'},
