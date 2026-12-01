@@ -1,4 +1,5 @@
 from datetime import datetime
+from tempfile import TemporaryDirectory
 
 from django.contrib.auth.models import Group, User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -69,6 +70,28 @@ class LogisticaReportesApiTests(TestCase):
 
     def _auth(self, token: str):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+    def test_cierre_multipart_guarda_kilometraje_gas_y_foto(self):
+        self.client.force_authenticate(self.user_repartidor)
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            bitacora = BitacoraSalidaLlegada.objects.create(
+                repartidor=self.repartidor, unidad=self.unidad, km_salida=100,
+                nivel_gas_salida="1/2", foto_tablero_salida="bitacora/salida-sintetica.gif",
+            )
+            response = self.client.patch(
+                reverse("api_logistica_bitacora_salida_detail", args=[bitacora.pk]),
+                {
+                    "km_llegada": "101", "nivel_gas_llegada": "1/4",
+                    "foto_tablero_llegada": SimpleUploadedFile("llegada.gif", VALID_GIF, content_type="image/gif"),
+                }, format="multipart",
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+            bitacora.refresh_from_db()
+            self.assertTrue(bitacora.cerrada)
+            self.assertEqual(bitacora.km_llegada, 101)
+            self.assertEqual(bitacora.nivel_gas_llegada, "1/4")
+            with bitacora.foto_tablero_llegada.open("rb") as photo:
+                self.assertEqual(photo.read(), VALID_GIF)
 
     def test_repartidor_crea_reporte_via_api(self):
         self._auth(self._jwt_for("repartidor.api"))

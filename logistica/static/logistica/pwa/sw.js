@@ -1,4 +1,4 @@
-const CACHE_NAME = "pollyanas-logistica-pwa-v107-safari-ubicacion";
+const CACHE_NAME = "pollyanas-logistica-pwa-v108-safari-fotos";
 const SHELL_ASSETS = [
   "/logistica/app/",
   "/static/logistica/pwa/offline_queue_compat.js?v=route-control-v63-carga-tramos-consolidada",
