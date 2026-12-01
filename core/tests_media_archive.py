@@ -147,6 +147,28 @@ class HistoricalBitacoraArchiveTests(TestCase):
         self.source.write_bytes(self.payload)
         self.assertEqual(self.client.get(f"/media/{self.name}").status_code, 404)
 
+    def test_drivers_can_read_only_their_own_local_and_archived_photos(self):
+        Repartidor.objects.create(user=self.other, sucursal=self.branch)
+        for archived in (False, True):
+            if archived:
+                self.verified()
+                self.source.unlink()
+            for field in ("foto_tablero_salida", "foto_tablero_llegada", "foto_ticket_combustible"):
+                BitacoraSalidaLlegada.objects.filter(pk=self.record.pk).update(
+                    foto_tablero_salida="", foto_tablero_llegada="", foto_ticket_combustible="",
+                )
+                BitacoraSalidaLlegada.objects.filter(pk=self.record.pk).update(**{field: self.name})
+                for user, expected in ((self.driver, 200), (self.other, 302)):
+                    with self.subTest(archived=archived, field=field, user=user):
+                        self.client.force_login(user)
+                        response = self.client.get(f"/media/{self.name}")
+                        self.assertEqual(response.status_code, expected)
+                        if expected == 200:
+                            self.assertEqual(response["Content-Type"], "image/jpeg")
+                            self.assertEqual(b"".join(response.streaming_content), self.payload)
+                        else:
+                            self.assertEqual(response.url, "/logistica/app/")
+
     def test_indexed_original_rechecks_current_record_module_and_staff_permissions(self):
         self.verified()
         self.client.force_login(self.reviewer)
@@ -290,7 +312,9 @@ class HistoricalBitacoraArchiveTests(TestCase):
         self.assertEqual(response.url, "/logistica/app/")
         self.client.force_login(self.driver)
         with override_settings(MEDIA_ARCHIVE_ROOT=""):
-            self.assertEqual(self.client.get(f"/media/{self.name}").status_code, 302)
+            response = self.client.get(f"/media/{self.name}")
+            self.assertEqual(response.status_code, 404)
+            self.assertNotIn(self.payload, response.content)
         self.assertEqual(self.client.get("/rrhh/").status_code, 302)
 
     def test_retirement_blocked_without_receipt_confirmation_or_with_changed_original(self):
