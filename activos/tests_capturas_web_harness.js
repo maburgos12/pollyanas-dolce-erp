@@ -7,6 +7,14 @@ const crypto = require('node:crypto');
 const source = fs.readFileSync(process.env.CAPTURE_SCRIPT || 'static/activos/capturas.js', 'utf8');
 const engine = fs.readFileSync('static/js/erp_actions.js', 'utf8');
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
+async function bounded(promise) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Capture submission did not settle')), 5000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 function storage() {
   const map = new Map();
   return {map, getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key)};
@@ -34,7 +42,7 @@ function fixture(store = storage(), options = {}) {
   if (options.noSolicitudes) controls = controls.filter(control => control.name !== "solicitud_id");
   controls.forEach(control => {control.disabled=false; control.dataset={};});
   const submit={type:'submit',textContent:'Guardar',dataset:{},disabled:false,focus(){}};
-  const listeners = {};
+  const listeners = {}, submissions = [];
   const node = () => ({children:[],dataset:{},_text:'',set textContent(value){this._text=value;this.children=[];},get textContent(){return this._text;},appendChild(child){this.children.push(child);},remove(){},focus(){}});
   const feedback=node(), details={open:false}, requests=[];
   let submissionActive = false;
@@ -52,9 +60,19 @@ function fixture(store = storage(), options = {}) {
       submissionActive = true;setTimeout(()=>{submissionActive=false;},0);
       let stopped=false;
       const event={type:'submit',currentTarget:form,submitter:button,preventDefault(){},stopImmediatePropagation(){stopped=true;}};
-      for(const capture of [true,false]) for(const entry of listeners.submit || []) if(entry.capture === capture && !stopped) entry.callback(event);
+      for(const capture of [true,false]) for(const entry of listeners.submit || []) if(entry.capture === capture && !stopped) {
+        const pending = entry.callback(event);
+        if (pending && typeof pending.then === 'function') submissions.push(pending);
+      }
     }
   };
+  async function settled() {
+    await bounded((async () => {
+      while (submissions.length) await Promise.all(submissions.splice(0));
+      // Let the simulated browser release its synchronous requestSubmit guard.
+      await tick();
+    })());
+  }
   class BrowserFormData extends FormData {
     constructor(input) {
       super();if(!input) return;
@@ -84,7 +102,8 @@ function fixture(store = storage(), options = {}) {
   vm.runInNewContext(engine,context);
   vm.runInNewContext(source,context);
   return {form,controls,feedback,requests,details,submit,store,fire:(name,detail={})=>form.dispatchEvent({type:name,detail}),
-    async save(){form.requestSubmit();for(let i=0;i<10;i++) await tick();},
+    async save(){form.requestSubmit();await settled();},
+    settled,
     record(){return JSON.parse(store.getItem('activos:captura:v1:'+(options.actor || '7')+':'+(options.surface || 'ordenes')));}};
 }
 async function check() {
@@ -173,10 +192,11 @@ async function check() {
     const extraAction=fixture(scoped,{surface});await extraAction.save();assert.equal(extraAction.requests.length,0,'Otra operación no se acepta en reportes/registro');
   }
   // Repeated clicks while hashing cannot start another fetch or alter the snapshot.
-  let finish;
-  const slow=fixture(storage(),{files:[file('A')],crypto:{randomUUID:crypto.randomUUID,subtle:{digest:()=>new Promise(resolve=>{finish=()=>resolve(new Uint8Array(32).buffer);})}}});
-  slow.form.requestSubmit();await tick();slow.form.requestSubmit();assert.equal(slow.requests.length,0);assert.ok(slow.controls.every(c=>c.disabled));
-  finish();for(let i=0;i<10;i++) await tick();assert.equal(slow.requests.length,1);
+  let finish, started;
+  const hashing=new Promise(resolve=>{started=resolve;});
+  const slow=fixture(storage(),{files:[file('A')],crypto:{randomUUID:crypto.randomUUID,subtle:{digest:()=>new Promise(resolve=>{finish=()=>resolve(new Uint8Array(32).buffer);started();})}}});
+  slow.form.requestSubmit();await bounded(hashing);slow.form.requestSubmit();assert.equal(slow.requests.length,0);assert.ok(slow.controls.every(c=>c.disabled));
+  finish();await slow.settled();assert.equal(slow.requests.length,1);
   console.log('PASS: real shared motor + fresh DOM recovery, repeated fields, exact checks/multiple, current CSRF, SHA/missing/different files, receipts, explicit new, storage errors, namespaces, double click, rejection/uncertain lifecycle.');
 }
 check().catch(error=>{console.error(error);process.exit(1);});
