@@ -124,10 +124,10 @@ def projection_rank(row, target_date):
     return (rule_priority(row[1], target_date), *row[0][1:])
 
 
-def resolve_approved_rule(branch, target_date):
+def resolve_approved_rule(branch, target_date, *, weekly_reference=None):
     from horarios_especiales.models import SolicitudHorarioEspecial
 
-    candidates = []
+    candidates, weekly = [], []
     requests = SolicitudHorarioEspecial.objects.filter(
         canonical_payload__schema_version=2,
         canonical_payload__locations__contains=[{"branch_id": branch.id}],
@@ -144,17 +144,35 @@ def resolve_approved_rule(branch, target_date):
             action="APPROVED", payload_json__revision=payload.get("revision"),
         ).exists():
             return {"status": "UNKNOWN", "reason": "SPECIAL_HOURS_CONFLICT_OR_INVALID"}
-        applicable = [(index, rule) for index, rule in indexed_branch_rules(payload, branch.id) if rule_applies(rule, target_date)]
-        relevant += bool(applicable)
+        applicable = False
+        for index, rule in indexed_branch_rules(payload, branch.id):
+            rank = (request.approved_at, request.id, index)
+            applies = rule_applies(rule, target_date)
+            standing = (weekly_reference is not None and rule["kind"] == "weekly"
+                        and not rule.get("end_date") and rule["start_date"] <= weekly_reference.isoformat()
+                        and target_date.weekday() in rule["weekdays"])
+            if applies:
+                candidates.append(((rule_priority(rule, target_date), *rank), request, rule))
+            if standing:
+                weekly.append((rank, rule))
+            applicable |= applies or standing
+        relevant += applicable
         if relevant > 100:
             return {"status": "UNKNOWN", "reason": "SPECIAL_HOURS_CONFLICT_OR_INVALID"}
-        for index, rule in applicable:
-            candidates.append(((rule_priority(rule, target_date), request.approved_at, request.id, index), request, rule))
-    if not candidates:
-        return None
-    _, request, rule = max(candidates, key=lambda candidate: candidate[0])
-    return {"status": "VERIFIED", "source": "ERP_APPROVED_SPECIAL_HOURS", "reason": None,
-            "closed_all_day": rule["closed_all_day"], "windows": sorted(rule["time_windows"], key=lambda w: w["open"]),
-            "revision": request.canonical_payload["revision"], "request_id": request.id,
-            "rule_kind": rule["kind"], "source_channel": request.source_channel,
-            "approved_at": request.approved_at.isoformat()}
+    result = {}
+    if weekly:
+        _, rule = max(weekly, key=lambda candidate: candidate[0])
+        result["weekly_rule"] = {
+            "closed_all_day": rule["closed_all_day"],
+            "windows": sorted(rule["time_windows"], key=lambda window: window["open"]),
+        }
+    if candidates:
+        _, request, rule = max(candidates, key=lambda candidate: candidate[0])
+        result.update(status="VERIFIED", source="ERP_APPROVED_SPECIAL_HOURS", reason=None,
+                      closed_all_day=rule["closed_all_day"], windows=sorted(rule["time_windows"], key=lambda w: w["open"]),
+                      revision=request.canonical_payload["revision"], request_id=request.id,
+                      rule_kind=rule["kind"], source_channel=request.source_channel,
+                      approved_at=request.approved_at.isoformat())
+        if weekly_reference is not None:
+            result["schedule_type"] = "WEEKLY" if rule["kind"] == "weekly" and not rule.get("end_date") else "TEMPORARY"
+    return result or None

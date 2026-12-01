@@ -97,13 +97,15 @@ class PublicBranchHoursView(APIView):
                 raise ValueError
             rows = []
             for branch in branches:
-                payload = read_effective_hours(branch.codigo, target, include_regular=False)
+                payload = read_effective_hours(branch.codigo, target, include_regular=False, weekly_reference=today)
                 effective = payload["effective"]
                 rows.append({"branch_code": branch.codigo, "branch_name": branch.nombre,
                     "target_date": raw_date, "timezone": "America/Mazatlan", "checked_at": payload["checked_at"],
                     "status": ("NO_OVERRIDE" if effective.get("reason") == "SPECIAL_HOURS_NOT_CONFIRMED" else effective["status"]),
                     "source": effective.get("source"), "revision": effective.get("revision"),
-                    "closed_all_day": effective.get("closed_all_day"), "windows": effective["windows"]})
+                    "closed_all_day": effective.get("closed_all_day"), "windows": effective["windows"],
+                    "schedule_type": effective.get("schedule_type", "TEMPORARY") if effective["status"] == "VERIFIED" else None,
+                    "weekly_rule": effective.get("weekly_rule")})
         except (ValueError, OverflowError):
             return Response({"detail": "Se requieren códigos exactos (máximo 10) y fecha ISO entre ayer y 366 días."}, status=400)
         return Response({"target_date": raw_date, "timezone": "America/Mazatlan", "branches": rows},
