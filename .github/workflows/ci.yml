@@ -176,6 +176,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=2g
           --health-cmd pg_isready
           --health-interval 5s
           --health-timeout 5s
@@ -195,6 +196,14 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
+      # Only this disposable CI database uses RAM; PostgreSQL durability stays enabled.
+      - name: Verify isolated PostgreSQL tmpfs and unchanged durability
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          test "$(docker exec "$POSTGRES_CONTAINER" stat -f -c %T /var/lib/postgresql/data)" = tmpfs
+          test "$(docker exec "$POSTGRES_CONTAINER" psql -U postgres -d test_erp -Atc "SELECT current_setting('fsync') || ',' || current_setting('full_page_writes') || ',' || current_setting('synchronous_commit')")" = on,on,on
+          docker exec "$POSTGRES_CONTAINER" df -h /var/lib/postgresql/data
       # Full discovery includes cierre inventario and performance-tagged tests.
       # One database setup per job; keepdb avoids legacy open-connection DROP errors.
       - name: Run full-suite shard (bloqueante)
