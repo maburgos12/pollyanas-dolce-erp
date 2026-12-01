@@ -1957,6 +1957,7 @@
         draft[fileField] = null;
         if (previewField) draft[previewField] = "";
         draft[errorField] = "";
+        const screen = state.pantallaActual;
         try {
           // WebKit 319985 can send an empty multipart body for disk-backed Files.
           const bytes = await file.arrayBuffer();
@@ -1969,7 +1970,7 @@
           if (draft[readKey] !== readId) return;
           draft[errorField] = "No se pudo leer la foto. Tómala de nuevo antes de guardar.";
         }
-        renderFn();
+        if (state.pantallaActual === screen) renderFn();
       }
 
       function apiErrorMessage(error, fallback) {
@@ -4850,6 +4851,7 @@
 
       function limpiarFotoCargaCombustible() {
         const draft = ensureBitacoraSalidaDraft();
+        draft.carga_foto_ticketReadId = (draft.carga_foto_ticketReadId || 0) + 1;
         draft.carga_foto_ticket = null;
         draft.cargaFotoTicketPreview = "";
         draft.cargaFotoTicketError = "";
@@ -5112,6 +5114,7 @@
 
       function resetCargaCombustibleForm() {
         const draft = ensureBitacoraSalidaDraft();
+        draft.carga_foto_ticketReadId = (draft.carga_foto_ticketReadId || 0) + 1;
         draft.registrando_combustible = false;
         draft.carga_litros = "";
         draft.carga_importe_total = "";
@@ -5768,6 +5771,7 @@
         const draft = ensureInspeccionDraft();
         draft.tiene_golpes = !draft.tiene_golpes;
         if (!draft.tiene_golpes) {
+          draft.foto_golpesReadId = (draft.foto_golpesReadId || 0) + 1;
           draft.foto_golpes = null;
           draft.fotoGolpesPreview = "";
           draft.fotoGolpesError = "";
@@ -5834,7 +5838,7 @@
 
       async function boot() {
         if ("serviceWorker" in navigator) {
-          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v108-safari-fotos", { scope: "/logistica/" }).catch(() => {});
+          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v109-safari-fotos", { scope: "/logistica/" }).catch(() => {});
         }
         window.addEventListener("online", () => {
           flushAllOfflineQueues();

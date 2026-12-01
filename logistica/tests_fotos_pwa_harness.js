@@ -12,6 +12,7 @@ function setup() {
   const context = {
     File, Date, PHOTO_MAX_AGE_MS: 60000, PHOTO_CAPTURE_SESSION_MS: 60000,
     URL: { createObjectURL: () => 'blob:synthetic-photo' },
+    state: { pantallaActual: 'bitacora_salida' },
   };
   vm.createContext(context);
   vm.runInContext(capture, context);
@@ -21,7 +22,7 @@ function setup() {
     { files: file ? [file] : [], dataset: { captureStartedAt: String(Date.now()) }, value: 'selected' },
     draft, 'photo', 'preview', () => { renders++; }, 'error',
   );
-  return { draft, select, renders: () => renders };
+  return { context, draft, select, renders: () => renders };
 }
 
 function photo(name = 'camera.png') {
@@ -96,8 +97,50 @@ test('cancelling invalidates a pending selection', async () => {
   assert.equal(draft.preview, '');
 });
 
+test('photo removal, fuel reset and damage toggle invalidate pending reads', async () => {
+  const handlers = [
+    ['limpiarFotoCargaCombustible', 'async function seleccionarUnidadSalida', 'carga_foto_ticket', 'cargaFotoTicketPreview'],
+    ['resetCargaCombustibleForm', 'function renderCargasCombustibleRuta', 'carga_foto_ticket', 'cargaFotoTicketPreview'],
+    ['toggleGolpes', 'async function enviarInspeccion', 'foto_golpes', 'fotoGolpesPreview'],
+  ];
+  for (const [name, end, field, preview] of handlers) {
+    const { context, draft } = setup();
+    draft.tiene_golpes = true;
+    context.ensureBitacoraSalidaDraft = context.ensureInspeccionDraft = () => draft;
+    context.renderBitacoraSalida = context.renderInspeccionVehiculo = () => {};
+    context.document = { getElementById: () => null };
+    vm.runInContext(source.slice(source.indexOf(`function ${name}(`), source.indexOf(end)), context);
+    const picked = photo();
+    const bytes = await picked.arrayBuffer();
+    let finish;
+    const delayed = new Promise(resolve => { finish = resolve; });
+    picked.arrayBuffer = () => delayed;
+    const pending = context.setLivePhoto({ files: [picked], dataset: {} }, draft, field, preview, () => {}, 'error');
+    context[name]();
+    finish(bytes);
+    await pending;
+    assert.equal(draft[field], null, `${name} must not be undone by a late read`);
+    assert.equal(draft[preview], '');
+  }
+});
+
+test('a completed photo read does not render a screen the user has left', async () => {
+  const { context, draft, select, renders } = setup();
+  const picked = photo();
+  const bytes = await picked.arrayBuffer();
+  let finish;
+  const delayed = new Promise(resolve => { finish = resolve; });
+  picked.arrayBuffer = () => delayed;
+  const pending = select(picked);
+  context.state.pantallaActual = 'dashboard';
+  finish(bytes);
+  await pending;
+  assert.equal(renders(), 0);
+  assert.equal(draft.photo.name, picked.name);
+});
+
 test('old gallery photos still fail the existing camera freshness rule', async () => {
-  const context = { File, Date, PHOTO_MAX_AGE_MS: 60000, PHOTO_CAPTURE_SESSION_MS: 60000, URL: {} };
+  const context = { File, Date, PHOTO_MAX_AGE_MS: 60000, PHOTO_CAPTURE_SESSION_MS: 60000, URL: {}, state: {} };
   vm.createContext(context);
   vm.runInContext(capture, context);
   const draft = {};
