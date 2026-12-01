@@ -1095,7 +1095,6 @@ def _select_product_day_source(
     if analytic is not None:
         if _sales_facts_are_clean(start_date=target_day, end_date=target_day):
             return _annotate_range_response(analytic, accepted=True, reason="analytic_fact")
-        candidates.append(analytic)
     authoritative = _authoritative_product_day_selection(target_day=target_day, branch_ids=branch_ids)
     if authoritative is not None:
         candidates.append(authoritative)
@@ -1317,6 +1316,8 @@ def get_sales_range(
     if analytic_selected is not None and _sales_facts_are_clean(start_date=start_date, end_date=end_date):
         return _annotate_range_response(analytic_selected, accepted=True, reason="analytic_fact")
 
+    # Dirty analytic copies cannot compete with the current source rows.
+    candidates = []
     authoritative = _authoritative_range_read(
         start_date=start_date,
         end_date=end_date,
