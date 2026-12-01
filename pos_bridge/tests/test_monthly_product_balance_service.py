@@ -983,7 +983,11 @@ class MonthlyProductBalanceLedgerTests(TestCase):
         self._production(self.parent, "99", date(2027, 1, 1), "january")
         service, official = self._service()
 
-        row = service.build("2026-12").rows[self.parent.id]
+        with patch(
+            "pos_bridge.services.monthly_product_balance_service.timezone.localdate",
+            return_value=date(2027, 1, 2),
+        ):
+            row = service.build("2026-12").rows[self.parent.id]
 
         self.assertEqual(row.production, Decimal("2"))
         self.assertIsNone(row.calculated_closing)
