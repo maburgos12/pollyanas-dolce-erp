@@ -125,7 +125,7 @@ def _read_regular(branch, target_date):
     return regular, public_code
 
 
-def read_effective_hours(branch_name, target_date, *, include_regular=True):
+def read_effective_hours(branch_name, target_date, *, include_regular=True, weekly_reference=None):
     matches, errors = resolve_branch_token(branch_name, reference_date=target_date)
     if errors or len(matches) != 1:
         raise ValueError("No se pudo identificar una sucursal operativa única.")
@@ -161,10 +161,12 @@ def read_effective_hours(branch_name, target_date, *, include_regular=True):
     elif candidates:
         effective.update(status="VERIFIED", source="ERP_APPROVED_SPECIAL_HOURS", reason=None, **candidates[0])
     from horarios_especiales.services.rules import resolve_approved_rule
-    rule = resolve_approved_rule(branch, target_date)
+    rule = resolve_approved_rule(branch, target_date, weekly_reference=weekly_reference)
     # Legacy exact-date exceptions retain their conservative conflict checks.
     if rule is not None and not details:
         effective.update(rule)
+    elif rule is not None and rule.get("weekly_rule"):
+        effective["weekly_rule"] = rule["weekly_rule"]
     return {"branch_id": str(branch.id), "branch_code": branch.codigo, "branch_name": branch.nombre,
             "public_branch_code": public_code, "target_date": target_date.isoformat(), "timezone": settings.TIME_ZONE,
             "checked_at": timezone.now().isoformat(), "regular": regular, "effective": effective}
