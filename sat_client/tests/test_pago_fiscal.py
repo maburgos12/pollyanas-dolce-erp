@@ -26,13 +26,13 @@ def pdf_lineas(lineas):
     return out.getvalue()
 
 
-def acuse_sintetico():
+def acuse_sintetico(operacion="10001", ultimo="1", importe="100"):
     return pdf_lineas(['ACUSE DE RECIBO', 'RFC: AAA010101AAA', 'Nombre: CONTRIBUYENTE DE PRUEBA',
                       'Tipo de declaración: Normal', 'Período de la declaración: Marzo Ejercicio: 2026',
-                      'Número de operación: 10001', '20/04/2026 10:00',
-                      'Concepto de pago 1: ISR personas físicas', 'Cantidad a pagar: 100',
-                      'SECCIÓN LÍNEA DE CAPTURA', 'Línea de Captura:', '0000 ABCD 0000 0000 0001',
-                      'Importe total a pagar: $100', 'Vigente hasta: 30/04/2026'])
+                      f'Número de operación: {operacion}', '20/04/2026 10:00',
+                      'Concepto de pago 1: ISR personas físicas', f'Cantidad a pagar: {importe}',
+                      'SECCIÓN LÍNEA DE CAPTURA', 'Línea de Captura:', f'0000 ABCD 0000 0000 000{ultimo}',
+                      f'Importe total a pagar: ${importe}', 'Vigente hasta: 30/04/2026'])
 
 
 def banco_sintetico(nombre='CONTRIBUYENTE DE PRUEBA', linea='0000 ABCD 0000 0000 0001', importe='100', fecha='24/04/2026', referencia='123456'):
@@ -135,3 +135,62 @@ class PagoFiscalTests(TestCase):
             doc = DocumentoFiscal.objects.get(clase='comprobante')
             self.client.force_login(reader)
             self.assertEqual(self.client.get(f'/sat/historial/documentos/{doc.pk}/').status_code, 403)
+
+    def test_banbajio_un_original_dos_pagos_y_reexportacion(self):
+        segundo, _ = importar_documento_fiscal(
+            contenido=acuse_sintetico('10002', '2', '250'), usuario=self.dg,
+            datos=dict(clase='acuse', rfc='AAA010101AAA', ejercicio=2026, periodicidad='mensual',
+                       periodo=3, numero_operacion='10002', tipo_declaracion='Normal',
+                       fecha_presentacion='2026-04-20T10:00:00-07:00', nombre_original='acuse2.pdf',
+                       fuente='Fuente sintética'))
+        encabezado = ('CONTRIBUYENTE DE PRUEBA,100,Conecta BanBajio,04,01-May-2026,12:00:00,'
+                      'Mes Anterior,TODOS,01-Abr-2026 al 30-Abr-2026\n'
+                      '#,Fecha Movimiento,Hora,Recibo,Descripción,Cargos,Abonos,Saldo\n')
+
+        def movimiento(n, importe, folio):
+            return (f'{n},24-Abr-2026,15:00:00,900{n},Retiro de Recursos Pago de impuestos RFC | '
+                    f'Pago Referenciado | Folio: {folio} por BajioNet | por ({importe}) mxn |  '
+                    f'REF. 0000ABCD00000000000{n} | Beneficiario | TESOFE INGRESOS FEDERALES REC | '
+                    f'Hora: 15:00:00 | Recibo # 900{n},{importe},,50.00\n')
+
+        fila1, fila2 = movimiento(1, '100.00', '10025'), movimiento(2, '250.00', '10026')
+        contenido = (encabezado + fila1 + fila2).encode()
+        datos1 = dict(self.datos, nombre_original='banbajio.txt', referencia_pago='BANBAJIO:10025')
+        datos2 = dict(datos1, acuse_sha256=segundo.sha256, linea_captura='0000ABCD000000000002',
+                      importe_pagado='250.00', referencia_pago='BANBAJIO:10026')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'banbajio.txt').write_bytes(contenido)
+            manifest = root / 'manifest.json'
+            manifest.write_text(json.dumps([
+                dict(datos, file='banbajio.txt', source='Fuente sintética', sha256=hashlib.sha256(contenido).hexdigest())
+                for datos in [datos1, datos2]
+            ]))
+            for apply, nuevos in [(False, None), (True, 2), (True, 0)]:
+                out = StringIO()
+                call_command('importar_historial_fiscal', manifest=str(manifest), documentos_dir=str(root),
+                             usuario_id=self.dg.pk, apply=apply, stdout=out)
+                self.assertEqual(json.loads(out.getvalue()).get('nuevos'), nuevos)
+
+        cambios = [
+            (contenido.replace(b'10025', b'10099'), dict(datos1, referencia_pago='BANBAJIO:10099')),
+            (contenido.replace(b'100.00,,', b'99.00,,'), datos1),
+            (contenido.replace(b'CONTRIBUYENTE DE PRUEBA', b'OTRO CONTRIBUYENTE'), datos1),
+            (contenido + fila1.encode(), datos1),
+        ]
+        for entrada, datos in cambios:
+            with self.assertRaises(ValidationError):
+                importar_documento_fiscal(contenido=entrada, datos=datos, usuario=self.dg)
+        self.assertEqual(DocumentoFiscal.objects.filter(clase='comprobante').count(), 2)
+        self.assertEqual(OperacionFiscal.objects.count(), 2)
+        self.client.force_login(self.dg)
+        for acuse, datos in [(self.acuse, datos1), (segundo, datos2)]:
+            doc, created = importar_documento_fiscal(
+                contenido=(encabezado + fila2 + fila1).encode(), datos=datos, usuario=self.dg)
+            self.assertFalse(created)
+            self.assertEqual(doc.acuse_pago_id, acuse.pk)
+            self.assertEqual(doc.sha256, hashlib.sha256(contenido).hexdigest())
+            response = self.client.get(f'/sat/historial/documentos/{doc.pk}/')
+            self.assertEqual(response.content, contenido)
+            self.assertEqual(response['Content-Type'], 'text/plain; charset=utf-8')
+            self.assertIn('attachment', response['Content-Disposition'])

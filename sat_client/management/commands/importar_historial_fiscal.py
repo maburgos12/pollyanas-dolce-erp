@@ -59,4 +59,4 @@ class Command(BaseCommand):
                                           'pagos_acreditados': DocumentoFiscal.objects.filter(pk__in=ids, clase='comprobante').count()}))
         except (KeyError, TypeError, ValueError, OSError, ValidationError, PermissionError, get_user_model().DoesNotExist):
             # No incluir RFC, rutas, operaciones ni contenido fiscal en logs de error.
-            raise CommandError('Lote no incorporado: revisa identidad, PDF, huella, permisos y conflictos.') from None
+            raise CommandError('Lote no incorporado: revisa identidad, archivo, huella, permisos y conflictos.') from None

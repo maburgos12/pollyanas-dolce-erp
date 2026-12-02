@@ -18,7 +18,7 @@
     <div><label for="fiscal-year">Ejercicio</label><input id="fiscal-year" type="number" min="2000" max="2100" name="ejercicio" value="{{ ejercicio }}"></div>
     <button class="btn btn-primary" type="submit">Consultar</button>
   </form>
-  <h2 id="fiscal-lista">{{ pagina.paginator.count }} operaciones · {{ documentos_total }} PDF</h2>
+  <h2 id="fiscal-lista">{{ pagina.paginator.count }} operaciones · {{ documentos_total }} documentos</h2>
   <p>{{ pagos_total }} comprobantes de pago acreditados en esta consulta.</p>
   <div class="fiscal-table table-responsive" role="region" aria-labelledby="fiscal-lista" tabindex="0">
     <table><caption>Documentos fiscales incorporados</caption><thead><tr><th scope="col">Contribuyente y periodo</th><th scope="col">Presentación</th><th scope="col">Originales e importes declarados</th><th scope="col">Pago</th></tr></thead><tbody>
