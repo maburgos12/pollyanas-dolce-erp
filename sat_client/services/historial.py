@@ -1,11 +1,14 @@
-"""Custodia transaccional de originales fiscales; no genera gastos ni pagos."""
+"""Custodia de originales fiscales sin asientos ni movimientos bancarios."""
 import hashlib
 import re
+import unicodedata
+from datetime import datetime
+from decimal import Decimal
 from io import BytesIO
 
 import pdfplumber
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
 
@@ -42,7 +45,7 @@ def validar_documento_fiscal(*, contenido, datos):
         if not operacion.fecha_presentacion or timezone.is_naive(operacion.fecha_presentacion):
             raise ValueError()
         clase = datos['clase']
-        if clase not in dict(DocumentoFiscal._meta.get_field('clase').choices):
+        if clase not in ('acuse', 'declaracion'):
             raise ValueError()
         with pdfplumber.open(BytesIO(contenido)) as pdf:
             pages = [page.extract_text(x_tolerance=1) or '' for page in pdf.pages]
@@ -90,6 +93,17 @@ def validar_documento_fiscal(*, contenido, datos):
 def importar_documento_fiscal(*, contenido, datos, usuario):
     if not puede_ver_historial(usuario):
         raise PermissionError('Sólo Dirección puede incorporar documentos fiscales.')
+    if datos.get('clase') == 'comprobante':
+        valores = validar_comprobante_fiscal(contenido=contenido, datos=datos)
+        try:
+            with transaction.atomic():
+                OperacionFiscal.objects.select_for_update().get(pk=valores['operacion'].pk)
+                doc, created = DocumentoFiscal.objects.get_or_create(sha256=valores['sha256'], defaults=dict(valores, incorporado_por=usuario))
+                if any(getattr(doc, key) != valores[key] for key in ['operacion', 'acuse_pago', 'referencia_pago', 'linea_captura', 'importe_pagado', 'fecha_pago', 'clase']):
+                    raise ValidationError('El comprobante ya existe con otra identidad fiscal.')
+                return doc, created
+        except IntegrityError:
+            raise ValidationError('La transacción bancaria ya tiene otro original; revisar sin sobrescribir.') from None
     operacion, clase, nombre, fuente, conceptos, sha = validar_documento_fiscal(contenido=contenido, datos=datos)
     campos = ['rfc', 'ejercicio', 'periodicidad', 'periodo', 'numero_operacion', 'tipo_declaracion', 'fecha_presentacion']
     clave = {key: getattr(operacion, key) for key in campos[:5]}
@@ -104,3 +118,60 @@ def importar_documento_fiscal(*, contenido, datos, usuario):
         if doc.operacion_id != saved.pk or doc.clase != clase:
             raise ValidationError('El mismo PDF ya está registrado con otra identidad fiscal.')
         return doc, created
+
+
+def validar_comprobante_fiscal(*, contenido, datos):
+    # shortcut: sólo recibos BBVA de este formato y acuses ya incorporados; ampliar con formatos verificados.
+    if not contenido.startswith(b'%PDF-') or not 0 < len(contenido) <= 10 * 1024 * 1024:
+        raise ValidationError('Selecciona un PDF válido de hasta 10 MiB.')
+    try:
+        acuse = DocumentoFiscal.objects.select_related('operacion').get(sha256=datos['acuse_sha256'], clase='acuse')
+    except (KeyError, DocumentoFiscal.DoesNotExist):
+        raise ValidationError('Se requiere la huella de un acuse ya incorporado.') from None
+
+    def campo(pattern, text):
+        match = re.search(pattern, text, re.I | re.S)
+        if not match:
+            raise ValueError()
+        return match[1]
+
+    def nombre(text):
+        return ' '.join(unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode().upper().split())
+
+    try:
+        if hashlib.sha256(bytes(acuse.contenido)).hexdigest() != acuse.sha256:
+            raise ValueError()
+        with pdfplumber.open(BytesIO(contenido)) as pdf:
+            text = '\n'.join(page.extract_text(x_tolerance=1) or '' for page in pdf.pages)
+        with pdfplumber.open(BytesIO(bytes(acuse.contenido))) as pdf:
+            acuse_text = '\n'.join(page.extract_text(x_tolerance=1) or '' for page in pdf.pages)
+        if not re.search(r'Recibo Bancario de Pago de Contribuciones, Productos\s+y Aprovechamientos Federales', text, re.I) or 'BBVA.MX' not in text.upper():
+            raise ValueError()
+        campo(r'Llave de Pago:\s*([A-Z0-9]+)', text)
+        campo(r'Certificaci[oó]n de Pago:\s*([A-Z0-9]{20,})', text)
+        if nombre(campo(r'Nombre o Raz[oó]n Social:\s*([^\n]+)', text)) != nombre(campo(r'Nombre:\s*([^\n]+)', acuse_text)):
+            raise ValueError()
+        if datos['rfc'] != acuse.operacion.rfc or not re.search(rf'RFC:\s*{re.escape(acuse.operacion.rfc)}\b', acuse_text):
+            raise ValueError()
+        seccion = campo(r'SECCI[ÓO]N L[ÍI]NEA DE CAPTURA(.*?)Vigente hasta:', acuse_text)
+        linea = re.sub(r'\s', '', campo(r'L[ií]nea de Captura:\s*([A-Z0-9]{4}(?:\s+[A-Z0-9]{4}){4})\b', text))
+        linea_acuse = re.sub(r'\s', '', campo(r'\b([A-Z0-9]{4}(?:\s+[A-Z0-9]{4}){4})\b', seccion))
+        moneda = r'((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)(?![\d,.])'
+        importe = Decimal(campo(r'Importe Pagado:\s*\$' + moneda, text).replace(',', ''))
+        total = Decimal(campo(r'\$' + moneda, seccion).replace(',', ''))
+        fecha = datetime.strptime(campo(r'Fecha y Hora de Pago:\s*(\d{2}/\d{2}/\d{4})\s+\d{2}:\d{2}', text), '%d/%m/%Y').date()
+        limite = datetime.strptime(campo(r'Vigente hasta:\s*(\d{2}/\d{2}/\d{4})', acuse_text), '%d/%m/%Y').date()
+        referencia = 'BBVA:' + campo(r'N[uú]mero de Operaci[oó]n:\s*(\d{1,30})\b', text)
+        if not (linea == linea_acuse == datos['linea_captura'] and importe == total == Decimal(datos['importe_pagado']) and importe > 0
+                and acuse.operacion.fecha_presentacion.date() <= fecha <= min(limite, timezone.localdate())
+                and fecha.isoformat() == datos['fecha_pago'] and referencia == datos['referencia_pago']):
+            raise ValueError()
+        valores = dict(operacion=acuse.operacion, acuse_pago=acuse, clase='comprobante', referencia_pago=referencia,
+                       linea_captura=linea, importe_pagado=importe, fecha_pago=fecha, nombre_original=datos['nombre_original'],
+                       fuente=datos['fuente'], contenido=contenido, sha256=hashlib.sha256(contenido).hexdigest())
+        if any(c in valores['nombre_original'] for c in '/\\\r\n') or not valores['fuente'].strip():
+            raise ValueError()
+    except Exception:
+        raise ValidationError('El recibo BBVA no acredita identidad, línea, importe y fecha del acuse indicado.') from None
+    DocumentoFiscal(**valores).full_clean(exclude=['incorporado_por'], validate_unique=False, validate_constraints=False)
+    return valores

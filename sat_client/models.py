@@ -265,7 +265,12 @@ class OperacionFiscal(models.Model):
 
 class DocumentoFiscal(models.Model):
     operacion = models.ForeignKey(OperacionFiscal, on_delete=models.PROTECT, related_name='documentos')
-    clase = models.CharField(max_length=15, choices=[('acuse', 'Acuse'), ('declaracion', 'Declaración')])
+    clase = models.CharField(max_length=15, choices=[('acuse', 'Acuse'), ('declaracion', 'Declaración'), ('comprobante', 'Comprobante de pago')])
+    acuse_pago = models.ForeignKey('self', on_delete=models.PROTECT, null=True, blank=True, related_name='comprobantes_pago')
+    referencia_pago = models.CharField(max_length=40, unique=True, null=True, blank=True)
+    linea_captura = models.CharField(max_length=20, blank=True)
+    importe_pagado = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    fecha_pago = models.DateField(null=True, blank=True)
     nombre_original = models.CharField(max_length=255)
     sha256 = models.CharField(max_length=64, unique=True)
     contenido = models.BinaryField(editable=False)
@@ -276,3 +281,9 @@ class DocumentoFiscal(models.Model):
 
     class Meta:
         ordering = ['clase', 'creado_en', 'id']
+        constraints = [models.CheckConstraint(
+            check=(models.Q(clase='comprobante', acuse_pago__isnull=False, referencia_pago__isnull=False,
+                            importe_pagado__isnull=False, importe_pagado__gt=0, fecha_pago__isnull=False) & ~models.Q(linea_captura='') & ~models.Q(referencia_pago=''))
+                  | (~models.Q(clase='comprobante') & models.Q(acuse_pago__isnull=True, referencia_pago__isnull=True,
+                                                              linea_captura='', importe_pagado__isnull=True, fecha_pago__isnull=True)),
+            name='sat_comprobante_pago_completo')]
