@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% block title %}Historial fiscal · ERP{% endblock %}
+{% block page_title %}Historial fiscal{% endblock %}
+{% block extra_css %}
+<style>
+.fiscal-page{max-width:1200px;margin:auto;color:#2d2230}.fiscal-page h1{font-size:1.75rem;color:#321123}.fiscal-note{max-width:75ch;color:#625766}.fiscal-filters{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin:24px 0}.fiscal-filters label{display:block;font-weight:600}.fiscal-filters input,.fiscal-filters select,.fiscal-page .btn{min-height:44px}.fiscal-table{overflow:auto;max-width:100%;max-height:75vh;container-type:inline-size}.fiscal-table table{width:100%;border-collapse:separate;border-spacing:0;background:#fff}.fiscal-table th,.fiscal-table td{padding:14px;text-align:left;vertical-align:top;border-bottom:1px solid #eadde5}.fiscal-table thead{position:sticky;top:0;background:#f3edf2;z-index:1}.fiscal-table tbody th{position:sticky;left:0;background:#fff}.fiscal-table a{display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere}.fiscal-table ul{padding-left:18px;margin-top:0}.fiscal-table li+li{margin-top:14px}.fiscal-identity{overflow-wrap:anywhere}.fiscal-concepts{font-size:.9rem;min-width:220px}.fiscal-page :focus-visible{outline:2px solid #7b2d55;outline-offset:3px}
+</style>
+{% endblock %}
+{% block content %}
+<section class="fiscal-page">
+  <p><a href="{% url 'sat_client:panel_fiscal' %}">Volver a SAT fiscal</a></p>
+  <h1>Historial fiscal</h1>
+  <p class="fiscal-note">Originales separados por contribuyente, periodo y operación. Las declaraciones normales y complementarias se conservan por separado; un acuse y su declaración son documentos distintos.</p>
+  <p class="fiscal-note">Los importes son declarados: una línea de captura, saldo a favor o importe cero no acredita un pago. Este historial no genera gastos ni movimientos contables.</p>
+  <form method="get" class="fiscal-filters">
+    <div><label for="fiscal-rfc">Contribuyente (RFC)</label><select id="fiscal-rfc" name="rfc"><option value="">Todos</option>{% for item in rfcs %}<option value="{{ item }}" {% if rfc == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
+    <div><label for="fiscal-year">Ejercicio</label><input id="fiscal-year" type="number" min="2000" max="2100" name="ejercicio" value="{{ ejercicio }}"></div>
+    <button class="btn btn-primary" type="submit">Consultar</button>
+  </form>
+  <h2 id="fiscal-lista">{{ pagina.paginator.count }} operaciones · {{ documentos_total }} PDF</h2>
+  <div class="fiscal-table table-responsive" role="region" aria-labelledby="fiscal-lista" tabindex="0">
+    <table><caption>Documentos fiscales incorporados</caption><thead><tr><th scope="col">Contribuyente y periodo</th><th scope="col">Presentación</th><th scope="col">Originales e importes declarados</th><th scope="col">Pago</th></tr></thead><tbody>
+    {% for op in operaciones %}
+      <tr><th scope="row" class="fiscal-identity">{{ op.rfc }}<br>{{ op.ejercicio }} · {% if op.periodicidad == 'anual' %}Anual{% else %}Mes {{ op.periodo }}{% endif %}<br>Operación {{ op.numero_operacion }}</th>
+        <td>{{ op.tipo_declaracion }}<br>{{ op.fecha_presentacion|date:"d/m/Y H:i" }}</td>
+        <td><ul>{% for doc in op.documentos.all %}<li><a href="{% url 'sat_client:documento_fiscal' doc.pk %}">{{ doc.get_clase_display }} · {{ doc.nombre_original }}</a><br><small>Incorporado {{ doc.creado_en|date:"d/m/Y H:i" }}</small>
+          {% for concepto in doc.conceptos %}<div class="fiscal-concepts"><strong>{{ concepto.concepto }}</strong>{% if concepto.por_pagar != None %}<br>Por pagar: ${{ concepto.por_pagar|intcomma }}{% endif %}{% if concepto.saldo_favor != None %}<br>Saldo a favor: ${{ concepto.saldo_favor|intcomma }}{% endif %}</div>{% endfor %}
+        </li>{% endfor %}</ul></td><td>Sin pago acreditado</td></tr>
+    {% empty %}<tr><td colspan="4">No hay documentos incorporados para esta consulta. Prueba otro contribuyente o ejercicio.</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% if pagina.has_other_pages %}<nav aria-label="Páginas del historial"><p>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }} {% if pagina.has_previous %}<a class="btn btn-secondary" href="?rfc={{ rfc|urlencode }}&amp;ejercicio={{ ejercicio|urlencode }}&amp;pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %} {% if pagina.has_next %}<a class="btn btn-secondary" href="?rfc={{ rfc|urlencode }}&amp;ejercicio={{ ejercicio|urlencode }}&amp;pagina={{ pagina.next_page_number }}">Siguiente</a>{% endif %}</p></nav>{% endif %}
+</section>
+{% endblock %}

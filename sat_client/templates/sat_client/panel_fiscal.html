@@ -72,7 +72,14 @@
     </div>
   {% endif %}
 
-  {% if can_manage_efirma %}{% include "sat_client/efirma.html" %}{% endif %}
+  {% if can_manage_efirma %}
+    <div class="sat-card">
+      <h2>Historial fiscal</h2>
+      <p class="sat-note">Acuses y declaraciones por contribuyente y periodo. Una declaración con importe por pagar no acredita su liquidación.</p>
+      <p><a class="btn btn-secondary" href="{% url 'sat_client:historial_fiscal' %}">Ver historial fiscal</a></p>
+    </div>
+    {% include "sat_client/efirma.html" %}
+  {% endif %}
 
   <div class="sat-card">
     <h2>Documentos oficiales</h2>

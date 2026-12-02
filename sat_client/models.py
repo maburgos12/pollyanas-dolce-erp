@@ -243,3 +243,36 @@ class SolicitudDocumentoSat(models.Model):
 
     def __str__(self) -> str:
         return f"{self.get_tipo_display()} {self.estado}"
+
+
+class OperacionFiscal(models.Model):
+    rfc = models.CharField(max_length=13)
+    ejercicio = models.PositiveSmallIntegerField()
+    periodicidad = models.CharField(max_length=10, choices=[('mensual', 'Mensual'), ('anual', 'Anual')])
+    periodo = models.PositiveSmallIntegerField(help_text='0 para anual; 1 a 12 para mensual.')
+    numero_operacion = models.CharField(max_length=30)
+    tipo_declaracion = models.CharField(max_length=20, choices=[('Normal', 'Normal'), ('Complementaria', 'Complementaria')])
+    fecha_presentacion = models.DateTimeField()
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-ejercicio', '-periodo', 'rfc', '-fecha_presentacion', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['rfc', 'ejercicio', 'periodicidad', 'periodo', 'numero_operacion'], name='sat_operacion_fiscal_unica'),
+            models.CheckConstraint(check=(models.Q(periodicidad='anual', periodo=0) | models.Q(periodicidad='mensual', periodo__gte=1, periodo__lte=12)), name='sat_periodo_fiscal_valido'),
+        ]
+
+
+class DocumentoFiscal(models.Model):
+    operacion = models.ForeignKey(OperacionFiscal, on_delete=models.PROTECT, related_name='documentos')
+    clase = models.CharField(max_length=15, choices=[('acuse', 'Acuse'), ('declaracion', 'Declaración')])
+    nombre_original = models.CharField(max_length=255)
+    sha256 = models.CharField(max_length=64, unique=True)
+    contenido = models.BinaryField(editable=False)
+    fuente = models.TextField()
+    conceptos = models.JSONField(default=list, blank=True)
+    incorporado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['clase', 'creado_en', 'id']
