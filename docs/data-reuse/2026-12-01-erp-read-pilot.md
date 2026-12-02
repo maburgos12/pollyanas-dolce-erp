@@ -18,3 +18,10 @@ Alias: nombres o códigos coincidentes son candidatos hasta resolverlos con el c
 Las comprobaciones iniciales usaron `inventario_fuentes_datos --all --presence --limit 600`, PostgreSQL16 READ ONLY, conteos/rangos acotados y lecturas de servicios/vistas existentes; no se extrajeron personas. `PointInventorySnapshot` se confirmó como vista PostgreSQL: su ausencia en el inventario de tablas no demuestra fuente ausente. El inventario registró 404 modelos, 336 con presencia positiva al corte.
 
 Las pruebas de implementación usan una base exclusiva con migraciones y fixtures sintéticos, sin datos operativos copiados. La lectura se protege con transacción READ ONLY y revalidación de permisos antes de salida; solo se escribe auditoría técnica fuera de esa transacción. El [runbook](../runbooks/erp-read-pilot.md) documenta límites de carga, paginación y estados. No se crea una API pública ni se amplía el catálogo READ del chat.
+
+La ampliación posterior de descubrimiento, autorizada el mismo día, registra
+`erp.read_sales` y `erp.read_inventory_differences` en el gateway autenticado y el
+catálogo READ del chat. Reutiliza exactamente `cli_reads.read`, las fuentes y el
+participante vigentes; no cambia permisos, modelos, presupuesto ni datos. La
+[referencia compartida](../ai-erp/READ_PILOT_DISCOVERY.md) distingue conocimiento
+del contrato de acceso efectivo y documenta la coordinación sin duplicados.

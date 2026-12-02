@@ -48,6 +48,16 @@
   function data(key, result) {
     const p = result.payload || {};
     if (key === 'knowledge.discover') return `<p>Consultas disponibles para esta conversación:</p><ul>${(p.tools || []).map(row=>`<li>${escape(row.display_name)}</li>`).join('')}</ul>`;
+    if (key === 'erp.read_sales') return data('erp.get_sales_summary', {...result, payload:{...p,total_sales:p.amount_mxn,total_quantity:p.quantity}})
+      + `<p>La aceptación corresponde a la selección de fuente; no acredita todos los días ni sucursales solicitados.</p>${table('Desglose por sucursal',p.branches,[['Sucursal',r=>escape(r.branch_name)],['Venta registrada',r=>money(r.total_sales)],['Cantidad',r=>available(r.total_quantity)]])}<p>${p.branch_sum_matches === true ? 'La suma por sucursal coincide con el resumen.' : 'No se certificó la coincidencia del desglose con el resumen.'} ${(p.limitations || []).map(escape).join(' ')}</p>`;
+    if (key === 'erp.read_inventory_differences') {
+      const physical = value => escape({NOT_AVAILABLE:'Sin conteo manual'}[value] || 'Estado físico no disponible');
+      const documentary = value => escape({CLOSED:'Cerrado documentalmente',PENDING:'Pendiente'}[value] || 'No disponible');
+      return `<p>${escape({source_incomplete:'Fuente incompleta; no acredita conciliación.',unavailable:'No hay corrida de auditoría disponible.',no_data:'Sin casos en este alcance; no acredita conciliación.',ok:'Proyección mensual consultada.'}[result.status] || 'Revisar estado de la fuente')}</p>
+        <p>Mes: ${date(result.filters?.month)} · Última actualización de la fuente: ${date(p.updated_at)}.${p.stale || p.partial ? ' La proyección es parcial o requiere actualización.' : ''}</p>
+        ${table('Diferencias de inventario productivo',p.items,[['Producto',r=>escape(r.product_name)],['Sucursal',r=>escape(r.branch)],['Inicial',r=>available(r.opening)],['Cierre',r=>available(r.closing)],['Calculado',r=>available(r.calculated)],['Diferencia',r=>available(r.difference)],['Saldo',r=>available(r.status)],['Trazabilidad',r=>available(r.traceability_status)],['Evidencia física',r=>physical(r.physical_status)],['Documental',r=>documentary(r.documentary_status)]])}
+        <p>Página ${available(p.page)} · Casos en el alcance: ${available(p.total)}.${p.truncated ? ' Hay más casos; solicita la siguiente página.' : ''}</p><p>${(p.limitations || []).map(escape).join(' ')}</p>`;
+    }
     if (['erp.get_sales_summary','erp.get_inventory_low_stock','erp.get_product_sales','erp.get_product_monthly_margin'].includes(key) && result.status === 'ambiguous' && p.selection_required) return `<p>Indica la sucursal que necesitas:</p><ul>${(p.items || []).map(row=>`<li>${escape(row.name)}</li>`).join('')}</ul>`;
     if (key === 'erp.get_sales_summary') {
       const f = result.filters || {};

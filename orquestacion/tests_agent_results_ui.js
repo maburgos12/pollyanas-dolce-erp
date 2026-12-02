@@ -83,6 +83,20 @@ for (const [key,row,label] of [['erp.get_purchase_requests',{folio:'SC-TEST',ins
   assert(business(key,{items:[],limitations:['Compras clásicas únicamente; no incluye compras departamentales.']},'no_data').includes('departamentales'));
 }
 const discoveryHtml=business('knowledge.discover',{tools:[{key:'erp.get_sales_summary',display_name:hostile,argument_schema:{properties:{sql:{type:'string'}}},name:'internal-name'}],version:'secret-hash'});
+const pilotSales = business('erp.read_sales',{amount_mxn:'0.30',quantity:'2',total_tickets:null,coverage_accepted:true,coverage_days:1,branch_sum_matches:true,branches:[{branch_name:hostile,total_sales:'0.30',total_quantity:'2'}]});
+assert(pilotSales.includes('0.30 MXN'));
+assert(pilotSales.includes('selección de fuente'));
+assert(pilotSales.includes('&lt;img'));
+assert(!pilotSales.includes('<img'));
+const pilotInventory = business('erp.read_inventory_differences',{items:[{product_name:hostile,branch:'Centro',opening:null,closing:'9',difference:'-1',traceability_status:'Pendiente de conciliar',physical_status:'NOT_AVAILABLE',documentary_status:'PENDING'}],page:1,total:2,truncated:true,updated_at:'2026-10-31',limitations:['Saldo y evidencia física son estados distintos.']},'source_incomplete');
+assert(pilotInventory.includes('Fuente incompleta'));
+assert(pilotInventory.includes('No disponible'));
+assert(pilotInventory.includes('Diferencia'));
+assert(pilotInventory.includes('Documental'));
+assert(pilotInventory.includes('Hay más'));
+assert(pilotInventory.includes('&lt;img'));
+assert(!pilotInventory.includes('<img'));
+assert(!pilotInventory.includes('NEEDS_EXPLANATION'));
 assert(discoveryHtml.includes('&lt;img'));
 for (const private of ['secret-hash','argument_schema','internal-name','erp.get_sales_summary','sql','<img']) assert(!discoveryHtml.includes(private));
 assert(business('erp.get_sales_summary',{selection_required:true,items:[{code:'PRIVATE-ID',name:hostile}]},'ambiguous').includes('Indica la sucursal'));

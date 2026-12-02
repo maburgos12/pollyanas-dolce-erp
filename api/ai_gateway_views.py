@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.core.exceptions import PermissionDenied
+from django.db import DatabaseError
 from rest_framework import status
 from rest_framework.exceptions import APIException, ParseError, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -114,13 +115,21 @@ class AIGatewayToolInvokeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, tool_key: str):
+        from orquestacion.services.cli_reads import PILOT_READS
+        pilot = tool_key in PILOT_READS
         try:
             data = request.data
+            if pilot and (not isinstance(data, dict) or set(data) - {'arguments'}
+                          or ('arguments' in data and not isinstance(data['arguments'], dict))):
+                raise ValidationError({'detail': 'Usa exclusivamente un objeto arguments; la identidad proviene de la autenticación.'})
             if tool_key in READ_SHADOW_KEYS and not isinstance(data, dict):
                 raise ValidationError({"detail": "El cuerpo debe ser un objeto JSON."})
             serializer = AIToolInvokeSerializer(data=data or {})
             serializer.is_valid(raise_exception=True)
         except (ParseError, ValidationError):
+            if pilot:
+                from api.ai_gateway_business_reads import record_invalid
+                record_invalid(user=request.user, tool_key=tool_key)
             if tool_key in READ_SHADOW_KEYS:
                 record_invalid_read_shadow_attempt(user=request.user, tool_key=tool_key)
             raise
@@ -132,6 +141,10 @@ class AIGatewayToolInvokeView(APIView):
             )
         except PermissionDenied as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except (DatabaseError, ValueError):
+            if not pilot:
+                raise
+            return Response({'detail': 'La fuente no pudo consultarse con las garantías de solo lectura. Reintenta más tarde.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         return Response(result, status=status.HTTP_200_OK)
 
 

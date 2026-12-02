@@ -2009,6 +2009,10 @@ TOOLS.update({
 })
 
 
+from orquestacion.services import cli_reads as pilot_reads
+TOOLS.update(pilot_reads.definitions())
+
+
 def _read_shadow_mode(mode):
     if mode not in ("READ", "SHADOW"):
         raise PermissionDenied("Modo no permitido para lecturas de activos del ERP AI Gateway.")
@@ -2178,6 +2182,13 @@ def build_gateway_manifest(*, user) -> dict[str, Any]:
             "states": ["PENDING", "APPROVED", "REJECTED", "EXECUTED"],
         },
         "tools": list_allowed_tools(user),
+        "read_pilot": {
+            "mode": "READ",
+            "runbook": "https://github.com/maburgos12/pollyanas-dolce-erp/blob/main/docs/ai-erp/READ_PILOT_DISCOVERY.md",
+            "authorization": "Participante READ vigente, activo y con acceso actual a Reportes; conocer el piloto no concede acceso.",
+            "capabilities": [{"key": key, "name": TOOLS[key].name, "available": pilot_reads.can_read(user)}
+                             for key in pilot_reads.PILOT_READS],
+        },
     }
 
 
@@ -2409,6 +2420,8 @@ def build_gateway_openapi_spec(
 
 
 def invoke_tool(*, user, tool_key: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if tool_key in pilot_reads.PILOT_READS:
+        return pilot_reads.invoke_tool(user=user, tool_key=tool_key, arguments=arguments)
     if tool_key in READ_SHADOW_KEYS:
         return invoke_read_shadow_tool(user=user, tool_key=tool_key, arguments=arguments)
     tool = TOOLS.get(tool_key)

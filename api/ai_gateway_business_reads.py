@@ -1,5 +1,5 @@
 """Audited, bounded business projection; the legacy Gateway is never invoked."""
-from datetime import timedelta
+from datetime import date, timedelta
 import hashlib
 import inspect
 import json
@@ -41,6 +41,22 @@ class InventoryArguments(StrictArguments):
     limit = StrictIntegerField(required=False, min_value=1, max_value=100, default=20)
 
 
+class InventoryReadArguments(StrictArguments):
+    month = StrictStringField(min_length=7, max_length=7)
+    branch = StrictStringField(required=False, max_length=180)
+    limit = StrictIntegerField(min_value=1, max_value=100, default=20)
+    page = StrictIntegerField(min_value=1, max_value=100000, default=1)
+
+    def validate_month(self, value):
+        try:
+            parsed = date.fromisoformat(value + '-01')
+        except ValueError:
+            raise ValidationError('Indica un mes YYYY-MM válido.')
+        if parsed.strftime('%Y-%m') != value:
+            raise ValidationError('Indica un mes YYYY-MM válido.')
+        return parsed
+
+
 class CostArguments(StrictArguments):
     q = StrictStringField(required=False, max_length=180)
     insumo_id = StrictIntegerField(required=False, min_value=1, max_value=9223372036854775807)
@@ -74,6 +90,8 @@ SERIALIZERS = {
 LEGACY_CATALOG_KEYS = tuple(SERIALIZERS)
 SERIALIZERS.update(recipe_reads.SERIALIZERS)
 SERIALIZERS.update(product_reads.SERIALIZERS)
+SERIALIZERS.update({'erp.read_sales': SalesArguments,
+                    'erp.read_inventory_differences': InventoryReadArguments})
 DISCOVERY_KEY = 'knowledge.discover'
 
 
@@ -106,6 +124,12 @@ UNITS.update(recipe_reads.UNITS)
 RELATIONSHIPS.update(recipe_reads.RELATIONSHIPS)
 UNITS.update(product_reads.UNITS)
 RELATIONSHIPS.update(product_reads.RELATIONSHIPS)
+UNITS.update({'erp.read_sales':'sales_range_with_branch_verification',
+              'erp.read_inventory_differences':'saved_product_branch_month_audit'})
+RELATIONSHIPS.update({
+    'erp.read_sales':['Mismo lector del piloto CLI: ventas por rango/sucursal ERP y cotejo exacto del desglose. No sumar otra vez el resumen y sus sucursales.'],
+    'erp.read_inventory_differences':['Mismo reporte productivo mensual guardado del piloto CLI; ubicación Point vinculada explícitamente al ERP. No es stock bajo ni inventario integral de insumos/reventa. Saldo, trazabilidad, evidencia física y cierre documental son estados distintos.'],
+})
 
 
 def _registry():
@@ -172,7 +196,7 @@ def knowledge(actor):
             'required_fields':tool['argument_schema'].get('required',[]),
             'unit_of_analysis':UNITS[key], 'relationships':RELATIONSHIPS[key],
             'freshness':'Lectura nueva al consultar; fecha de captura/costo separada de la consulta.',
-            'source':product_reads.SOURCES[key] if key in product_reads.SERIALIZERS else recipe_reads.SOURCE if key in recipe_reads.SERIALIZERS else 'Servicio canónico de ventas' if key.endswith('sales_summary') else 'Snapshots Point' if key.endswith('low_stock') else 'Catálogo y costos de compra' if key.endswith('input_cost') else 'Compras clásicas; no incluye compras departamentales ni especiales.',
+            'source':'Servicio canónico de ventas con comprobación por sucursal' if key == 'erp.read_sales' else 'reportes.services_inventory_audit_report.read_audit_report; proyección mensual guardada' if key == 'erp.read_inventory_differences' else product_reads.SOURCES[key] if key in product_reads.SERIALIZERS else recipe_reads.SOURCE if key in recipe_reads.SERIALIZERS else 'Servicio canónico de ventas' if key.endswith('sales_summary') else 'Snapshots Point' if key.endswith('low_stock') else 'Catálogo y costos de compra' if key.endswith('input_cost') else 'Compras clásicas; no incluye compras departamentales ni especiales.',
             'risk':'Sólo lectura; datos parciales y límites de fuente se conservan.'})
     # Source contents version the projection independently of a deploy machine or Git HEAD.
     files = {Path(__file__), Path(inspect.getsourcefile(canonical_insumo))}
@@ -182,6 +206,8 @@ def knowledge(actor):
             if source: files.add(Path(source))
     from ventas.services import sales_read_service
     files.add(Path(sales_read_service.__file__))
+    from reportes.services_inventory_audit_report import read_audit_report
+    files.add(Path(inspect.getsourcefile(read_audit_report)))
     digest = hashlib.sha256(json.dumps({'schema':1,'capabilities':descriptors,
         'contracts':[tool['argument_schema'] for tool in catalog(actor)]},sort_keys=True,ensure_ascii=False).encode())
     for source in sorted(files, key=lambda path:path.name):
@@ -266,6 +292,9 @@ def _cost(arguments):
 
 
 def invoke(*, user, tool_key, arguments):
+    if tool_key in ('erp.read_sales', 'erp.read_inventory_differences'):
+        from orquestacion.services.cli_reads import invoke_tool
+        return invoke_tool(user=user, tool_key=tool_key, arguments=arguments)
     actor = fresh_asset_user(user)
     key = tool_key if tool_key in {*SERIALIZERS,DISCOVERY_KEY} else 'unregistered'
     safe, scope = {}, {}

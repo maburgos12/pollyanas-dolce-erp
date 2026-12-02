@@ -1,5 +1,4 @@
 """Private pilot reads: existing policies and projections, no business writes."""
-from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
@@ -10,7 +9,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from api import ai_gateway_business_reads as business
-from api.ai_gateway_assets import StrictArguments, StrictIntegerField, StrictStringField, fresh_asset_user, json_dto
+from api.ai_gateway_assets import fresh_asset_user, json_dto
 from core.access import can_view_reportes
 from core.audit import log_event
 from orquestacion.services.agent_pilot import can_use_read_agent
@@ -19,20 +18,7 @@ from reportes.services_inventory_audit_report import read_audit_report
 from ventas.services.sales_read_service import get_sales_range, get_sales_range_grouped
 
 
-class InventoryReadArguments(StrictArguments):
-    month = StrictStringField(min_length=7, max_length=7)
-    branch = StrictStringField(required=False, max_length=180)
-    limit = StrictIntegerField(min_value=1, max_value=100, default=20)
-    page = StrictIntegerField(min_value=1, max_value=100000, default=1)
-
-    def validate_month(self, value):
-        try:
-            parsed = date.fromisoformat(value + '-01')
-        except ValueError:
-            raise ValidationError('Indica un mes YYYY-MM válido.')
-        if parsed.strftime('%Y-%m') != value:
-            raise ValidationError('Indica un mes YYYY-MM válido.')
-        return parsed
+PILOT_READS = {'erp.read_sales': 'sales', 'erp.read_inventory_differences': 'inventory-differences'}
 
 
 def _admit(user):
@@ -112,7 +98,7 @@ def read(*, user, kind, arguments):
         fingerprint = business.access_fingerprint(actor)
         if kind not in ('sales', 'inventory-differences'):
             raise ValidationError('Consulta no disponible.')
-        serializer = (business.SalesArguments if kind == 'sales' else InventoryReadArguments)(data=arguments)
+        serializer = (business.SalesArguments if kind == 'sales' else business.InventoryReadArguments)(data=arguments)
         serializer.is_valid(raise_exception=True)
         safe = serializer.validated_data
         with transaction.atomic():
@@ -139,3 +125,49 @@ def read(*, user, kind, arguments):
     log_event(actor, 'ERP_CLI_READ', 'orquestacion.cli_reads', kind,
               {'operation_type': 'read', 'status': result['status'], 'filters': json_dto(safe), 'scope': scope})
     return response
+
+
+def can_read(user):
+    try:
+        actor = _admit(user)
+        business._scope_ids(actor)
+    except PermissionDenied:
+        return False
+    return True
+
+
+def invoke_tool(*, user, tool_key, arguments):
+    from api.ai_gateway_services import TOOLS, _tool_response
+    response = read(user=user, kind=PILOT_READS[tool_key], arguments=arguments)
+    data = response['result']
+    result = {
+        'status': data['status'], 'sources': [data['source']],
+        'unit_of_analysis': business.UNITS[tool_key],
+        **{key: response[key] for key in ('as_of', 'timezone', 'data_is_authority', 'filters')},
+        'payload': data,
+    }
+    return {**response, **_tool_response(tool=TOOLS[tool_key], scope=response['scope'], result=result), 'status': 'ok'}
+
+
+def sales_tool(user, arguments):
+    return invoke_tool(user=user, tool_key='erp.read_sales', arguments=arguments)['result']
+
+
+def inventory_tool(user, arguments):
+    return invoke_tool(user=user, tool_key='erp.read_inventory_differences', arguments=arguments)['result']
+
+
+def definitions():
+    from api.ai_gateway_services import AIToolDefinition
+    specs = (
+        ('erp.read_sales', 'Ventas con comprobación por sucursal',
+         'Piloto READ: ventas canónicas por rango y sucursal con decimales exactos y cotejo del desglose. Reutiliza erp_read; no informa tickets ni acredita cobertura completa del periodo.', sales_tool, 'sales'),
+        ('erp.read_inventory_differences', 'Diferencias mensuales de inventario productivo',
+         'Piloto READ: diferencias y estados del reporte productivo mensual guardado. month YYYY-MM; branch ERP, limit y page. Conserva fuentes incompletas; no es stock bajo ni inventario integral. No reconstruye ni consulta Point; el límite acota salida, no trabajo de base.', inventory_tool, 'inventory'),
+    )
+    return {key: AIToolDefinition(key=key, name=name, description=description,
+        operation_type='read', data_domain=domain, branch_scoped=True, requires_approval=False,
+        access_check=can_read, handler=handler, argument_schema=business.SERIALIZERS[key].argument_schema(),
+        result_contract={'status':'ok|no_data|source_mismatch|unavailable|source_incomplete',
+                         'payload':'Misma proyección del piloto erp_read; conserva null y límites de fuente.'})
+        for key, name, description, handler, domain in specs}
