@@ -33,10 +33,13 @@ def historial_fiscal(request):
         operaciones = operaciones.filter(ejercicio=int(ejercicio))
     operaciones = operaciones.prefetch_related(Prefetch('documentos', queryset=DocumentoFiscal.objects.defer('contenido')))
     page = Paginator(operaciones, 25).get_page(request.GET.get('pagina'))
+    for operacion in page.object_list:
+        operacion.pagos_acreditados = [doc for doc in operacion.documentos.all() if doc.clase == 'comprobante']
     response = render(request, 'sat_client/historial_fiscal.html', {
         'operaciones': page.object_list, 'pagina': page, 'rfc': rfc, 'ejercicio': ejercicio,
         'rfcs': OperacionFiscal.objects.order_by('rfc').values_list('rfc', flat=True).distinct(),
         'documentos_total': DocumentoFiscal.objects.filter(operacion__in=operaciones).count(),
+        'pagos_total': DocumentoFiscal.objects.filter(operacion__in=operaciones, clase='comprobante').count(),
     })
     response['Cache-Control'] = 'private, no-store'
     return response

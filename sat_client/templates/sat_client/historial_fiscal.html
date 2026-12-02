@@ -12,13 +12,14 @@
   <p><a href="{% url 'sat_client:panel_fiscal' %}">Volver a SAT fiscal</a></p>
   <h1>Historial fiscal</h1>
   <p class="fiscal-note">Originales separados por contribuyente, periodo y operación. Las declaraciones normales y complementarias se conservan por separado; un acuse y su declaración son documentos distintos.</p>
-  <p class="fiscal-note">Los importes son declarados: una línea de captura, saldo a favor o importe cero no acredita un pago. Este historial no genera gastos ni movimientos contables.</p>
+  <p class="fiscal-note">Los importes del acuse son declarados: una línea de captura, saldo a favor o importe cero no acredita un pago. Sólo un comprobante bancario cotejado con el acuse acredita el pago. Este historial no genera gastos ni movimientos contables.</p>
   <form method="get" class="fiscal-filters">
     <div><label for="fiscal-rfc">Contribuyente (RFC)</label><select id="fiscal-rfc" name="rfc"><option value="">Todos</option>{% for item in rfcs %}<option value="{{ item }}" {% if rfc == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
     <div><label for="fiscal-year">Ejercicio</label><input id="fiscal-year" type="number" min="2000" max="2100" name="ejercicio" value="{{ ejercicio }}"></div>
     <button class="btn btn-primary" type="submit">Consultar</button>
   </form>
   <h2 id="fiscal-lista">{{ pagina.paginator.count }} operaciones · {{ documentos_total }} PDF</h2>
+  <p>{{ pagos_total }} comprobantes de pago acreditados en esta consulta.</p>
   <div class="fiscal-table table-responsive" role="region" aria-labelledby="fiscal-lista" tabindex="0">
     <table><caption>Documentos fiscales incorporados</caption><thead><tr><th scope="col">Contribuyente y periodo</th><th scope="col">Presentación</th><th scope="col">Originales e importes declarados</th><th scope="col">Pago</th></tr></thead><tbody>
     {% for op in operaciones %}
@@ -26,7 +27,8 @@
         <td>{{ op.tipo_declaracion }}<br>{{ op.fecha_presentacion|date:"d/m/Y H:i" }}</td>
         <td><ul>{% for doc in op.documentos.all %}<li><a href="{% url 'sat_client:documento_fiscal' doc.pk %}">{{ doc.get_clase_display }} · {{ doc.nombre_original }}</a><br><small>Incorporado {{ doc.creado_en|date:"d/m/Y H:i" }}</small>
           {% for concepto in doc.conceptos %}<div class="fiscal-concepts"><strong>{{ concepto.concepto }}</strong>{% if concepto.por_pagar != None %}<br>Por pagar: ${{ concepto.por_pagar|intcomma }}{% endif %}{% if concepto.saldo_favor != None %}<br>Saldo a favor: ${{ concepto.saldo_favor|intcomma }}{% endif %}</div>{% endfor %}
-        </li>{% endfor %}</ul></td><td>Sin pago acreditado</td></tr>
+          {% if doc.clase == 'comprobante' %}<p>Línea de captura: {{ doc.linea_captura }}<br><a href="{% url 'sat_client:documento_fiscal' doc.acuse_pago_id %}">Ver acuse vinculado</a></p>{% endif %}
+        </li>{% endfor %}</ul></td><td>{% for pago in op.pagos_acreditados %}<p><strong>Pago acreditado</strong><br>${{ pago.importe_pagado|intcomma }} · {{ pago.fecha_pago|date:"d/m/Y" }}<br>{{ pago.referencia_pago }}</p>{% empty %}Sin pago acreditado{% endfor %}</td></tr>
     {% empty %}<tr><td colspan="4">No hay documentos incorporados para esta consulta. Prueba otro contribuyente o ejercicio.</td></tr>{% endfor %}
     </tbody></table>
   </div>

@@ -7,11 +7,12 @@ from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from sat_client.services.historial import importar_documento_fiscal, validar_documento_fiscal, puede_ver_historial
+from sat_client.models import DocumentoFiscal
+from sat_client.services.historial import importar_documento_fiscal, validar_documento_fiscal, validar_comprobante_fiscal, puede_ver_historial
 
 
 class Command(BaseCommand):
-    help = 'Incorpora originales fiscales validados, sin generar gasto o acreditar pago.'
+    help = 'Incorpora originales fiscales y comprobantes bancarios validados, sin generar gastos ni asientos.'
 
     def add_arguments(self, parser):
         parser.add_argument('--manifest', required=True)
@@ -40,7 +41,8 @@ class Command(BaseCommand):
                 if hashlib.sha256(contenido).hexdigest() != record['sha256']:
                     raise ValueError()
                 datos = dict(record, nombre_original=name, fuente=record['source'])
-                validar_documento_fiscal(contenido=contenido, datos=datos)
+                validar = validar_comprobante_fiscal if datos.get('clase') == 'comprobante' else validar_documento_fiscal
+                validar(contenido=contenido, datos=datos)
                 prepared.append((datos, contenido))
             if not options['apply']:
                 self.stdout.write(json.dumps({'validados': len(prepared), 'aplicado': False}))
@@ -49,11 +51,12 @@ class Command(BaseCommand):
             ids = []
             # Un lote conserva orden de candados y revierte completo ante conflictos.
             with transaction.atomic():
-                for datos, contenido in sorted(prepared, key=lambda pair: (pair[0]['rfc'], pair[0]['ejercicio'], pair[0]['periodo'], pair[0]['numero_operacion'], pair[0]['sha256'])):
+                for datos, contenido in sorted(prepared, key=lambda pair: (pair[0]['rfc'], pair[0].get('ejercicio', 0), pair[0].get('periodo', 0), pair[0].get('numero_operacion', ''), pair[0]['sha256'])):
                     documento, created = importar_documento_fiscal(contenido=contenido, datos=datos, usuario=usuario)
                     nuevos += int(created)
                     ids.append(documento.pk)
-            self.stdout.write(json.dumps({'nuevos': nuevos, 'reutilizados': len(records) - nuevos, 'documentos_ids': ids, 'pagos_acreditados': 0}))
+            self.stdout.write(json.dumps({'nuevos': nuevos, 'reutilizados': len(records) - nuevos, 'documentos_ids': ids,
+                                          'pagos_acreditados': DocumentoFiscal.objects.filter(pk__in=ids, clase='comprobante').count()}))
         except (KeyError, TypeError, ValueError, OSError, ValidationError, PermissionError, get_user_model().DoesNotExist):
             # No incluir RFC, rutas, operaciones ni contenido fiscal en logs de error.
             raise CommandError('Lote no incorporado: revisa identidad, PDF, huella, permisos y conflictos.') from None
