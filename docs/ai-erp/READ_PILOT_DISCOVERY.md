@@ -61,6 +61,7 @@ consultas; tener otro permiso de ventas o un API key público no los sustituye.
 | --- | --- |
 | Agentes de desarrollo Codex/Claude en este equipo | La instrucción global apunta a esta referencia, evitando copiar el contrato a cada repositorio. Comprobar su carga real al iniciar o continuar; sesiones abiertas no reciben contexto retroactivamente por editar un archivo. |
 | Chat nativo READ del ERP | `knowledge(actor)` y `knowledge.discover` ofrecen exclusivamente las claves autorizadas. Se reutiliza el control de evidencia e historial existente. |
+| Contextos de los agentes internos del ERP | `build_agent_context` carga `AGENTS.md` raíz y recibe ambas claves, referencia común y límite de permisos. Esto no modifica `allowed_tools_json` ni ejecuta un objetivo; comprobar aparte cada invocación y actor. |
 | Agentes internos y conectores de Dirección/Marketing | Consultar el manifiesto con su identidad actual. Un registro `AgentDefinition` o un webhook de entrada no equivalen a autenticación de lectura del ERP. |
 | Maya, tienda y atención a clientes | Conservar sus contratos públicos y su separación de credenciales. No ofrecer ventas internas ni diferencias mensuales al cliente por conocer el piloto. |
 | Mac-IA y Mac-IA-02 | Resumen/verificación de evidencia autorizada mediante el router; no lectores privilegiados ni ejecutores de comandos. |

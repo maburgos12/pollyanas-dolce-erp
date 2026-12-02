@@ -1,10 +1,12 @@
 """Discover then consume the existing pilot through real authenticated boundaries."""
 import json
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from api import ai_gateway_business_reads as business, ai_gateway_services as gateway
@@ -15,6 +17,19 @@ from orquestacion.services import cli_reads
 
 
 KEYS = {'erp.read_sales', 'erp.read_inventory_differences'}
+
+
+class PilotContextDiscoveryTests(SimpleTestCase):
+    def test_native_agent_context_finds_shared_pilot_without_permission_changes(self):
+        from orquestacion.services.agent_runtime import Goal, build_agent_context
+        agent = SimpleNamespace(context_files_json=[])
+        with patch('orquestacion.services.agent_runtime._resolve_goal_agent', return_value=agent):
+            context = build_agent_context(Goal(goal_type='pilot_awareness', objective='Descubrir'),
+                                          base_dir=Path(__file__).resolve().parents[1])
+        self.assertIn('AGENTS.md', context.loaded_files)
+        for key in KEYS:
+            self.assertIn(key, context.context_markdown)
+        self.assertIn('READ_PILOT_DISCOVERY.md', context.context_markdown)
 
 
 @override_settings(AI_AGENT_READ_ENABLED=True)
