@@ -171,15 +171,34 @@ def postular(user, periodo_id, empleado_id):
     return _guardar(user, EvaluacionEmpleadoMes(periodo=periodo, empleado=empleado, evaluador=user, nombre_snapshot=empleado.nombre, codigo_snapshot=empleado.codigo, puesto_snapshot=puesto_presentacion(empleado, etiquetas_puestos()), departamento_snapshot=empleado.departamento), "EM_MES_POSTULAR")
 
 
+def puede_retirar_evaluacion(user, evaluacion):
+    return bool(_activo(user) and not puede_ver_todo(user) and evaluacion.evaluador_id == user.pk and evaluacion.empleado.usuario_erp_id != user.pk and evaluacion.estado == "borrador" and not evaluacion.periodo.ganador_id and Empleado.objects.filter(usuario_erp=user, activo=True, tipo_personal="POLLYANA", departamento=evaluacion.departamento_snapshot).exists())
+
+
 def puede_editar_evaluacion(user, evaluacion):
-    return bool(_activo(user) and not puede_ver_todo(user) and evaluacion.evaluador_id == user.pk and evaluacion.empleado.usuario_erp_id != user.pk and evaluacion.estado == "borrador" and not evaluacion.periodo.ganador_id and not evaluacion.periodo.plazo_vencido and Empleado.objects.filter(usuario_erp=user, activo=True, tipo_personal="POLLYANA", departamento=evaluacion.departamento_snapshot).exists())
+    return puede_retirar_evaluacion(user, evaluacion) and not evaluacion.periodo.plazo_vencido
 
 
 def _bloquear_evaluacion(evaluacion_id):
-    periodo_id = EvaluacionEmpleadoMes.objects.values_list("periodo_id", flat=True).get(pk=evaluacion_id)
-    periodo = PeriodoEmpleadoMes.objects.select_for_update().get(pk=periodo_id)
-    evaluacion = EvaluacionEmpleadoMes.objects.select_for_update().get(pk=evaluacion_id)
+    try:
+        periodo_id = EvaluacionEmpleadoMes.objects.values_list("periodo_id", flat=True).get(pk=evaluacion_id)
+        periodo = PeriodoEmpleadoMes.objects.select_for_update().get(pk=periodo_id)
+        evaluacion = EvaluacionEmpleadoMes.objects.select_for_update().get(pk=evaluacion_id)
+    except EvaluacionEmpleadoMes.DoesNotExist as exc:
+        raise ValidationError("La postulación ya fue retirada. Vuelve al periodo.") from exc
     return periodo, evaluacion
+
+
+@transaction.atomic
+def retirar_borrador(user, evaluacion_id, version):
+    periodo, evaluacion = _bloquear_evaluacion(evaluacion_id)
+    if not puede_retirar_evaluacion(user, evaluacion):
+        raise PermissionDenied("Solo puedes retirar tus propios borradores antes del envío y de la elección del ganador.")
+    _version(evaluacion, version)
+    antes = _snapshot(evaluacion)
+    evaluacion.delete()
+    AuditLog.objects.create(user=user, action="EM_MES_RETIRAR", model=periodo._meta.label, object_id=str(periodo.pk), payload={"antes": antes, "despues": None, "motivo": f"{antes['nombre_snapshot']}: borrador retirado por su evaluador antes del envío."})
+    return periodo
 
 
 @transaction.atomic

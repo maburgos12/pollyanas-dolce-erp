@@ -23,7 +23,7 @@ def _acceso(user):
 
 
 def _historial(modelo, pk):
-    titulos = {"EM_MES_ABRIR": "Periodo abierto", "EM_MES_POSTULAR": "Candidato postulado", "EM_MES_GUARDAR": "Borrador guardado", "EM_MES_ENVIAR": "Evaluación enviada", "EM_MES_DEVOLVER": "Devuelta para corrección", "EM_MES_AMPLIAR": "Plazo ampliado", "EM_MES_ELEGIR": "Ganador seleccionado", "EM_MES_PREMIO": "Premio aprobado", "EM_MES_ENTREGAR": "Entrega registrada"}
+    titulos = {"EM_MES_ABRIR": "Periodo abierto", "EM_MES_POSTULAR": "Candidato postulado", "EM_MES_RETIRAR": "Postulación retirada", "EM_MES_GUARDAR": "Borrador guardado", "EM_MES_ENVIAR": "Evaluación enviada", "EM_MES_DEVOLVER": "Devuelta para corrección", "EM_MES_AMPLIAR": "Plazo ampliado", "EM_MES_ELEGIR": "Ganador seleccionado", "EM_MES_PREMIO": "Premio aprobado", "EM_MES_ENTREGAR": "Entrega registrada"}
     eventos = list(AuditLog.objects.filter(model=modelo, object_id=str(pk)).select_related("user"))
     for evento in eventos:
         evento.titulo = titulos.get(evento.action, evento.action)
@@ -152,9 +152,21 @@ def evaluacion(request, pk):
     editable = service.puede_editar_evaluacion(request.user, e)
     form = forms.EvaluacionForm(evaluacion=e)
     devolver_form = forms.MotivoForm(initial={"version": e.version})
+    retirar_form = forms.VersionForm(initial={"version": e.version}, auto_id="id_retirar_%s")
     if request.method == "POST":
         action = request.POST.get("accion")
-        if action == "devolver":
+        if action == "retirar":
+            if not service.puede_retirar_evaluacion(request.user, e):
+                raise PermissionDenied
+            retirar_form = forms.VersionForm(request.POST, auto_id="id_retirar_%s")
+            if retirar_form.is_valid():
+                try:
+                    periodo = service.retirar_borrador(request.user, e.pk, **retirar_form.cleaned_data)
+                except ValidationError as exc:
+                    _error(retirar_form, exc)
+                else:
+                    return _guardado(request, "rrhh:empleado_mes_detalle", periodo.pk, "Borrador retirado. Puedes postular de nuevo mientras la captura esté abierta.", "reconocimiento")
+        elif action == "devolver":
             if not service.puede_gestionar(request.user):
                 raise PermissionDenied
             devolver_form = forms.MotivoForm(request.POST)
@@ -178,7 +190,7 @@ def evaluacion(request, pk):
                     return _guardado(request, "rrhh:empleado_mes_evaluacion", e.pk, "Evaluación enviada a RRHH." if action == "enviar" else "Borrador guardado.", "evaluacion")
         else:
             raise PermissionDenied
-        error = _error_progresivo(request, devolver_form if action == "devolver" else form)
+        error = _error_progresivo(request, {"devolver": devolver_form, "retirar": retirar_form}.get(action, form))
         if error is not None:
             return error
     if form.is_bound and not editable:
@@ -191,4 +203,4 @@ def evaluacion(request, pk):
     evidencia["incidencias"] = list(IncidenciaAsistencia.objects.filter(empleado_id=e.empleado_id, fecha__range=(inicio, fin)).values("estado").annotate(total=Count("id")).order_by("estado"))
     secciones = [(nombre, [{"label": label, "nota": e.calificaciones.get(key), "comentario": e.comentarios.get(key, "")} for key, label in criterios]) for nombre, criterios in SECCIONES]
     historial = _historial("rrhh.EvaluacionEmpleadoMes", e.pk)
-    return render(request, "rrhh/empleado_mes/evaluacion.html", {"evaluacion": e, "periodo": e.periodo, "form": form, "editable": editable, "mostrar_formulario": editable or form.is_bound, "devolver_form": devolver_form, "puede_devolver": service.puede_gestionar(request.user) and e.estado == "enviada" and not e.periodo.ganador_id, "secciones": secciones, "evidencia": evidencia, "historial": historial})
+    return render(request, "rrhh/empleado_mes/evaluacion.html", {"evaluacion": e, "periodo": e.periodo, "form": form, "editable": editable, "mostrar_formulario": editable or form.is_bound, "devolver_form": devolver_form, "puede_devolver": service.puede_gestionar(request.user) and e.estado == "enviada" and not e.periodo.ganador_id, "retirar_form": retirar_form, "puede_retirar": service.puede_retirar_evaluacion(request.user, e), "secciones": secciones, "evidencia": evidencia, "historial": historial})
