@@ -2,6 +2,14 @@
 
 Leer también [AGENTS raíz](../AGENTS.md).
 
+## Descubrimiento y coordinación de consultas
+
+Antes de repetir lectores o implementar conexiones de ventas/inventario, consultar
+la [referencia común del piloto READ](../docs/ai-erp/READ_PILOT_DISCOVERY.md).
+Reutilizar su manifiesto autenticado, evidencia y deduplicación del runtime.
+Conocer la capacidad no concede acceso: conservar identidad, alcance y permisos
+vigentes y registrar las denegaciones sin cambiar flags o credenciales.
+
 ## IA local — Mac-IA-02
 
 Para resúmenes, clasificación y extracción acotada, consultar primero

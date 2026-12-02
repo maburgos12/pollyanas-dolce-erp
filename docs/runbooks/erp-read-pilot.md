@@ -2,6 +2,12 @@
 
 Dos consultas de solo lectura de negocio, desde el entorno administrativo de Django existente. Requiere PostgreSQL 16, `AI_AGENT_READ_ENABLED` y el participante `AI_AGENT_PILOT_USER_ID` ya configurados, usuario activo y acceso vigente a Reportes. No añade usuarios, permisos, API pública, tareas periódicas ni proveedor de IA.
 
+El [descubrimiento entre agentes](../ai-erp/READ_PILOT_DISCOVERY.md) reutiliza este
+mismo servicio por el gateway autenticado existente y `knowledge.discover` del
+chat READ. Sus claves son `erp.read_sales` y `erp.read_inventory_differences`.
+El manifiesto informa disponibilidad sin otorgarla; no aceptar un actor enviado
+por el consumidor HTTP. La CLI administrativa conserva el contrato siguiente.
+
 `--actor` es el username usado para aplicar los permisos y registrar la auditoría dentro de una sesión administrativa que ya tiene acceso a Django; no es un mecanismo de autenticación remoto. No entregar acceso al shell o a `manage.py` para conceder este piloto. No cambiar flags o participantes para sortear una denegación.
 
 ## Uso

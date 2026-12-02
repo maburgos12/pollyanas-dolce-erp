@@ -88,6 +88,11 @@ Estándar adoptado: `2026-11-27.1`. Consultar el
 
 ## Fuentes, evidencia y comunicación
 
+- Piloto de ventas/diferencias: `erp.read_sales` y `erp.read_inventory_differences`
+  se descubren en el manifiesto autenticado y `knowledge.discover`; reutilizan
+  `erp_read`, participante READ, Reportes y alcance vigentes. Antes de duplicar
+  lectores o tareas, consultar la [referencia común](docs/ai-erp/READ_PILOT_DISCOVERY.md).
+  Conocer el contrato no concede permisos; reutilizar evidencia sólo tras revalidar acceso.
 - Preferir el grafo MCP para descubrir código; usar búsquedas acotadas de literales,
   configuración/documentación o fallback si el grafo es insuficiente. Verificar
   código vigente antes de usar mapas o versiones recordadas; no reindexar por rutina.

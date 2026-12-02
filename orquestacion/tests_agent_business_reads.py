@@ -132,7 +132,7 @@ class BusinessReadTests(TestCase):
 
     def test_catalog_contains_only_approved_keys_and_safe_versioned_projection(self):
         knowledge = self.bridge().knowledge(self.actor)
-        self.assertEqual(len(knowledge['capabilities']), 9)
+        self.assertEqual(len(knowledge['capabilities']), 11)
         self.assertEqual(len(knowledge['version']), 64)
         self.assertEqual(knowledge, self.bridge().knowledge(self.actor))
         serialized = json.dumps(knowledge)

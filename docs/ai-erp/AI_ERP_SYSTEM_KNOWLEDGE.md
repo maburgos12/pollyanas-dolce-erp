@@ -26,6 +26,12 @@ La revisión de desarrollo cuenta además con el grafo MCP del baseline `e7536db
 
 ## Capacidades incorporadas al puente de lectura
 
+El [piloto READ de ventas y diferencias mensuales](READ_PILOT_DISCOVERY.md)
+registra también `erp.read_sales` y `erp.read_inventory_differences` con los
+mismos servicios, permisos, protección PostgreSQL y auditoría que la CLI.
+Está disponible en el manifiesto y en `knowledge.discover` según la identidad;
+no convierte otros agentes o clientes públicos en participantes del piloto.
+
 | Capacidad | Unidad y fuente | Límites que se conservan |
 | --- | --- | --- |
 | `erp.get_sales_summary` | Rango de fechas y sucursales; `ventas.services.sales_read_service` | Selección por cobertura; razones y días disponibles; conteo de tickets no disponible en la proyección agregada, nunca sustituido por cero. Sin fuente, importes/cantidades quedan null. |
