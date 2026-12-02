@@ -51,7 +51,9 @@ def historial_fiscal(request):
 def documento_fiscal(request, documento_id):
     _acceso(request)
     documento = get_object_or_404(DocumentoFiscal, pk=documento_id)
-    response = HttpResponse(bytes(documento.contenido), content_type='application/pdf')
+    es_txt = documento.referencia_pago and documento.referencia_pago.startswith('BANBAJIO:')
+    content_type = 'text/plain; charset=utf-8' if es_txt else 'application/pdf'
+    response = HttpResponse(bytes(documento.contenido), content_type=content_type)
     response['Content-Disposition'] = content_disposition_header(True, documento.nombre_original)
     response['Cache-Control'] = 'private, no-store'
     response['X-Content-Type-Options'] = 'nosniff'

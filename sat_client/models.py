@@ -272,7 +272,7 @@ class DocumentoFiscal(models.Model):
     importe_pagado = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     fecha_pago = models.DateField(null=True, blank=True)
     nombre_original = models.CharField(max_length=255)
-    sha256 = models.CharField(max_length=64, unique=True)
+    sha256 = models.CharField(max_length=64, db_index=True)
     contenido = models.BinaryField(editable=False)
     fuente = models.TextField()
     conceptos = models.JSONField(default=list, blank=True)
@@ -286,4 +286,7 @@ class DocumentoFiscal(models.Model):
                             importe_pagado__isnull=False, importe_pagado__gt=0, fecha_pago__isnull=False) & ~models.Q(linea_captura='') & ~models.Q(referencia_pago=''))
                   | (~models.Q(clase='comprobante') & models.Q(acuse_pago__isnull=True, referencia_pago__isnull=True,
                                                               linea_captura='', importe_pagado__isnull=True, fecha_pago__isnull=True)),
-            name='sat_comprobante_pago_completo')]
+            name='sat_comprobante_pago_completo'),
+            models.UniqueConstraint(fields=['sha256'], condition=~models.Q(referencia_pago__startswith='BANBAJIO:'),
+                                    name='sat_documento_pdf_sha_unico'),
+        ]
