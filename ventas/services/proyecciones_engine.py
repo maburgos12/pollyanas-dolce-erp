@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from django.db.models import Sum
 from django.utils import timezone
 
-from core.models import Sucursal
+from core.models import sucursales_operativas_q, Sucursal
 from pos_bridge.models import PointSalesDailyProductFact
 from recetas.models import Receta
 from reportes.models import FactVentaDiaria
@@ -278,6 +278,7 @@ def _daily_aggregate_targets(days: list[date], branch_ids: set[int], *, lookback
             fecha__in=lookup_days,
             sucursal_id__in=branch_ids,
             sucursal__activa=True,
+            sucursal__en_preparacion=False,
         )
         .values("fecha")
         .annotate(qty=Sum("cantidad"), amount=Sum("venta_total"))
@@ -360,7 +361,7 @@ def calcular_proyeccion_operativa(
     if not selected_days:
         return _empty_result(fecha_inicio, fecha_fin)
 
-    active_branch_ids = set(Sucursal.objects.filter(activa=True).values_list("id", flat=True))
+    active_branch_ids = set(Sucursal.objects.filter(sucursales_operativas_q(fecha_inicio)).values_list("id", flat=True))
     branch_ids = ({int(value) for value in sucursal_ids} & active_branch_ids) if sucursal_ids else active_branch_ids
     if not branch_ids:
         return _empty_result(fecha_inicio, fecha_fin)

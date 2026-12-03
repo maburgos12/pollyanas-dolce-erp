@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from django.db.models import Avg, Max, Min, Q, Sum
 
-from core.models import Sucursal
+from core.models import sucursales_operativas_q, Sucursal
 from pos_bridge.models import PointProduct, PointSalesDailyProductFact
 from recetas.models import Receta
 
@@ -876,6 +876,7 @@ def _forecastable_queryset(branch_ids: set[int], point_product_ids: set[int] | N
             point_product__active=True,
             branch__erp_branch_id__in=branch_ids,
             branch__erp_branch__activa=True,
+            branch__erp_branch__en_preparacion=False,
         )
         .filter(forecastable_filter)
         .exclude(
@@ -893,7 +894,7 @@ def _forecastable_queryset(branch_ids: set[int], point_product_ids: set[int] | N
 
 
 def forecastable_point_product_ids(branch_ids: set[int] | None = None) -> set[int]:
-    selected_branch_ids = branch_ids or set(Sucursal.objects.filter(activa=True).values_list("id", flat=True))
+    selected_branch_ids = branch_ids or set(Sucursal.objects.filter(sucursales_operativas_q()).values_list("id", flat=True))
     if not selected_branch_ids:
         return set()
     return set(
@@ -917,7 +918,7 @@ def calcular_pronostico(
     }
     product_filter = selected_product_ids if point_product_ids is not None else None
 
-    active_branches = Sucursal.objects.filter(activa=True).order_by("nombre")
+    active_branches = Sucursal.objects.filter(sucursales_operativas_q(fecha_inicio)).order_by("nombre")
     active_branch_ids = set(active_branches.values_list("id", flat=True))
     if sucursal_ids:
         branch_ids = {int(value) for value in sucursal_ids} & active_branch_ids

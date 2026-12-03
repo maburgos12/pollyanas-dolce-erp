@@ -1769,14 +1769,15 @@ def _benchmark_sucursales_activas(
         periodo_inicio = (periodo_inicio - timedelta(days=1)).replace(day=1)
 
     if sucursal_ids is None:
-        sucursal_ids = list(Sucursal.objects.filter(activa=True).order_by("codigo").values_list("id", flat=True))
+        sucursal_ids = list(Sucursal.objects.filter(activa=True, en_preparacion=False).order_by("codigo").values_list("id", flat=True))
     else:
         sucursal_ids = [int(item) for item in sucursal_ids]
 
     sucursal_rows = {
         row.id: row
-        for row in Sucursal.objects.filter(id__in=sucursal_ids).order_by("codigo", "nombre")
+        for row in Sucursal.objects.filter(id__in=sucursal_ids, en_preparacion=False).order_by("codigo", "nombre")
     }
+    sucursal_ids = list(sucursal_rows)
 
     ventas_qs = VentaAutoritativaPoint.objects.filter(
         branch_id__in=sucursal_ids,

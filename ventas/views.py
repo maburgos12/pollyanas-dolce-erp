@@ -20,7 +20,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from core.access import ROLE_ADMIN, ROLE_COMPRAS, ROLE_DG, ROLE_PRODUCCION, has_any_role
-from core.models import Sucursal
+from core.models import sucursales_operativas_q, Sucursal
 from pos_bridge.models import PointProduct, PointSalesDailyProductFact
 from ventas.models import PronosticoGuardado
 from ventas.services.pronostico_engine import (
@@ -196,7 +196,7 @@ def _date_header(value: str) -> str:
 def _selected_branch_ids(request, *, source: str = "GET") -> set[int]:
     values = request.GET.getlist("sucursales") if source == "GET" else request.POST.getlist("sucursales")
     selected = {int(value) for value in values if str(value).isdigit()}
-    active = set(Sucursal.objects.filter(activa=True).values_list("id", flat=True))
+    active = set(Sucursal.objects.filter(sucursales_operativas_q()).values_list("id", flat=True))
     return (selected & active) if selected else set(active)
 
 
@@ -909,7 +909,7 @@ def PronosticoVentasView(request):
     active_tab = request.POST.get("tab") if request.method == "POST" else request.GET.get("tab", "pronosticos")
     if active_tab not in {"pronosticos", "proyecciones"}:
         active_tab = "pronosticos"
-    branches = Sucursal.objects.filter(activa=True).order_by("nombre")
+    branches = Sucursal.objects.filter(sucursales_operativas_q()).order_by("nombre")
     source = "POST" if request.method == "POST" else "GET"
     data = request.POST if request.method == "POST" else request.GET
     fecha_inicio_raw = (data.get("fecha_inicio") or "").strip()
