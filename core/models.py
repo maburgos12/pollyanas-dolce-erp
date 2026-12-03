@@ -10,6 +10,7 @@ class Sucursal(models.Model):
     codigo = models.CharField(max_length=20, unique=True)
     nombre = models.CharField(max_length=120)
     activa = models.BooleanField(default=True)
+    en_preparacion = models.BooleanField(default=False, help_text="Disponible para RRHH; excluida de operación comercial hasta activar con Point y apertura real.")
     fecha_apertura = models.DateField(null=True, blank=True, db_index=True)
 
     class Meta:
@@ -21,12 +22,12 @@ class Sucursal(models.Model):
 
     def esta_operativa(self, reference_date=None) -> bool:
         reference_date = reference_date or timezone.localdate()
-        return self.activa and (self.fecha_apertura is None or self.fecha_apertura <= reference_date)
+        return self.activa and not self.en_preparacion and (self.fecha_apertura is None or self.fecha_apertura <= reference_date)
 
 
 def sucursales_operativas_q(reference_date=None) -> Q:
     reference_date = reference_date or timezone.localdate()
-    return Q(activa=True) & (Q(fecha_apertura__isnull=True) | Q(fecha_apertura__lte=reference_date))
+    return Q(activa=True, en_preparacion=False) & (Q(fecha_apertura__isnull=True) | Q(fecha_apertura__lte=reference_date))
 
 
 def sucursales_operativas(reference_date=None):

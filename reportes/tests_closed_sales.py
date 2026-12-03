@@ -36,6 +36,24 @@ class ClosedSalesTests(TestCase):
         from reportes.closed_sales import latest_closed_sales_date
         return latest_closed_sales_date(today=self.today)
 
+    def test_prepared_branch_preserves_cutoff_amount_and_tickets(self):
+        day = date(2026,9,6)
+        self.close_day(day)
+        before = get_dashboard_sales_dataset(today=self.today, daily_only=True)['daily_sales_snapshot']
+        branch = Sucursal.objects.create(codigo='NARANJO', nombre='Sucursal Naranjo', en_preparacion=True)
+        after = get_dashboard_sales_dataset(today=self.today, daily_only=True)['daily_sales_snapshot']
+        self.assertEqual(self.cutoff(), day)
+        for key in ('date','total_amount','total_tickets','avg_ticket'):
+            self.assertEqual(before[key], after[key])
+        self.assertFalse(PointDailyBranchIndicator.objects.filter(branch__erp_branch=branch).exists())
+        branch.en_preparacion = False
+        branch.fecha_apertura = self.today
+        branch.save()
+        self.assertEqual(self.cutoff(), day)
+        self.close_day(self.today)
+        from reportes.closed_sales import latest_closed_sales_date
+        self.assertEqual(latest_closed_sales_date(today=self.today + timedelta(days=1)),day)
+
     def test_today_never_advances_closed_cutoff(self):
         self.close_day(date(2026, 9, 6))
         self.close_day(self.today)

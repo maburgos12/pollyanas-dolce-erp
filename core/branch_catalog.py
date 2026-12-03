@@ -15,6 +15,7 @@ POINT_NETWORK_BRANCH_CODES = (
     "LAS_GLORIAS",
     "LEYVA",
     "MATRIZ",
+    "NARANJO",
     "PAYAN",
     "PLAZA_NIO",
     "SINALOA_LEYVA",
