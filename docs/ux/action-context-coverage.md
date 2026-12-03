@@ -1,5 +1,9 @@
 # Cobertura de acciones sin perder contexto
 
+### RRHH · lista de raya como soporte (3 de diciembre de 2026)
+
+Guardar soporte y cotejar en Nómina usa `data-async-action`, toast global, bloqueo del botón y snapshot del intento en memoria. Los errores JSON conservan el archivo y permiten reintentar; el servidor deduplica por periodo/hash. El éxito vuelve a `#soportes-lista-raya` con recibo, fecha y descarga privada. El POST tradicional usa el mismo servicio y retorna al ancla estable. No aplica ajustes a nómina ni confirma pagos. La importación tradicional de líneas conserva su flujo y rechaza reemplazar nómina fiscal. Validación y alcance de navegador se registran fuera del repositorio en la tarea `rrhh-lista-raya-cotejo-sat-20261203`.
+
 Inventario inicial: 381 formularios POST en 129 templates; 57 llamadas `fetch()` en 26 templates; 492 usos de Django Messages. Estos conteos son candidatos de auditoría, no equivalen a acciones migradas.
 
 | Módulo / pantalla | Acciones | Async | Fallback con ancla | Pruebas | Estado |

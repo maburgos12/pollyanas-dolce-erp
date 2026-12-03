@@ -137,6 +137,8 @@ def validar_lista_raya_cuadre(result: ListaRayaParseResult) -> dict[str, Any]:
         raise ValueError("La lista de raya no cuadra contra los totales generales; no se importó.")
     if not result.fecha_inicio or not result.fecha_fin:
         raise ValueError("No se pudo detectar el rango de fechas del periodo.")
+    if len({row.codigo for row in result.empleados}) != len(result.empleados):
+        raise ValueError("La lista contiene códigos de empleado repetidos; revisa el archivo.")
     return summary
 
 
@@ -180,7 +182,11 @@ def importar_lista_raya_nomina(
             },
         )
         replaced = False
+        periodo = NominaPeriodo.objects.select_for_update().get(pk=periodo.pk)
         if not created and periodo.lineas.exists():
+            if (periodo.lineas.filter(snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA).exists()
+                    or periodo.importaciones.filter(resumen__fuente__in=["SAT ERP", "CFDI SAT ERP"]).exists()):
+                raise ValueError("El periodo conserva nómina fiscal. Guarda la lista como soporte y cotejo, sin reemplazar líneas.")
             if not replace:
                 raise ValueError(f"El periodo {periodo.folio} ya tiene líneas. Usa reemplazar para reimportar.")
             periodo.lineas.all().delete()
@@ -339,6 +345,121 @@ def importar_lista_raya_nomina(
         "created": created,
         "replaced": replaced,
     }
+
+
+def guardar_soporte_lista_raya(path, *, created_by=None, archivo_nombre=None):
+    """Conserva evidencia y un cotejo fechado; nunca aplica diferencias a nómina."""
+    from django.db import transaction
+    from core.audit import log_event
+    from rrhh.models import NominaImportacion, NominaPeriodo
+
+    source = Path(path)
+    if source.stat().st_size > 10 * 1024 * 1024:
+        raise ValueError("La lista de raya debe pesar como máximo 10 MB.")
+    contenido = source.read_bytes()
+    result = parse_lista_raya_xls(source)
+    summary = validar_lista_raya_cuadre(result)
+    if hashlib.sha256(contenido).hexdigest() != result.source_hash:
+        raise ValueError("El archivo cambió durante la lectura; vuelve a seleccionarlo.")
+    with transaction.atomic():
+        periodos = list(NominaPeriodo.objects.select_for_update().filter(
+            fecha_inicio=result.fecha_inicio, fecha_fin=result.fecha_fin,
+            tipo_periodo=NominaPeriodo.TIPO_QUINCENAL).order_by("pk")[:2])
+        if not periodos:
+            raise ValueError("No existe una nómina para esas fechas. Revisa el periodo antes de guardar el soporte.")
+        if len(periodos) != 1:
+            raise ValueError("Hay más de una nómina para esas fechas; revisa el periodo antes de guardar el soporte.")
+        periodo = periodos[0]
+        existente = periodo.importaciones.filter(estatus=NominaImportacion.ESTATUS_SOPORTE,
+            archivo_hash=result.source_hash).first()
+        if existente:
+            return existente, False
+        lineas = list(periodo.lineas.select_related("empleado"))
+        if not lineas:
+            raise ValueError("El periodo no tiene líneas para cotejar. Importa la nómina primero.")
+        summary["cotejo"] = cotejar_lista_raya(result, lineas)
+        soporte = NominaImportacion.objects.create(periodo=periodo,
+            archivo_nombre=Path(archivo_nombre or source.name).name[:255], archivo_hash=result.source_hash,
+            archivo_contenido=contenido, estatus=NominaImportacion.ESTATUS_SOPORTE,
+            empleados_detectados=len(result.empleados), total_percepciones=result.total_percepciones_calculado,
+            total_deducciones=result.total_deducciones_calculado, total_neto=result.total_neto_calculado,
+            resumen=summary, created_by=created_by)
+        log_event(created_by, "DOCUMENT", "rrhh.NominaImportacion", str(soporte.pk),
+            {"periodo_id": periodo.pk, "archivo_hash": result.source_hash, "modo": "SOPORTE"})
+        return soporte, True
+
+
+def cotejar_lista_raya(result, lineas):
+    from recetas.utils.normalizacion import normalizar_nombre
+    from rrhh.models import EmpleadoBaja, IncapacidadEmpleado
+
+    def identidad(value):
+        return re.sub(r"[^a-z0-9]", "", normalizar_nombre(value))
+
+    def importe(value):
+        return str(value.quantize(Decimal("0.01")))
+
+    contexto_rrhh = []
+    for baja in EmpleadoBaja.objects.filter(fecha_baja__range=(result.fecha_inicio, result.fecha_fin)).select_related("empleado"):
+        contexto_rrhh.append({"tipo": "Baja registrada", "registro_id": baja.pk,
+            "codigo": baja.empleado.codigo if baja.empleado_id else "", "nombre": baja.nombre,
+            "inicio": baja.fecha_baja.isoformat(), "fin": baja.fecha_baja.isoformat(), "estado": "Registrada"})
+    for incapacidad in IncapacidadEmpleado.objects.filter(fecha_inicio__lte=result.fecha_fin,
+            fecha_fin__gte=result.fecha_inicio).exclude(estado=IncapacidadEmpleado.ESTADO_CANCELADA).select_related("empleado"):
+        contexto_rrhh.append({"tipo": "Incapacidad", "registro_id": incapacidad.pk,
+            "codigo": incapacidad.empleado.codigo, "nombre": incapacidad.empleado.nombre,
+            "inicio": incapacidad.fecha_inicio.isoformat(), "fin": incapacidad.fecha_fin.isoformat(),
+            "estado": incapacidad.get_estado_display()})
+    por_codigo = {linea.empleado.codigo: linea for linea in lineas}
+    filas = []
+    campos = [("Días pagados", "dias_pagados", "dias_trabajados"),
+        ("Horas trabajadas", "horas_trabajadas", "horas_trabajadas"),
+        ("Horas por día", "horas_dia", "horas_dia"), ("Horas extra", "horas_extra", "horas_extra"),
+        ("Ausencias", "ausencias", "ausencias"), ("Incapacidades", "incapacidades", "incapacidades"),
+        ("SDI", "sdi", "sdi"), ("SBC", "sbc", "sbc")]
+    for row in result.empleados:
+        linea = por_codigo.get(row.codigo)
+        fila = {"codigo": row.codigo, "nombre": row.nombre, "neto_lista": importe(row.neto),
+            "neto_erp": None, "diferencia_neto": None, "despensa": importe(_sum_concepts(row.conceptos, PERCEPCION, "Despensa")),
+            "diferencias": [], "estado": "Solo en lista"}
+        if linea:
+            fila.update(linea_id=linea.pk, neto_erp=importe(linea.neto_calculado),
+                diferencia_neto=importe(linea.neto_calculado - row.neto))
+            conflicto = [campo for campo in ("nombre", "rfc", "curp", "nss")
+                if identidad(getattr(row, campo)) and identidad(getattr(linea.empleado, campo))
+                and identidad(getattr(row, campo)) != identidad(getattr(linea.empleado, campo))]
+            if conflicto:
+                fila["estado"] = "Identidad por revisar"
+                fila["identidad_campos"] = conflicto
+            else:
+                delta = (linea.total_percepciones - row.total_percepciones,
+                    linea.descuentos - row.total_deducciones, linea.neto_calculado - row.neto)
+                despensa = Decimal(fila["despensa"])
+                fila["estado"] = ("Importes iguales" if delta == (0, 0, 0) else
+                    "Diferencia igual a despensa" if delta == (despensa, 0, despensa) else "Importes por revisar")
+            for label, entrada, registrado in campos + [
+                    ("Percepciones", "total_percepciones", "total_percepciones"),
+                    ("Deducciones", "total_deducciones", "descuentos")]:
+                a, b = getattr(row, entrada), getattr(linea, registrado)
+                if a != b:
+                    fila["diferencias"].append({"campo": label, "lista": importe(a), "erp": importe(b)})
+        filas.append(fila)
+    codigos = {row.codigo for row in result.empleados}
+    for linea in lineas:
+        if linea.empleado.codigo not in codigos:
+            filas.append({"codigo": linea.empleado.codigo, "nombre": linea.empleado.nombre,
+                "neto_lista": None, "neto_erp": importe(linea.neto_calculado),
+                "diferencia_neto": None, "estado": "Solo en ERP", "diferencias": []})
+    for fila in filas:
+        fila["contexto_rrhh"] = "; ".join(
+            f"{item['tipo']}: {date.fromisoformat(item['inicio']).strftime('%d/%m/%Y')} a {date.fromisoformat(item['fin']).strftime('%d/%m/%Y')}"
+            for item in contexto_rrhh if item["codigo"] and item["codigo"] == fila["codigo"])
+        linea = por_codigo.get(fila["codigo"])
+        fila["ficha_inactiva"] = bool(linea and not linea.empleado.activo)
+    total_erp = sum((linea.neto_calculado for linea in lineas), Decimal("0"))
+    return {"filas": filas, "contexto_rrhh": contexto_rrhh, "lineas_erp": len(lineas), "neto_erp": importe(total_erp),
+        "neto_lista": importe(result.total_neto_calculado),
+        "diferencia_neto": importe(total_erp - result.total_neto_calculado)}
 
 
 def _sum_concepts(concepts: list[ConceptoListaRaya], tipo: str, nombre: str) -> Decimal:

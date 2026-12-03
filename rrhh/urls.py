@@ -62,6 +62,7 @@ urlpatterns = [
     path("usuarios-sucursal/", usuarios_sucursal_view, name="rrhh_usuarios_sucursal"),
     path("api/usuarios-sucursal/actualizar/", usuarios_sucursal_update, name="rrhh_usuarios_sucursal_update"),
     path("nomina/", views.nomina, name="nomina"),
+    path("nomina/soportes/<int:pk>/descargar/", views.nomina_soporte_descargar, name="nomina_soporte_descargar"),
     path("nomina/<int:pk>/", views.nomina_detail, name="nomina_detail"),
     path("nomina/<int:pk>/estatus/<str:estatus>/", views.nomina_status, name="nomina_status"),
     path("prenomina/", views_prenomina.prenomina, name="prenomina"),
