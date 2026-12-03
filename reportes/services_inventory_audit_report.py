@@ -7,14 +7,15 @@ from pos_bridge.models import PointProduct, PointTransferLine, PointConversionLi
 
 from django.core.exceptions import SuspiciousOperation
 from django.urls import reverse
-from django.db.models import Max, Count, Q
+from django.db.models import Max, Count, Q, Prefetch
 from django.utils.text import slugify
 from django.utils import timezone
 
 from core.models import Sucursal
 from pos_bridge.services.branch_inventory_traceability_service import canonical_point_branch_identity
 from recetas.models import Receta, RecetaCodigoPointAlias
-from reportes.models import ProductInventoryAuditCase, ProductInventoryAuditRun
+from reportes.models import ProductInventoryAuditCase, ProductInventoryAuditRun, ProductInventoryAuditEvent
+from reportes.services_inventory_documentary_reconciliation import read_explanation
 
 
 ZERO = Decimal("0")
@@ -51,7 +52,8 @@ def audit_report_version(month, branch=""):
             raise SuspiciousOperation("Sucursal de auditoría inválida")
         cases = cases.filter(branch__erp_branch_id=branch)
     revision = cases.aggregate(latest=Max("updated_at"), count=Count("id"))
-    return str(("production-scope-v3", runs, revision))
+    events = ProductInventoryAuditEvent.objects.filter(case__month=month).aggregate(latest=Max("id"))
+    return str(("production-scope-v4", runs, revision, events))
 
 
 def audit_status(statuses):
@@ -60,8 +62,8 @@ def audit_status(statuses):
         return "Aún no auditado"
     if "SOURCE_INCOMPLETE" in statuses:
         return "Falta información"
-    if statuses <= {"BALANCED", "RESOLVED"}:
-        return "Conciliado"
+    if statuses <= {"BALANCED", "RESOLVED", "EXPLAINED"}:
+        return "Explicado documentalmente" if "EXPLAINED" in statuses else "Conciliado"
     return "Pendiente de conciliar"
 
 
@@ -134,6 +136,9 @@ def _case_quantity(case, field):
 
 
 def _report_balance_status(case):
+    explanation = read_explanation(case)
+    if explanation and Decimal(explanation["remaining"]) == ZERO:
+        return "EXPLAINED"
     return "NEEDS_EXPLANATION" if _commercial_balance(case) is not None else case_balance_status(case)
 
 
@@ -177,6 +182,9 @@ def _production_report_product(product, recipe, cases):
 
 
 def _case_pending_reason(case):
+    explanation = read_explanation(case)
+    if explanation:
+        return explanation["note"]
     for proof in (case.source_trace or {}).get("historical_boundary_evidence", {}).values():
         gaps = (proof.get("cut_boundary_evidence") or proof.get("original_cut_boundary_evidence") or {}).get("monthly_stock_chain_gaps", [])
         if gaps:
@@ -281,7 +289,9 @@ def read_audit_report(month, *, branch=""):
     )
     qs = ProductInventoryAuditCase.objects.sold_products().filter(month=month).exclude(
         Q(branch__name__iexact="Devoluciones") | Q(branch__erp_branch__codigo__iexact="DEVOLUCIONES")
-    ).select_related("branch__erp_branch", "product")
+    ).select_related("branch__erp_branch", "product").prefetch_related(Prefetch("events",
+        queryset=ProductInventoryAuditEvent.objects.filter(action="EXPLAIN",
+            reason_code="POINT_DOCUMENTARY_CUT_RECONCILIATION_V1").order_by("-id"), to_attr="_documentary_events"))
     # Keep retired evidence in its case, not in a successfully rebuilt current report.
     if run and run.last_successful_rebuild_at and not run.partial_published:
         qs = qs.exclude(issue_codes__contains=["CASE_MISSING_FROM_REBUILD"])
@@ -358,6 +368,7 @@ def read_audit_report(month, *, branch=""):
         "updated_at": (run.rebuilt_at if partial else run.last_successful_rebuild_at) if run else None,
         "opening_reference": month - timedelta(days=1),
         "counts": {"balanced": sum(status in {"BALANCED", "RESOLVED"} for status in display_statuses),
-                   "pending": sum(status not in {"BALANCED", "RESOLVED", "SOURCE_INCOMPLETE"} for status in display_statuses),
+                   "explained": sum(status == "EXPLAINED" for status in display_statuses),
+                   "pending": sum(status not in {"BALANCED", "RESOLVED", "EXPLAINED", "SOURCE_INCOMPLETE"} for status in display_statuses),
                    "incomplete": sum(status == "SOURCE_INCOMPLETE" for status in display_statuses)},
     }

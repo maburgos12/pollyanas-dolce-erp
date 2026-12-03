@@ -818,3 +818,32 @@ humanos/documentos/aprobaciones independientes. `closure_allowed=False` de revie
 solo significa que el goal no ejecuta cierre; no sustituye la evaluación del servicio.
 No convertir cierre documental en aprobación de cada expediente o existencia física.
 No detener automatización solo por publicar código o conciliar una suma.
+
+## Explicar desfases documentales sin ajustar saldos
+
+1. Ante una diferencia con ambos cortes acreditados, comparar por rubro las ventas
+   comerciales, transferencias e historial Stock. Si aparece al fin de mes,
+   buscar únicamente las notas del producto/día/sucursal y sus documentos exactos.
+2. Enlazar por folio explícito, sucursal, SKU y cantidad. Folio 014657 y 14657 son
+   el mismo folio numérico; PK_Nota y FK_Movimiento son dominios distintos. Mantener
+   la fecha comercial local y la fecha Stock UTC; nunca desplazar globalmente datos.
+3. Contrastar la transferencia por su ruta, las tres fechas originales, el detalle
+   de producto/insumo y sus IDs. Una recepción comercial puede caer después del
+   corte cuando el historial ya la incluye en apertura; documentar, no duplicar.
+4. Si Point repite un producto en dos detalles de una transferencia, sumar los
+   detalles distintos únicamente con el original completo. El salto del historial
+   debe coincidir con esa segunda cantidad y con los dos saldos vecinos. El
+   ledger canónico y la diferencia originales se conservan.
+5. Construir un packet `POINT_DOCUMENTARY_CUT_RECONCILIATION_V1` con case_id,
+   calculation_fingerprint, sales/transfers/grouped_transfers y recibos completos
+   (wire_base64, wire_sha256, payload, params, path, status, retrieved_at). Usar
+   `reportes.services_inventory_documentary_reconciliation.record(..., actor=...)`.
+   No escribir a mano metadata de casos o imports. El servicio valida nuevamente
+   el ledger oficial, conserva EXPLAIN inmutable y no emite APPROVE ni notifica.
+6. Repetir el mismo ingreso: ningún evento nuevo. Refrescar sólo las narrativas
+   afectadas con `InventoryAuditAgent.run_month(month, case_ids=ids, notify=False)`.
+   Producido vs Vendido debe mostrar las diferencias explicadas separadas de las
+   pendientes, conservando sus cifras; verificar también CSV y la sesión autenticada.
+7. Una cabecera vacía, una coincidencia de cantidad o un nombre de usuario vecino
+   no acreditan origen ni culpa. Entregar únicamente la diferencia residual con
+   producto, sucursal, cantidad, fecha y documento que realmente falta.
