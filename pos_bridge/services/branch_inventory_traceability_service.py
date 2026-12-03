@@ -19,6 +19,7 @@ from pos_bridge.models import (
     PointHistoricalInventoryClosingLine,
     PointOpenTransferSnapshot,
     PointProduct,
+    PointProductHistoryImport,
     PointProductHistoryRow,
     PointProductionLine,
     PointSyncJob,
@@ -27,6 +28,7 @@ from pos_bridge.models import (
 )
 from pos_bridge.models.product import _normalize_name, inventory_consumption_filter
 from pos_bridge.services.historical_inventory_capture import point_stock_history_instant
+from pos_bridge.services.audit_stock_history_service import AuditStockHistoryService, SOURCE_NAME
 from pos_bridge.services.monthly_product_balance_service import (
     MonthlyPointProductBalanceService,
     documentary_historical_boundary,
@@ -1753,16 +1755,31 @@ class BranchInventoryTraceabilityService:
             history = histories.get((branch_id, product_id))
             proof = getattr(history, "original_batch_evidence", None) or {}
             if (getattr(history, "coverage_status", None) != "COMPLETE"
-                or history.unknown_movement_ids
-                or proof.get("contract") != "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1"
-                or not isinstance(proof.get("import_id"), int)):
+                or history.unknown_movement_ids):
                 continue
             try:
                 movement_id = int(row.movement_external_id)
                 if movement_id not in (history.movement_ids_by_category or {}).get("waste", ()):
                     continue
+                import_id = proof.get("import_id")
+                if not proof:
+                    records = list(PointProductHistoryImport.objects.filter(
+                        point_branch_id=branch_id, point_product_id=product_id,
+                        raw_metadata__source=SOURCE_NAME,
+                    ).select_related("point_branch", "point_product")[:2])
+                    if len(records) != 1:
+                        continue
+                    record = records[0]
+                    if (record.file_hash != AuditStockHistoryService._file_hash(record.point_branch, record.point_product)
+                        or not AuditStockHistoryService._covers_month(record, month)
+                        or movement_id not in record.raw_metadata.get("fetched_movement_ids", ())):
+                        continue
+                    import_id = record.pk
+                elif (proof.get("contract") != "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1"
+                      or type(import_id) is not int):
+                    continue
                 original = PointProductHistoryRow.objects.filter(
-                    import_record_id=proof["import_id"], row_number=movement_id,
+                    import_record_id=import_id, row_number=movement_id,
                     import_record__point_branch_id=branch_id,
                     import_record__point_product_id=product_id,
                 ).first()
@@ -1782,7 +1799,7 @@ class BranchInventoryTraceabilityService:
                     matches.append(product_id)
             except (InvalidOperation, TypeError, ValueError):
                 continue
-        # Only the validated original batch can disambiguate duplicate catalog names.
+        # Require exact membership in the validated original or canonical capture.
         return (matches[0], None) if len(matches) == 1 else resolved
 
     @classmethod

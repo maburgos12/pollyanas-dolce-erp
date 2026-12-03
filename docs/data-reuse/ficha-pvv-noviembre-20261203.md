@@ -31,9 +31,14 @@ con `rebuild_product_inventory_audit --month 2026-11 --allow-partial` y verifica
 el reporte autenticado y la segunda ejecución. Los conteos sin hora se comparan
 como referencia mensual, sin certificar pérdida o diferencia al instante.
 
-La búsqueda institucional y las copias locales revisadas no localizaron el cierre
-de noviembre de Carolina; los archivos de producción encontrados llegan a octubre.
-Esto no demuestra que no exista en otro expediente. Las identidades no acreditadas
+La búsqueda inicial por correo no localizó noviembre de Carolina. La búsqueda
+posterior en su carpeta OneDrive encontró `INVENTARIO MENSUAL PRODUCCIÓN 2026.xlsx`,
+hoja `INV. PRODUCCIÓN NOVIEMBRE 2026 `, con corte explícito CEDIS 30/11/2026 y SHA256
+`da3c30fb201c6c38ec07c99a69c683142501ec596e6531149b43ed97160eed47`.
+Se ingresaron 69 conteos de productos con código y nombre exactos, una sola ronda,
+mediante el importador oficial; segunda ejecución sin creaciones. La hoja de
+producción de noviembre contiene 266 cantidades literales cero: no sustituye la
+producción transaccional Point. Las identidades no acreditadas
 del Excel permanecen fuera de la importación y documentadas en su recibo privado.
 No declarar cerrado el mes por una publicación parcial ni sumar totales incompletos
 como si cubrieran todas las sucursales. No consultar Point de nuevo por rutina.
@@ -47,7 +52,12 @@ representación de reporte oficial con el mismo nombre y código. No fusionarlos
 
 El lector sólo resuelve una ambigüedad si una única identidad candidata tiene
 historia COMPLETE sin movimientos desconocidos y membresía original íntegra ya
-validada. Exige el movimiento exacto de merma, sucursal canónica, producto, fecha
+validada. Para capturas canónicas sin archivo de ingreso original, exige además
+importación única del origen Stock, hash de identidad canónica, cobertura mensual
+validada y movimiento incluido en la lista de la captura vigente. La primera
+aceptación de PR1871 detectó que el historial 2105 pertenece a esta segunda vía;
+no se fabricó un recibo de ingreso ni se alteró su metadata.
+Exige el movimiento exacto de merma, sucursal canónica, producto, fecha
 Stock UTC, unidad y ecuación anterior menos posterior iguales a la cantidad.
 Cancelaciones, evidencia ausente, contradicción o dos candidatos conservan el
 bloqueo. La fecha persistida heredada no reemplaza la fecha del original.
