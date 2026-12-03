@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from collections.abc import Mapping
 from types import SimpleNamespace
@@ -22,6 +22,8 @@ from pos_bridge.models import (
     PointOpenTransferSnapshot,
     PointOpenTransferSnapshotMember,
     PointProduct,
+    PointProductHistoryImport,
+    PointProductHistoryRow,
     PointProductionLine,
     PointSyncJob,
     PointTransferLine,
@@ -42,6 +44,78 @@ from ventas.services.sales_canonical_source import (
 
 
 class BranchInventoryTraceabilityServiceTests(TestCase):
+    def test_ambiguous_waste_requires_unique_original_history_identity(self):
+        mirror = PointProduct.objects.create(
+            external_id="official:PASTEL-001", sku=self.product.sku,
+            name=self.product.name,
+        )
+        indexes = self.service._build_product_indexes([self.product, mirror])
+        record = PointProductHistoryImport.objects.create(
+            file_hash="waste-proof", source_filename="original.json",
+            product_name=self.product.name, point_product=self.product,
+            point_branch=self.centro,
+        )
+        instant = datetime(2026, 8, 12, 12, tzinfo=UTC)
+        raw = {"Fecha": "2026-08-12T12:00:00", "FK_Movimiento": 700,
+               "Movimiento": "MERMA", "FK_Tipo_Movimiento": 5,
+               "Cancelado": False, "Unidad": "PZA", "Cantidad": 2,
+               "Existencia_anterior": 3, "Existencia_nueva": 1}
+        original = PointProductHistoryRow.objects.create(
+            import_record=record, row_number=700,
+            movement_at=instant + timedelta(hours=7), raw_payload=raw,
+        )
+        history = SimpleNamespace(
+            coverage_status="COMPLETE", unknown_movement_ids=(),
+            movement_ids_by_category={"waste": (700,)},
+            original_batch_evidence={"contract": "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1",
+                                     "import_id": record.pk},
+        )
+        month = date(2026, 8, 1)
+        self.service._historical_boundary_cache = {
+            month: {(self.centro.pk, self.product.pk): history}}
+        waste = SimpleNamespace(
+            item_code="", item_name=self.product.name, quantity=Decimal("2"),
+            unit="PZA", branch_id=self.centro.pk,
+            movement_external_id="700", movement_at=instant,
+        )
+        resolve = lambda: self.service._resolve_waste_product(waste, indexes, month=month)
+        self.assertEqual(resolve(), (self.product.pk, None))
+        for field, invalid in (("quantity", Decimal("1")), ("unit", "KG"),
+                               ("movement_at", instant + timedelta(hours=7)),
+                               ("movement_external_id", "701")):
+            with self.subTest(field=field):
+                old = getattr(waste, field)
+                setattr(waste, field, invalid)
+                self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+                setattr(waste, field, old)
+        history.coverage_status = "INCOMPLETE"
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+        history.coverage_status = "COMPLETE"
+        history.unknown_movement_ids = (701,)
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+        history.unknown_movement_ids = ()
+        history.original_batch_evidence = {}
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+        history.original_batch_evidence = {
+            "contract": "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1", "import_id": record.pk}
+        second = PointProductHistoryImport.objects.create(
+            file_hash="other-waste-proof", source_filename="other.json",
+            product_name=mirror.name, point_product=mirror, point_branch=self.centro,
+        )
+        PointProductHistoryRow.objects.create(
+            import_record=second, row_number=700, movement_at=instant, raw_payload=raw)
+        self.service._historical_boundary_cache[month][(self.centro.pk, mirror.pk)] = SimpleNamespace(
+            coverage_status="COMPLETE", unknown_movement_ids=(),
+            movement_ids_by_category={"waste": (700,)},
+            original_batch_evidence={"contract": "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1",
+                                     "import_id": second.pk},
+        )
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+        del self.service._historical_boundary_cache[month][(self.centro.pk, mirror.pk)]
+        original.raw_payload = {**raw, "Cancelado": True}
+        original.save(update_fields=["raw_payload"])
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+
     def setUp(self):
         self.service = BranchInventoryTraceabilityService()
         self.centro_erp = Sucursal.objects.create(codigo="CENTRO", nombre="Centro")
