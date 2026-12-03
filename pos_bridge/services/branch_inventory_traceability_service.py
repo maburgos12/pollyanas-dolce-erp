@@ -5,7 +5,7 @@ from calendar import monthrange
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 
 from django.db.models import BooleanField, Case, Q, Value, When
@@ -19,12 +19,14 @@ from pos_bridge.models import (
     PointHistoricalInventoryClosingLine,
     PointOpenTransferSnapshot,
     PointProduct,
+    PointProductHistoryRow,
     PointProductionLine,
     PointSyncJob,
     PointTransferLine,
     PointWasteLine,
 )
 from pos_bridge.models.product import _normalize_name, inventory_consumption_filter
+from pos_bridge.services.historical_inventory_capture import point_stock_history_instant
 from pos_bridge.services.monthly_product_balance_service import (
     MonthlyPointProductBalanceService,
     documentary_historical_boundary,
@@ -588,6 +590,9 @@ class BranchInventoryTraceabilityService:
                 "item_code",
                 "item_name",
                 "quantity",
+                "movement_external_id",
+                "movement_at",
+                "unit",
                 "receta_id",
                 "receta__tipo",
                 "insumo_id",
@@ -763,7 +768,9 @@ class BranchInventoryTraceabilityService:
                 row.receta_id is None or row.receta.tipo == Receta.TIPO_PREPARACION
             ):
                 continue
-            product_id, issue_code = self._resolve_product(row, product_indexes)
+            product_id, issue_code = self._resolve_waste_product(
+                row, product_indexes, month=month_start,
+            )
             if (
                 row.receta_id is not None
                 and row.insumo_id is not None
@@ -1730,6 +1737,53 @@ class BranchInventoryTraceabilityService:
             getattr(row, "item_name", ""),
             indexes,
         )
+
+    def _resolve_waste_product(self, row, indexes, *, month):
+        resolved = self._resolve_product(row, indexes)
+        if resolved != (None, "AMBIGUOUS_PRODUCT"):
+            return resolved
+        candidates = indexes["normalized_name"].get(_normalize_name(row.item_name), ())
+        if row.item_code:
+            candidates = set(candidates).intersection(indexes["sku"].get(row.item_code, ()))
+        aliases, _ = self.canonical_branch_identity()
+        branch_id = aliases.get(row.branch_id, row.branch_id)
+        histories = getattr(self, "_historical_boundary_cache", {}).get(month, {})
+        matches = []
+        for product_id in candidates:
+            history = histories.get((branch_id, product_id))
+            proof = getattr(history, "original_batch_evidence", None) or {}
+            if (getattr(history, "coverage_status", None) != "COMPLETE"
+                or history.unknown_movement_ids
+                or proof.get("contract") != "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1"
+                or not isinstance(proof.get("import_id"), int)):
+                continue
+            try:
+                movement_id = int(row.movement_external_id)
+                if movement_id not in (history.movement_ids_by_category or {}).get("waste", ()):
+                    continue
+                original = PointProductHistoryRow.objects.filter(
+                    import_record_id=proof["import_id"], row_number=movement_id,
+                    import_record__point_branch_id=branch_id,
+                    import_record__point_product_id=product_id,
+                ).first()
+                raw = original.raw_payload if original else {}
+                quantity = Decimal(str(raw.get("Cantidad")))
+                delta = (Decimal(str(raw.get("Existencia_anterior")))
+                         - Decimal(str(raw.get("Existencia_nueva"))))
+                if (raw.get("FK_Movimiento") == movement_id
+                    and raw.get("FK_Tipo_Movimiento") == 5
+                    and raw.get("Movimiento") == "MERMA"
+                    and raw.get("Cancelado") is False
+                    and quantity.is_finite() and delta.is_finite()
+                    and quantity > ZERO and quantity == delta == row.quantity
+                    and row.unit.strip()
+                    and str(raw.get("Unidad", "")).strip().casefold() == row.unit.strip().casefold()
+                    and point_stock_history_instant(raw) == row.movement_at):
+                    matches.append(product_id)
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+        # Only the validated original batch can disambiguate duplicate catalog names.
+        return (matches[0], None) if len(matches) == 1 else resolved
 
     @classmethod
     def _resolve_sales_product(cls, row, indexes) -> tuple[int | None, str | None]:

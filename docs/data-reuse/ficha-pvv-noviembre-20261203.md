@@ -37,3 +37,18 @@ Esto no demuestra que no exista en otro expediente. Las identidades no acreditad
 del Excel permanecen fuera de la importación y documentadas en su recibo privado.
 No declarar cerrado el mes por una publicación parcial ni sumar totales incompletos
 como si cubrieran todas las sucursales. No consultar Point de nuevo por rutina.
+
+## Identidad de merma que impedía publicar
+
+La aceptación encontró una merma ambigua: línea 2155, CEDIS, dos alfajores,
+movimiento 1734542 del 20/11/2026 16:02:52.320 UTC. El historial original 2105
+acredita ese mismo movimiento para PointProduct 481; el producto 373 es una
+representación de reporte oficial con el mismo nombre y código. No fusionarlos.
+
+El lector sólo resuelve una ambigüedad si una única identidad candidata tiene
+historia COMPLETE sin movimientos desconocidos y membresía original íntegra ya
+validada. Exige el movimiento exacto de merma, sucursal canónica, producto, fecha
+Stock UTC, unidad y ecuación anterior menos posterior iguales a la cantidad.
+Cancelaciones, evidencia ausente, contradicción o dos candidatos conservan el
+bloqueo. La fecha persistida heredada no reemplaza la fecha del original.
+Este enlace no cambia maestros, existencias, merma ni cobertura histórica.
