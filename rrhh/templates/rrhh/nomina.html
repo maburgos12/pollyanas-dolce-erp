@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
-{% load humanize %}
+{% load humanize static %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'rrhh/nomina.css' %}">{% endblock %}
 {% block title %}RRHH · Nómina{% endblock %}
 {% block page_title %}RRHH · Nómina{% endblock %}
 
