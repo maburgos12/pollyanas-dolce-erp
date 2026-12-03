@@ -1804,20 +1804,24 @@ class BranchInventoryTraceabilityService:
 
     @classmethod
     def _resolve_sales_product(cls, row, indexes) -> tuple[int | None, str | None]:
-        official_id = indexes["external_id"].get("official:CHEESECAKEINDL")
-        point_id = indexes["external_id"].get("913")
         raw = row.raw_payload if isinstance(getattr(row, "raw_payload", None), Mapping) else {}
         sale_date = getattr(row, "sale_date", None)
-        # Candidate for DG review: snapshot 16020993 links PK 913 and this SKU before October.
+        # Exact documented pairs; never merge masters or infer another SKU by name.
+        identities = {"CHEESECAKEINDL": ("913", date(2026, 6, 5)),
+                      "11203": ("383", date(2026, 11, 1)),
+                      "0131": ("131", date(2026, 11, 1))}
+        sku = raw.get("sku") if isinstance(raw.get("sku"), str) else None
+        external_id, valid_from = identities.get(sku, (None, None))
+        official_id = indexes["external_id"].get(f"official:{sku}")
+        point_id = indexes["external_id"].get(external_id)
         if (
             official_id is not None and point_id is not None
             and row.product_id == official_id
-            and set(indexes["sku"].get("CHEESECAKEINDL", ())) == {official_id, point_id}
+            and set(indexes["sku"].get(sku, ())) == {official_id, point_id}
             and isinstance(sale_date, date)
-            and sale_date >= date(2026, 6, 5)
+            and sale_date >= valid_from
             and getattr(row, "source_endpoint", "") == "/Report/PrintReportes?idreporte=3"
             and raw.get("source") == "POINT_OFFICIAL_REPORT"
-            and raw.get("sku") == "CHEESECAKEINDL"
         ):
             return int(point_id), None
         return cls._resolve_product(row, indexes)

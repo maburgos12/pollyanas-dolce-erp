@@ -358,6 +358,9 @@ def _source_evidence_by_step(
         elif proof.get("contract") == "POINT_ORIGINAL_HISTORY_BOUNDARY_V1":
             source_id = proof["original_batch_evidence"]["import_id"]
             reference = "Historial original de Point: saldo comprobado al corte"
+        elif proof.get("contract") == "POINT_CANONICAL_HISTORY_BOUNDARY_V1":
+            source_id = proof["canonical_capture_evidence"]["import_id"]
+            reference = "Historial guardado de Point: saldo comprobado al corte"
         else:
             continue
         evidence[source_steps[role]].append(_evidence_row(

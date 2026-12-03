@@ -310,12 +310,13 @@ def _empty_month_captured_boundaries(lines, *, month, reconciliations, cache):
     return resolutions
 
 
-def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
+def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache, independent_month_chain=False):
     """Prove one cut from adjacent movements of an intact original response."""
-    proofs = cache.setdefault(("original_cut_boundaries", month, cutoff), {})
+    proofs = cache.setdefault(("original_cut_boundaries", month, cutoff, independent_month_chain), {})
     keys = {(line.branch_id, line.product_id) for line in lines
             if (history := reconciliations.get((line.branch_id, line.product_id)))
-            and history.coverage_status == "INCOMPLETE" and not history.unknown_movement_ids
+            and history.coverage_status == ("COMPLETE" if independent_month_chain else "INCOMPLETE")
+            and not history.unknown_movement_ids
             and (line.branch_id, line.product_id) not in proofs}
     if not keys:
         return proofs
@@ -326,7 +327,8 @@ def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
     ).select_related("point_branch", "point_product"))
     if not any((record.point_branch_id, record.point_product_id) in keys
                and isinstance((record.raw_metadata or {}).get("original_responses"), dict)
-               and len(record.raw_metadata["original_responses"]) == 1 for record in records):
+               and (independent_month_chain or len(record.raw_metadata["original_responses"]) == 1)
+               for record in records):
         proofs.update(dict.fromkeys(keys))
         return proofs
     by_key = {}
@@ -336,6 +338,8 @@ def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
     for row in PointProductHistoryRow.objects.filter(import_record_id__in=stored):
         stored[row.import_record_id].append(row)
     month_start = datetime.combine(month, time.min, tzinfo=POINT_BUSINESS_TIMEZONE)
+    month_end = datetime.combine(month + timedelta(days=monthrange(month.year, month.month)[1]),
+                                 time.min, tzinfo=POINT_BUSINESS_TIMEZONE)
     for key in keys:
         proofs[key] = None
         if len(by_key.get(key, ())) != 1:
@@ -343,9 +347,10 @@ def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
         record = by_key[key][0]
         try:
             archives = (record.raw_metadata or {}).get("original_responses")
-            if not isinstance(archives, dict) or len(archives) != 1:
+            if not isinstance(archives, dict) or not archives or (not independent_month_chain and len(archives) != 1):
                 continue
-            batch = AuditStockHistoryService._original_batch(record, fingerprint=next(iter(archives)))
+            batch = AuditStockHistoryService._original_batch(record, fingerprint=(
+                None if independent_month_chain else next(iter(archives))))
             if batch is None or record.row_count != len(stored[record.pk]):
                 continue
             receipt = datetime.fromisoformat(batch["evidence"]["retrieved_at"])
@@ -357,7 +362,7 @@ def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
             if (not original.keys() <= canonical.keys()
                     or any(json.dumps(canonical[movement_id], sort_keys=True) != json.dumps(raw, sort_keys=True)
                            for movement_id, raw in original.items())
-                    or any(month_start <= datetime.fromisoformat(gap["movement_at"]) < cutoff
+                    or any((not independent_month_chain and month_start <= datetime.fromisoformat(gap["movement_at"]) < cutoff)
                            or datetime.fromisoformat(gap["previous_movement_at"]) < cutoff
                            <= datetime.fromisoformat(gap["movement_at"])
                            for gap in batch["stock_chain_gaps"])):
@@ -395,6 +400,9 @@ def _original_cut_boundaries(lines, *, month, cutoff, reconciliations, cache):
                      "stock": str(stock), "before_movement_id": before["FK_Movimiento"],
                      "after_movement_id": after["FK_Movimiento"],
                      "original_batch_evidence": batch["evidence"],
+                     "stock_chain_gaps": batch["stock_chain_gaps"],
+                     "monthly_stock_chain_gaps": [gap for gap in batch["stock_chain_gaps"]
+                         if month_start <= datetime.fromisoformat(gap["movement_at"]) < month_end],
                      "coverage_promoted": False, "physical_count_verified": False}
             proof["source_signature"] = hashlib.sha256(json.dumps({
                 "proof": proof, "canonical": [(row.row_number, row.raw_payload)
@@ -816,6 +824,13 @@ def has_documentary_boundary(trace, boundary):
         return True
     proof = trace.get("historical_boundary_evidence", {}).get(boundary, {})
     batch = proof.get("original_batch_evidence", {})
+    if proof.get("contract") == "POINT_CANONICAL_HISTORY_BOUNDARY_V1":
+        capture = proof.get("canonical_capture_evidence", {})
+        return bool(proof.get("boundary") == boundary and proof.get("canonical_history_verified")
+                    and proof.get("coverage_status") == "COMPLETE"
+                    and proof.get("effective_stock") is not None
+                    and capture.get("import_id") and capture.get("file_hash")
+                    and capture.get("source_signature") and capture.get("fetched_at"))
     if proof.get("contract") == SNAPSHOT_BOUNDARY_CONTRACT:
         snapshot = proof.get("snapshot_boundary_evidence", {})
         consistency = snapshot.get("canonical_consistency", {})
@@ -852,6 +867,7 @@ def documentary_original_boundaries(lines, *, month, boundary, excluded_keys, ca
         (line.branch.id, line.product.id): SimpleNamespace(
             branch=line.branch, product=line.product,
             branch_id=line.branch.id, product_id=line.product.id, difference=ZERO,
+            stock=getattr(line, "stock", None), evidence=getattr(line, "evidence", {}),
         )
         for line in lines if (line.branch.id, line.product.id) not in excluded_keys
     }
@@ -904,6 +920,60 @@ def documentary_original_boundaries(lines, *, month, boundary, excluded_keys, ca
                 "coverage_status": monthly[key].coverage_status,
                 "canonical_history_verified": False, "physical_count_verified": False,
             })
+    # A complete canonical capture can prove a missing manifest pair on its own.
+    captured = _empty_month_captured_boundaries(
+        list(candidates.values()), month=month, reconciliations=monthly, cache=cache)
+    cuts = _original_cut_boundaries([line for key, line in candidates.items()
+        if key not in result and (history := monthly.get(key)) and history.movement_ids
+        and getattr(history, f"documentary_{boundary}", None) is None], month=month, cutoff=cutoff,
+        reconciliations=monthly, cache=cache, independent_month_chain=True)
+    records = {}
+    for record in PointProductHistoryImport.objects.filter(
+            point_branch_id__in={key[0] for key in candidates},
+            point_product_id__in={key[1] for key in candidates},
+            raw_metadata__source="POINT_STOCK_HISTORY_API"):
+        records.setdefault((record.point_branch_id, record.point_product_id), []).append(record)
+    for key, line in candidates.items():
+        history = monthly.get(key)
+        matches = records.get(key, ())
+        if (key in result or len(matches) != 1 or not history
+                or history.coverage_status != "COMPLETE" or history.unknown_movement_ids
+                or str(line.product.external_id).startswith("official:")):
+            continue
+        record = matches[0]
+        if (record.file_hash != AuditStockHistoryService._file_hash(line.branch, line.product)
+                or not AuditStockHistoryService._covers_month(record, month)):
+            continue
+        quantity = getattr(history, f"documentary_{boundary}", None)
+        resolved = captured.get(key, {}).get(boundary)
+        if quantity is None and resolved:
+            quantity = resolved.stock
+        cut = cuts.get(key)
+        if quantity is None and cut:
+            quantity = cut[0]
+        if (quantity is None and record.raw_metadata.get("fetched_rows") == 0
+                and not history.movement_ids and line.stock == ZERO
+                and line.evidence.get("method") == "no_history_current_zero"
+                and line.evidence.get("history_rows") == 0
+                and line.evidence.get("history_limit") == 500):
+            quantity = ZERO
+        if quantity is None or not Decimal(quantity).is_finite():
+            continue
+        result[key] = (Decimal(quantity), {
+            "contract": "POINT_CANONICAL_HISTORY_BOUNDARY_V1", "line_id": None,
+            "branch_id": key[0], "product_id": key[1], "month": month.isoformat(),
+            "boundary": boundary, "cutoff": cutoff.isoformat(), "effective_stock": str(quantity),
+            "movement_ids": history.documentary_boundary_movement_ids,
+            "captured_boundary_evidence": dict(resolved.evidence) if resolved else {},
+            "cut_boundary_evidence": cut[1] if cut else {},
+            "monthly_chain_verified": history.documentary_opening is not None,
+            "coverage_status": "COMPLETE", "canonical_history_verified": True,
+            "physical_count_verified": False,
+            "canonical_capture_evidence": {"import_id": record.pk, "file_hash": record.file_hash,
+                "fetched_at": record.raw_metadata["fetched_at"],
+                "source_signature": hashlib.sha256(json.dumps(record.raw_metadata,
+                    sort_keys=True, default=str).encode()).hexdigest()},
+        })
     return result
 
 
@@ -998,6 +1068,10 @@ def documentary_historical_boundary(closing, lines, *, month, boundary, cache):
     original_cut_boundaries = (_original_cut_boundaries(
         lines, month=month, cutoff=cutoff, reconciliations=monthly, cache=cache,
     ) if boundary_manifest_valid else {})
+    canonical_cuts = _original_cut_boundaries([line for line in lines
+        if (history := monthly.get((line.branch_id, line.product_id))) and history.movement_ids
+        and getattr(history, f"documentary_{boundary}", None) is None],
+        month=month, cutoff=cutoff, reconciliations=monthly, cache=cache, independent_month_chain=True)
     bracketed_empty = (_bracketed_original_empty_boundaries(lines, cutoff=cutoff)
                        if boundary_manifest_valid and boundary == "opening" else {})
     values, evidence, unproven = {}, {}, []
@@ -1028,6 +1102,8 @@ def documentary_historical_boundary(closing, lines, *, month, boundary, cache):
             snapshot_evidence = {**snapshot_evidence, "canonical_consistency": snapshot_consistency[key]}
         if quantity is None and original_cut_boundaries.get(key):
             quantity, original_cut_evidence = original_cut_boundaries[key]
+        if quantity is None and canonical_cuts.get(key):
+            quantity, original_cut_evidence = canonical_cuts[key]
         if quantity is None and key not in canonical_keys and bracketed_empty.get(key):
             quantity, bracketed_empty_evidence = bracketed_empty[key]
         evidence[line.id] = {
