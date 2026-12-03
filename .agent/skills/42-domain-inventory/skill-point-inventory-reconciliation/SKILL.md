@@ -76,6 +76,13 @@ Producido vs Vendido puede mostrar cálculo comercial con discrepancia de ventas
 autoriza cierre, no cambia case_balance_status ni la autoridad del goal. Un caso
 retirado de una reconstrucción exitosa completa conserva su expediente histórico,
 pero no se suma a la proyección vigente; publicación parcial conserva el pendiente.
+Las diferencias comprobadas de transferencias no se rotulan como ausencia de datos:
+mostrar ambos registros y su ecuación, conservando incidencia y cierre separados.
+Una apertura ausente del manifiesto puede acreditarse por captura canónica única
+COMPLETE con identidad/corte/membresía comprobados, sin inventar archivo original.
+Aplicar el procedimiento y su veto a vacío=cero. Las ventas oficiales de Bollo Mini
+Chocolate11203 y Alfajores0131 se resuelven a sus PK Stock383/131 desde noviembre2026
+con fuente/SKU/fecha y par único; nunca fusionar maestros ni descontar ventas dos veces.
 
 Leer [procedimiento](references/procedimiento.md) y
 [continuidad septiembre 2026](references/septiembre-2026.md). El runtime carga ambos

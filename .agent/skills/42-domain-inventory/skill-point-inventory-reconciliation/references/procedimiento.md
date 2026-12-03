@@ -698,6 +698,21 @@ Conserva `line_id=null`, ID de importación tipado y evidencia independiente;
 jamás consultar ese ID en PointHistoricalInventoryClosingLine.
 `has_documentary_boundary` comparte esa presencia documental entre reporte,
 investigación, cierre y runtime; no concede permiso de cierre mensual.
+Cuando existe captura canónica completa sin archivo original archivado, reutilizar
+`POINT_CANONICAL_HISTORY_BOUNDARY_V1`: canónica única, file_hash de identidad exacta,
+`_covers_month`, COMPLETE real/unknown0, corte del historial o último lote íntegro
+validado. Conservar receipt y firma de metadata, sin fabricar archivo/SHA original
+ni membresía en el manifiesto anterior. Historia vacía sola nunca equivale a cero:
+exigir además la línea original opuesta stock0/método no_history_current_zero,
+history_rows0/limit500 y consulta canónica posterior al mes. Historial antiguo sin
+movimientos del mes conserva su último saldo comprobado, incluso distinto de cero.
+Un contrato independiente no autoriza sustituir una captura o línea contradictoria.
+Si una cadena completa contiene un salto interno, los movimientos originales
+adyacentes al corte pueden acreditar el saldo por separado: membresía/SHA,
+tipos y valores canónicos íntegros, sin movimiento omitido entre vecinos,
+saldo nuevo anterior igual al saldo previo siguiente. Conservar los saltos
+en la evidencia y mostrarlos como diferencia real; nunca afirmar cadena mensual
+continua ni cerrar automáticamente por conocer el saldo de un solo corte.
 Tras publicación: materializar mediante InventoryAuditMaterializer.rebuild,
 refrescar narrativas afectadas por InventoryAuditAgent.run_month(notify=False),
 cerrar elegibles mediante ProductDocumentaryCloseService y comprobar segunda
@@ -765,13 +780,21 @@ Pantalla autenticada: ecuación, cantidades comerciales conservadas, diferencia,
 
 Para SALES_STOCK_EFFECT_UNVERIFIED, el reporte comparte _commercial_balance:
 exigir ambos cortes documentales, COMPLETE/unknown[]/residuo0, sólo comparación
-sales, sus tres cantidades coherentes, otros siete rubros iguales y ecuación Stock
+sales, sus tres cantidades coherentes, rubros no transferencia iguales y ecuación Stock
 igual al final Point. Calcular inicio+producción+entradas−salidas−ventas−merma+
 ajuste con la venta comercial original; diferencia=final Point−calculado.
 Mostrar «Ventas registradas…; salidas por venta en inventario…» por sucursal.
+Si las transferencias agregadas también difieren del historial completo, conservar
+ambas cifras y mostrarlas: ecuación comercial con transferencias registradas,
+ecuación Stock comprobada independientemente. Incidencias de recepción/cantidad
+o asignación secundaria siguen visibles; no bloquear la aritmética conocida ni
+aprobar el caso por mostrarla. Otros rubros contradictorios siguen fallando cerrado.
 No llamarlo conciliado ni relajar cierre/estado/autoridad canónicos. Faltantes,
 NaN, contradicción adicional o un corte sin acreditar mantienen pendiente.
 CASE_MISSING_FROM_REBUILD sólo sale del reporte si hubo rebuild exitoso no parcial;
+excepción exacta de identidad: los espejos oficiales11203/0131 sin otros movimientos
+dejan de sumarse cuando sus mismos IDs de ventas ya están en el caso Stock383/131
+vigente de la misma sucursal/mes. Conservar expediente y ventas originales.
 su expediente y fuente no se borran. Sin rebuild o en publicación parcial permanece.
 Excepción en publicación parcial: _retired_nonproduction_case exige ausencia de
 cortes/historia y actividad propia, todas las referencias presentes, transferencia
