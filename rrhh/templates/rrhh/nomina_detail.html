@@ -11,6 +11,49 @@
   {% endfor %}
 </section>
 
+<section class="card" id="soportes-lista-raya" aria-labelledby="soportes-lista-raya-titulo">
+  <h2 class="card-header" id="soportes-lista-raya-titulo">Listas de raya · soporte y cotejo</h2>
+  <p>Los soportes conservan la nómina registrada. El cotejo refleja los datos al subir cada archivo; no acredita pagos ni aplica correcciones.</p>
+  {% if can_manage_rrhh %}<a class="btn btn-secondary" href="{% url 'rrhh:nomina' %}#lista-raya">Subir otra lista</a>{% endif %}
+  {% for soporte in soportes_lista_raya %}
+  <details id="soporte-{{ soporte.pk }}" {% if forloop.first %}open{% endif %}>
+    <summary>{{ soporte.archivo_nombre }} · {{ soporte.created_at|date:"d/m/Y H:i" }}</summary>
+    <p>Registrado por {{ soporte.created_by.get_full_name|default:soporte.created_by.username|default:"Sin usuario" }}.
+      <a class="btn btn-secondary btn-small" href="{% url 'rrhh:nomina_soporte_descargar' soporte.pk %}">Descargar XLS</a></p>
+    <p>Neto de la lista: ${{ soporte.total_neto|floatformat:2|intcomma }} ·
+      Neto ERP al cotejar: ${{ soporte.resumen.cotejo.neto_erp|floatformat:2|intcomma }} ·
+      Diferencia ERP − lista: ${{ soporte.resumen.cotejo.diferencia_neto|floatformat:2|intcomma }}.</p>
+    <p>“Diferencia igual a despensa” describe la diferencia entre importes; la entrega de despensa debe comprobarse por separado.</p>
+    <div class="table-responsive">
+      <table class="table table-striped">
+        <caption>Cotejo por persona al {{ soporte.created_at|date:"d/m/Y H:i" }}</caption>
+        <thead><tr><th scope="col">Persona</th><th scope="col">Resultado</th><th scope="col">Neto lista</th><th scope="col">Neto ERP</th><th scope="col">Diferencia</th><th scope="col">Campos por revisar</th></tr></thead>
+        <tbody>{% for fila in soporte.resumen.cotejo.filas %}
+          <tr><th scope="row">{{ fila.codigo }} · {{ fila.nombre }}</th><td>{{ fila.estado }}
+            {% if fila.contexto_rrhh %}<div>{{ fila.contexto_rrhh }}</div>{% endif %}
+            {% if fila.ficha_inactiva %}<div>Ficha actualmente inactiva</div>{% endif %}</td>
+            <td>{{ fila.neto_lista|default_if_none:"—" }}</td><td>{{ fila.neto_erp|default_if_none:"—" }}</td><td>{{ fila.diferencia_neto|default_if_none:"—" }}</td>
+            <td>{% if fila.identidad_campos %}Identidad: {{ fila.identidad_campos|join:", " }}. {% endif %}
+              {% for diferencia in fila.diferencias %}<div>{{ diferencia.campo }}: lista {{ diferencia.lista }}, ERP {{ diferencia.erp }}</div>{% empty %}—{% endfor %}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+    <details>
+      <summary>Bajas e incapacidades registradas para el periodo</summary>
+      <p>Incluye personas sin recibo en alguna de las fuentes. Es contexto registrado en RRHH, no un ajuste ni comprobante de pago. Se excluyen incapacidades canceladas.</p>
+      <div class="table-responsive"><table class="table table-striped">
+        <caption>Contexto RRHH al subir el soporte</caption>
+        <thead><tr><th scope="col">Persona</th><th scope="col">Registro</th><th scope="col">Desde</th><th scope="col">Hasta</th><th scope="col">Estado</th></tr></thead>
+        <tbody>{% for item in soporte.resumen.cotejo.contexto_rrhh %}
+          <tr><th scope="row">{{ item.codigo }} · {{ item.nombre }}</th><td>{{ item.tipo }}</td><td>{{ item.inicio }}</td><td>{{ item.fin }}</td><td>{{ item.estado }}</td></tr>
+          {% empty %}<tr><td colspan="5">Sin bajas ni incapacidades registradas para estas fechas al subir el soporte.</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </details>
+  </details>
+  {% empty %}<p class="muted">Aún no hay listas guardadas como soporte de este periodo.</p>{% endfor %}
+</section>
+
 <section class="card enterprise-focus-alert {% if maturity_summary.attention_steps %}enterprise-focus-alert-warning{% else %}enterprise-focus-alert-success{% endif %}">
   <div class="enterprise-focus-alert-copy">
     <div class="enterprise-focus-alert-title">Prioridad ERP actual</div>

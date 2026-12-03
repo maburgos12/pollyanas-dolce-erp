@@ -696,14 +696,17 @@ class NominaImportacion(models.Model):
     ESTATUS_SIMULADA = "SIMULADA"
     ESTATUS_IMPORTADA = "IMPORTADA"
     ESTATUS_ERROR = "ERROR"
+    ESTATUS_SOPORTE = "SOPORTE"
     ESTATUS_CHOICES = [
         (ESTATUS_SIMULADA, "Simulada"),
         (ESTATUS_IMPORTADA, "Importada"),
         (ESTATUS_ERROR, "Error"),
+        (ESTATUS_SOPORTE, "Soporte sin modificar nómina"),
     ]
 
     archivo_nombre = models.CharField(max_length=255)
     archivo_hash = models.CharField(max_length=64, db_index=True)
+    archivo_contenido = models.BinaryField(null=True, blank=True)
     periodo = models.ForeignKey(
         NominaPeriodo,
         on_delete=models.SET_NULL,
@@ -730,6 +733,10 @@ class NominaImportacion(models.Model):
         ordering = ["-created_at", "-id"]
         verbose_name = "Importación de nómina"
         verbose_name_plural = "Importaciones de nómina"
+        constraints = [
+            models.UniqueConstraint(fields=["periodo", "archivo_hash"],
+                condition=models.Q(estatus="SOPORTE"), name="nomina_soporte_periodo_hash_unique"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.archivo_nombre} · {self.estatus}"
