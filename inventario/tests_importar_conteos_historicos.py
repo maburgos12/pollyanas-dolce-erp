@@ -127,6 +127,26 @@ class ImportarConteosHistoricosTests(TestCase):
         self.assertEqual(LecturaConteoSucursal.objects.count(), 0)
         self.assertEqual(EventoConteoSucursal.objects.count(), 0)
 
+    def test_explicit_three_missing_branches_preserve_conflict_guards_and_idempotency(self):
+        self.payload["sucursales"] = self.payload["sucursales"][:3]
+        self.run_import(flags=("--numero-sucursales", "3"))
+        self.assert_no_evidence()
+        self.run_import(aplicar=True, flags=("--numero-sucursales", "3"))
+        self.run_import(aplicar=True, flags=("--numero-sucursales", "3"))
+        self.assertEqual(ConteoSucursal.objects.count(), 3)
+        self.assertEqual(LecturaConteoSucursal.objects.count(), 6)
+        self.payload["fuente"]["sha256_declarado"] = "b" * 64
+        with self.assertRaisesMessage(CommandError, "Ya existe"):
+            self.run_import(aplicar=True, flags=("--numero-sucursales", "3"))
+
+    def test_explicit_batch_size_rejects_invalid_or_conflicting_declarations(self):
+        for flags in (("--numero-sucursales", "0"), ("--numero-sucursales", "21"),
+                      ("--numero-sucursales", "3", "--siete-sucursales"),
+                      ("--numero-sucursales", "3")):
+            with self.subTest(flags=flags), self.assertRaises(CommandError):
+                self.run_import(aplicar=True, flags=flags)
+        self.assert_no_evidence()
+
     def test_explicit_seven_branch_batch_stays_read_only_in_preview_and_idempotent(self):
         for index in range(5, 8):
             branch = Sucursal.objects.create(codigo=f"H{index}", nombre=f"Histórica {index}")
