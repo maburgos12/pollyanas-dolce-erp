@@ -566,8 +566,6 @@ class ProducidoVsVendidoMermaView(LoginRequiredMixin, TemplateView):
         operational_summary = {"tone": "success" if report["audit_status"] == "Conciliado" and not report["stale"] else "warning",
                                "title": "Actualización parcial" if report["partial"] else "Pendiente de actualización" if report["stale"] else report["audit_status"],
                                "message": report["selected_branch_label"]}
-        if updated and rows and not report["counts"]["incomplete"]:
-            operational_summary["title"] = report["audit_status"]
         periodos = self._available_periods(selected=period.value)
         previous_publication = None
         if not updated and not rows:
