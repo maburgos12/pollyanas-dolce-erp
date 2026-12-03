@@ -121,7 +121,11 @@ def _resolver_linea(raw, *, bloquear=False):
     }
 
 
-def validar_payload(payload, *, bloquear=False, siete_sucursales=False):
+def validar_payload(payload, *, bloquear=False, siete_sucursales=False, numero_sucursales=None):
+    if numero_sucursales is not None and (
+        siete_sucursales or type(numero_sucursales) is not int or not 1 <= numero_sucursales <= 20
+    ):
+        raise CommandError("numero_sucursales debe ser de 1 a 20 y no admite siete_sucursales.")
     if not isinstance(payload, dict) or set(payload) != {"fuente", "fecha", "actor", "sucursales"}:
         raise CommandError("El payload debe contener fuente, fecha, actor y sucursales.")
     source = payload["fuente"]
@@ -170,8 +174,8 @@ def validar_payload(payload, *, bloquear=False, siete_sucursales=False):
     if not puede_coordinar(actor):
         raise CommandError("El actor no tiene permiso vigente para coordinar conteos.")
     branches = payload["sucursales"]
-    expected = 7 if siete_sucursales else 4
-    size_label = "siete" if siete_sucursales else "cuatro"
+    expected = numero_sucursales if numero_sucursales is not None else (7 if siete_sucursales else 4)
+    size_label = str(expected) if numero_sucursales is not None else ("siete" if siete_sucursales else "cuatro")
     if not isinstance(branches, list) or len(branches) != expected:
         raise CommandError(f"El payload debe contener exactamente {size_label} sucursales.")
     codes = []
@@ -226,10 +230,11 @@ def validar_payload(payload, *, bloquear=False, siete_sucursales=False):
     return source, count_date, actor, payload_hash, plans
 
 
-def aplicar_payload(payload, *, siete_sucursales=False):
+def aplicar_payload(payload, *, siete_sucursales=False, numero_sucursales=None):
     with transaction.atomic():
         source, count_date, actor, payload_hash, plans = validar_payload(
             payload, bloquear=True, siete_sucursales=siete_sucursales,
+            numero_sucursales=numero_sucursales,
         )
         created = 0
         for plan in plans:
@@ -318,6 +323,7 @@ class Command(BaseCommand):
         parser.add_argument("archivo")
         parser.add_argument("--aplicar", action="store_true")
         parser.add_argument("--siete-sucursales", action="store_true", help="Exige siete sucursales en este lote.")
+        parser.add_argument("--numero-sucursales", type=int, help="Número exacto de sucursales del lote (1 a 20).")
 
     def handle(self, *args, **options):
         path = Path(options["archivo"]).expanduser()
@@ -327,7 +333,10 @@ class Command(BaseCommand):
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise CommandError(f"No se pudo leer el payload JSON: {exc}") from exc
         if not options["aplicar"]:
-            _, _, _, _, plans = validar_payload(payload, siete_sucursales=options["siete_sucursales"])
+            _, _, _, _, plans = validar_payload(
+                payload, siete_sucursales=options["siete_sucursales"],
+                numero_sucursales=options["numero_sucursales"],
+            )
             existing = sum(plan["previous"] is not None for plan in plans)
             self.stdout.write(
                 self.style.WARNING(
@@ -335,7 +344,10 @@ class Command(BaseCommand):
                 )
             )
             return
-        created, existing = aplicar_payload(payload, siete_sucursales=options["siete_sucursales"])
+        created, existing = aplicar_payload(
+            payload, siete_sucursales=options["siete_sucursales"],
+            numero_sucursales=options["numero_sucursales"],
+        )
         self.stdout.write(
             self.style.SUCCESS(f"Importación completa: {created} creados, {existing} ya importados.")
         )
