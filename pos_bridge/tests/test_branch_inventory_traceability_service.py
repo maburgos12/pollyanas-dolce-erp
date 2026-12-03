@@ -44,6 +44,27 @@ from ventas.services.sales_canonical_source import (
 
 
 class BranchInventoryTraceabilityServiceTests(TestCase):
+    def test_november_official_bollo_and_alfajores_keep_sales_on_stock_identity(self):
+        for sku, external, name in (("11203", "383", "Bollo Mini Chocolate"),
+                                    ("0131", "131", "Alfajores")):
+            official = PointProduct.objects.create(external_id=f"official:{sku}", sku=sku, name=name)
+            stock = PointProduct.objects.create(external_id=external, sku=sku, name=name)
+            indexes = self.service._build_product_indexes(list(PointProduct.objects.all()))
+            row = SimpleNamespace(product_id=official.pk, sale_date=date(2026, 11, 1),
+                source_endpoint="/Report/PrintReportes?idreporte=3",
+                raw_payload={"source": "POINT_OFFICIAL_REPORT", "sku": sku})
+            with self.subTest(sku=sku):
+                self.assertEqual(self.service._resolve_sales_product(row, indexes), (stock.pk, None))
+                for changes in ({"sale_date": date(2026, 10, 31)},
+                                {"source_endpoint": "/other"},
+                                {"raw_payload": {"source": "POINT_OFFICIAL_REPORT", "sku": "OTHER"}}):
+                    changed = SimpleNamespace(**{**vars(row), **changes})
+                    self.assertEqual(self.service._resolve_sales_product(changed, indexes), (official.pk, None))
+                self.assertEqual(row.product_id, official.pk)
+                PointProduct.objects.create(external_id=f"other:{sku}", sku=sku, name=name)
+                ambiguous = self.service._build_product_indexes(list(PointProduct.objects.all()))
+                self.assertEqual(self.service._resolve_sales_product(row, ambiguous), (official.pk, None))
+
     def test_ambiguous_waste_requires_unique_original_history_identity(self):
         mirror = PointProduct.objects.create(
             external_id="official:PASTEL-001", sku=self.product.sku,

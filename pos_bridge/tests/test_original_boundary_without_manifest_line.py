@@ -72,6 +72,91 @@ class OriginalBoundaryWithoutManifestLineTests(TestCase):
     def test_existing_unproven_manifest_line_cannot_be_overridden(self):
         self.assertEqual(self.read(excluded=[(self.branch.pk, self.product.pk)]), {})
 
+    def test_complete_canonical_capture_proves_absent_opening_without_original_archive(self):
+        record = PointProductHistoryImport.objects.get()
+        rows = list(record.rows.order_by('row_number').values_list('raw_payload', flat=True))
+        AuditStockHistoryService()._persist_response(self.branch, self.product, self.month, rows,
+            fetched_at='2026-10-05T18:00:00+00:00', history_limit=500)
+        key = (self.branch.pk, self.product.pk)
+        values = self.read()
+        self.assertIn(key, values)
+        quantity, proof = values[key]
+        self.assertEqual(quantity, Decimal('0'))
+        self.assertEqual(proof['contract'], 'POINT_CANONICAL_HISTORY_BOUNDARY_V1')
+        self.assertIsNone(proof['line_id'])
+        self.assertFalse(proof['physical_count_verified'])
+        self.assertTrue(has_documentary_boundary({'historical_boundary_evidence': {'opening': proof}}, 'opening'))
+        record.refresh_from_db()
+        record.raw_metadata['fetched_movement_ids'] = [101]
+        record.save(update_fields=['raw_metadata'])
+        self.assertEqual(self.read(), {})
+
+    def test_canonical_without_month_movements_keeps_last_original_nonzero_balance(self):
+        record = PointProductHistoryImport.objects.get()
+        rows = list(record.rows.order_by('row_number').values_list('raw_payload', flat=True))
+        for day, row in zip((4, 20, 25), rows):
+            row['Fecha'] = f'2026-08-{day:02d}T18:00:00'
+        AuditStockHistoryService()._persist_response(self.branch, self.product, self.month, rows,
+            fetched_at='2026-10-05T18:00:00+00:00', history_limit=500)
+        key = (self.branch.pk, self.product.pk)
+        values = self.read()
+        self.assertIn(key, values)
+        self.assertEqual(values[key][0], Decimal('1'))
+
+    def test_empty_canonical_needs_explicit_original_zero_not_universal_zero(self):
+        from types import SimpleNamespace
+        product = PointProduct.objects.create(external_id='zero', sku='ZERO', name='Sin movimientos')
+        AuditStockHistoryService()._persist_response(self.branch, product, self.month, [],
+            fetched_at='2026-10-05T18:00:00+00:00', history_limit=500)
+        line = SimpleNamespace(branch=self.branch, product=product)
+        read = lambda: documentary_original_boundaries([line], month=self.month,
+            boundary='opening', excluded_keys=set(), cache={})
+        self.assertEqual(read(), {})
+        line.stock = Decimal('0')
+        line.evidence = {'method': 'no_history_current_zero', 'history_rows': 0, 'history_limit': 500}
+        self.assertEqual(read()[(self.branch.pk, product.pk)][0], Decimal('0'))
+        line.stock = Decimal('1')
+        self.assertEqual(read(), {})
+
+    def test_original_cut_is_known_while_midmonth_chain_gap_stays_unresolved(self):
+        record = PointProductHistoryImport.objects.get()
+        rows = list(record.rows.order_by('row_number').values_list('raw_payload', flat=True))
+        rows[1].update(Existencia_anterior=2, Existencia_nueva=1)
+        rows[2].update(Existencia_anterior=1, Existencia_nueva=0)
+        proof = {key: value for key, value in record.raw_metadata['response_provenance'][-1].items()
+                 if key not in {'fingerprint', 'ingested_at'}}
+        proof['raw_sha256'] = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+        proof['retrieved_at'] = '2026-10-05T18:00:00+00:00'
+        history = AuditStockHistoryService().ingest_original_response(
+            self.branch, self.product, self.month, rows, evidence=proof)
+        self.assertIsNone(history.documentary_closing)
+        key = (self.branch.pk, self.product.pk)
+        values = self.read(boundary='closing')
+        self.assertIn(key, values)
+        self.assertEqual(values[key][0], Decimal('1'))
+        self.assertFalse(values[key][1]['monthly_chain_verified'])
+        self.assertTrue(values[key][1]['cut_boundary_evidence']['stock_chain_gaps'])
+        from pos_bridge.services.monthly_product_balance_service import documentary_historical_boundary
+        closing = PointHistoricalInventoryClosing.objects.create(
+            operational_date=date(2026, 9, 30), status='DRAFT', source='POINT_STOCK_HISTORY',
+            source_fingerprint='original-unchanged')
+        line = PointHistoricalInventoryClosingLine.objects.create(closing=closing,
+            branch=self.branch, product=self.product, stock=99)
+        quantities, evidence, unproven = documentary_historical_boundary(
+            closing, [line], month=self.month, boundary='closing', cache={})
+        self.assertEqual(quantities[line.pk], Decimal('1'))
+        self.assertFalse(unproven)
+        self.assertTrue(evidence[line.pk]['original_cut_boundary_evidence']['stock_chain_gaps'])
+        line.refresh_from_db()
+        self.assertEqual(line.stock, Decimal('99'))
+        rows[2]['Existencia_anterior'] = 2
+        rows[2]['Existencia_nueva'] = 1
+        proof['raw_sha256'] = hashlib.sha256(json.dumps(rows, sort_keys=True, default=str).encode()).hexdigest()
+        proof['retrieved_at'] = '2026-10-06T18:00:00+00:00'
+        AuditStockHistoryService().ingest_original_response(
+            self.branch, self.product, self.month, rows, evidence=proof)
+        self.assertEqual(self.read(boundary='closing'), {})
+
     def test_corrupt_original_membership_fails_closed(self):
         record = PointProductHistoryImport.objects.get()
         metadata = record.raw_metadata

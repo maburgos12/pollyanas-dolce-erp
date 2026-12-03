@@ -13,6 +13,58 @@ from reportes.tests_inventory_audit_agent import InventoryAuditAgentFixtures
 
 
 class InventoryAuditReportTests(InventoryAuditAgentFixtures, TestCase):
+    def test_retired_official_mirror_only_disappears_when_same_sales_are_in_stock_case(self):
+        from datetime import date
+        official = PointProduct.objects.create(external_id='official:11203', sku='11203', name='Bollo Mini Chocolate')
+        stock = PointProduct.objects.create(external_id='383', sku='11203', name='Bollo Mini Chocolate')
+        month = date(2026, 11, 1)
+        self.audit_run.month = month
+        self.audit_run.save(update_fields=['month'])
+        retired = self.make_case(product=official, month=month, sales=25,
+            opening_point=0, point_closing=0, production=0, waste=0,
+            transfer_in=0, transfer_out=0, conversion_in=0, conversion_out=0, identified_adjustment=0,
+            movement_status='SOURCE_INCOMPLETE', issue_codes=['CASE_MISSING_FROM_REBUILD'],
+            source_trace={'sales': [900]})
+        current = self.make_case(product=stock, month=month, sales=25, source_trace={'sales': [900]})
+        from reportes.services_inventory_audit_report import _retired_nonproduction_case
+        self.assertTrue(_retired_nonproduction_case(retired))
+        current.source_trace = {'sales': [901]}
+        current.save(update_fields=['source_trace'])
+        self.assertFalse(_retired_nonproduction_case(retired))
+
+    def test_november_documented_halloween_service_is_not_bakery_production(self):
+        from datetime import date
+        product = PointProduct.objects.create(external_id='official:24564', sku='24564',
+            name='Decoracion Halloween', category='Bollo')
+        self.month = date(2026, 11, 1)
+        self.audit_run.month = self.month
+        self.audit_run.save(update_fields=['month'])
+        case = self.make_case(product=product, month=self.month, sales=73,
+            movement_status='SOURCE_INCOMPLETE', issue_codes=['SOURCE_INCOMPLETE'])
+        self.assertEqual(self.service().read_audit_report(self.month)['rows'], [])
+        self.assertTrue(ProductInventoryAuditCase.objects.filter(pk=case.pk).exists())
+        product.sku = 'OTHER'
+        product.save(update_fields=['sku'])
+        self.assertEqual(len(self.service().read_audit_report(self.month)['rows']), 1)
+
+    def test_complete_sales_and_transfer_difference_displays_aggregate_equation(self):
+        case = self.sales_mismatch_case()
+        case.transfer_in = 13
+        case.issue_codes = ["SOURCE_INCOMPLETE", "TRANSFER_QUANTITY_MISMATCH"]
+        case.save(update_fields=["transfer_in", "issue_codes"])
+        before = ProductInventoryAuditCase.objects.values().get(pk=case.pk)
+        row = self.service().read_audit_report(self.month)["rows"][0]
+        self.assertEqual(row["cases"][0]["calculated"], 4)
+        self.assertEqual(row["cases"][0]["difference"], -2)
+        self.assertEqual(row["cases"][0]["status"], "Pendiente de conciliar")
+        self.assertIn("Entradas por transferencia registradas: 13; en historial: 10",
+                      row["cases"][0]["pending_reason"])
+        self.assertEqual(before, ProductInventoryAuditCase.objects.values().get(pk=case.pk))
+        summary = self.service().read_audit_report(self.month)
+        self.assertEqual(summary['counts']['incomplete'], 0)
+        self.assertEqual(summary['counts']['pending'], 1)
+        self.assertEqual(summary['audit_status'], 'Pendiente de conciliar')
+
     def sales_mismatch_case(self):
         return self.make_case(movement_status="SOURCE_INCOMPLETE", issue_codes=["SOURCE_INCOMPLETE"],
             opening_point=0, point_closing=2, transfer_in=10, transfer_out=2, sales=5, waste=2,
@@ -163,10 +215,17 @@ class InventoryAuditReportTests(InventoryAuditAgentFixtures, TestCase):
         from django.template.loader import render_to_string
         from reportes.views_produccion import ProducidoVsVendidoMermaView
         self.sales_mismatch_case()
+        from django.utils import timezone
+        self.audit_run.partial_published = True
+        self.audit_run.rebuilt_at = timezone.now()
+        self.audit_run.save(update_fields=['partial_published', 'rebuilt_at'])
         request = RequestFactory().get('/reportes/produccion/', {'periodo': '2026-08'})
         request.user = AnonymousUser()
         view = ProducidoVsVendidoMermaView()
         context = view._build_context(request)
+        self.assertEqual(context['operational_summary']['title'], 'Actualización parcial')
+        self.assertEqual(context['audit_metadata']['counts']['incomplete'], 0)
+        self.assertEqual(context['audit_metadata']['counts']['pending'], 1)
         html = render_to_string(view.template_name, context, request=request)
         self.assertIn('Saldo calculado: 1', html)
         self.assertIn('Final Point: 2', html)
