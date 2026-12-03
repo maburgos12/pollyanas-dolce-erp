@@ -96,6 +96,18 @@ class BranchInventoryTraceabilityServiceTests(TestCase):
         history.unknown_movement_ids = ()
         history.original_batch_evidence = {}
         self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
+        from pos_bridge.services.audit_stock_history_service import AuditStockHistoryService
+        record.file_hash = AuditStockHistoryService._file_hash(self.centro, self.product)
+        record.raw_metadata = {
+            "source": "POINT_STOCK_HISTORY_API", "fetched_rows": 1,
+            "history_limit": 500, "fetched_movement_ids": [700],
+            "fetched_at": "2026-09-01T07:00:00+00:00",
+        }
+        record.save(update_fields=["file_hash", "raw_metadata"])
+        self.assertEqual(resolve(), (self.product.pk, None))
+        record.raw_metadata["fetched_movement_ids"] = [701]
+        record.save(update_fields=["raw_metadata"])
+        self.assertEqual(resolve(), (None, "AMBIGUOUS_PRODUCT"))
         history.original_batch_evidence = {
             "contract": "POINT_ORIGINAL_BATCH_MEMBERSHIP_V1", "import_id": record.pk}
         second = PointProductHistoryImport.objects.create(
