@@ -172,7 +172,7 @@ def verify(case, packet):
     from pos_bridge.services.monthly_product_balance_service import has_documentary_boundary
     require(imports and all(has_documentary_boundary(trace, side) for side in ('opening', 'closing')))
     require(not history or (history.get('coverage_status') == 'COMPLETE' and number(history.get('unexplained_remainder', 1)) == ZERO))
-    all_proofs = packet.get('sales', []) + packet.get('transfers', []) + packet.get('grouped_transfers', [])
+    all_proofs = packet.get('sales', []) + packet.get('transfers', []) + packet.get('grouped_transfers', []) + packet.get('unlinked_movements', [])
     ids = [proof['movement_id'] for proof in all_proofs]
     require(ids and all(type(mid) is int and mid > 0 for mid in ids) and len(ids) == len(set(ids)))
     prior_ids = {g['previous_movement_id'] for g in gaps.values()}
@@ -230,8 +230,19 @@ def verify(case, packet):
     difference = case.point_closing-calculated
     remaining = difference-delta
     require(difference != ZERO)
+    orphan_total = ZERO
+    for proof in packet.get('unlinked_movements', []):
+        movement = movements[proof['movement_id']]
+        require(stock_documents(case, proof, movement) == []
+                and movement['Movimiento'] == 'SALIDA POR TRANSFERENCIA'
+                and in_month(case, instant(movement['Fecha'], stock=True)))
+        orphan_total += number(movement['Cantidad'])
+    if orphan_total:
+        require(remaining == -orphan_total)
     note = ('Diferencia explicada por fechas de registro entre ventas, transferencias e inventario de Point. Los saldos originales se conservan.'
             if remaining == ZERO else f'Los renglones de la transferencia explican el salto del historial. Queda una diferencia de {remaining.normalize():f} piezas por aclarar; no se ajustó inventario.')
+    if orphan_total:
+        note = f'El salto del historial queda explicado por los dos renglones de la transferencia. Queda una salida adicional de {orphan_total.normalize():f} piezas sin cabecera en Point; requiere aclaración del registro, sin ajustar inventario.'
     return {'difference':str(difference), 'explained':str(delta), 'remaining':str(remaining), 'note':note}
 
 

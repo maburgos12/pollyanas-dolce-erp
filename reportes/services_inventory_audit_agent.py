@@ -480,6 +480,10 @@ class InventoryAuditAgent:
         documentary = read_explanation(case)
         if documentary:
             facts.append(documentary["note"])
+            if not Decimal(documentary["remaining"]) and not discrepancies:
+                attention = ProductInventoryAuditCase.AttentionLevel.GROUPED
+                assigned_to_id = None
+                assignment_reason = "Diferencia documental acreditada; no requiere aclaración individual."
 
         summary = {
             "balance_status": balance_status,
