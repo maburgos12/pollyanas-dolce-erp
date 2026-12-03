@@ -11,7 +11,7 @@ from core.models import Sucursal
 from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtractionLog, PointSyncJob
 from ventas.services.sales_read_service import get_daily_sales_bulk
 
-CLOSED_SALES_VERSION = 'closed-sales-v7-current-source-comparison'
+CLOSED_SALES_VERSION = 'closed-sales-v8-branch-preparation'
 MONTHS = ('', 'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic')
 
 

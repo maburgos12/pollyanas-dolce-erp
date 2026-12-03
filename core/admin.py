@@ -5,9 +5,10 @@ from rentabilidad.models import SucursalRentabilidad
 
 @admin.register(Sucursal)
 class SucursalAdmin(admin.ModelAdmin):
-    list_display = ("codigo", "nombre", "activa", "fecha_apertura", "operativa_hoy")
+    list_display = ("codigo", "nombre", "activa", "en_preparacion", "fecha_apertura", "operativa_hoy")
     search_fields = ("codigo", "nombre")
-    list_filter = ("activa", "fecha_apertura")
+    list_filter = ("activa", "en_preparacion", "fecha_apertura")
+    readonly_fields = ("en_preparacion",)
 
     def operativa_hoy(self, obj):
         return obj.esta_operativa()

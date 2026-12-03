@@ -22,6 +22,7 @@ from pos_bridge.models import (
 from recetas.models import LineaReceta, PlanProduccion, PlanProduccionItem, RecetaPresentacionDerivada, SolicitudVenta, VentaHistorica
 
 from core.cache_versions import bump_cache_scopes
+from core.models import Sucursal
 
 
 def _bump_on_commit(*scopes: str) -> None:
@@ -98,3 +99,9 @@ def _invalidate_sales_scope(**_kwargs) -> None:
 @receiver(post_delete, sender=RecetaPresentacionDerivada)
 def _invalidate_recipe_operational_scope(**_kwargs) -> None:
     _bump_on_commit("dashboard")
+
+
+@receiver(post_save, sender=Sucursal)
+@receiver(post_delete, sender=Sucursal)
+def _invalidate_branch_scope(**_kwargs) -> None:
+    _bump_on_commit("ventas", "dashboard", "inventario")
