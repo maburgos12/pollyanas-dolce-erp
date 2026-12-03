@@ -29,6 +29,9 @@ class DgTicketMermaTests(TestCase):
 
     def test_corte_anterior_muestra_todas_las_sucursales_y_el_importe_promedio(self):
         for code in POINT_NETWORK_BRANCH_CODES:
+            if code == "NARANJO":
+                self.branch(code, en_preparacion=True)
+                continue
             if code == "CRUCERO":
                 self.branch(code, fecha_apertura=date(2026, 11, 14))
                 continue
@@ -64,6 +67,7 @@ class DgTicketMermaTests(TestCase):
         self.assertEqual(len(rows), 10)
         self.assertNotIn("CEDIS", [row["code"] for row in rows])
         self.assertNotIn("CRUCERO", [row["code"] for row in rows])
+        self.assertNotIn("NARANJO", [row["code"] for row in rows])
         self.assertEqual(DgOperacionSnapshot.objects.get(fecha_operacion=self.cut).payload, saved_payload)
 
 
