@@ -325,6 +325,42 @@ class BranchInventoryTraceabilityServiceTests(TestCase):
         self.assertEqual(by_product[self.product.id].issues, ())
         self.assertTrue(by_product[other.id].issues)
 
+    def test_partial_stock_draft_keeps_independently_proven_rows_without_promoting_batch(self):
+        self._closing(date(2026, 7, 31), {self.centro: "3"})
+        closing = self._closing(date(2026, 8, 31), {self.centro: "3"})
+        closing.status = PointHistoricalInventoryClosing.STATUS_DRAFT
+        closing.source = PointHistoricalInventoryClosing.SOURCE_STOCK_HISTORY
+        closing.save(update_fields=["status", "source"])
+        self.assertEqual(self.service.build(date(2026, 8, 1)).lines, ())
+        # The shared documentary reader, rather than the draft's stored stock, supplies proof.
+        with patch("pos_bridge.services.branch_inventory_traceability_service.documentary_historical_boundary",
+                   side_effect=lambda batch, lines, **kwargs: (
+                       {line.id: Decimal("3") for line in lines}, {}, ())):
+            result = self.service.build(date(2026, 8, 1), allow_partial=True)
+        self.assertTrue(result.lines)
+        self.assertFalse(result.source_complete)
+        self.assertTrue(result.global_issues)
+        closing.refresh_from_db()
+        self.assertEqual(closing.status, PointHistoricalInventoryClosing.STATUS_DRAFT)
+
+    def test_partial_draft_without_independent_boundary_does_not_expose_stored_stock(self):
+        self._closing(date(2026, 7, 31), {self.centro: "3"})
+        closing = self._closing(date(2026, 8, 31), {self.centro: "999"})
+        closing.status = PointHistoricalInventoryClosing.STATUS_DRAFT
+        closing.source = PointHistoricalInventoryClosing.SOURCE_STOCK_HISTORY
+        closing.save(update_fields=["status", "source"])
+        result = self.service.build(date(2026, 8, 1), allow_partial=True)
+        self.assertFalse(result.source_complete)
+        self.assertTrue(all(line.point_closing != Decimal("999") for line in result.lines))
+        self.assertTrue(result.global_issues)
+
+    def test_partial_selection_prefers_verified_and_rejects_draft_official_report(self):
+        closing = self._closing(date(2026, 8, 31), {self.centro: "3"})
+        self.assertEqual(self.service._select_closing(closing.operational_date, allow_partial=True), closing)
+        closing.status = PointHistoricalInventoryClosing.STATUS_DRAFT
+        closing.save(update_fields=["status"])
+        self.assertIsNone(self.service._select_closing(closing.operational_date, allow_partial=True))
+
     def _closing_lines(
         self,
         operational_date,

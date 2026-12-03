@@ -139,8 +139,8 @@ class BranchInventoryTraceabilityService:
             monthrange(month_start.year, month_start.month)[1],
         )
 
-        opening_closing = self._select_closing(opening_date)
-        point_closing = self._select_closing(closing_date)
+        opening_closing = self._select_closing(opening_date, allow_partial=allow_partial)
+        point_closing = self._select_closing(closing_date, allow_partial=allow_partial)
         selected_closings = {
             opening_date: opening_closing,
             closing_date: point_closing,
@@ -1882,7 +1882,8 @@ class BranchInventoryTraceabilityService:
             for product_id in expected_product_ids
         }
         return bool(
-            expected_branch_ids
+            closing.status == PointHistoricalInventoryClosing.STATUS_VERIFIED
+            and expected_branch_ids
             and expected_product_ids
             and balances.keys() == expected_keys
         )
@@ -1890,8 +1891,9 @@ class BranchInventoryTraceabilityService:
     @staticmethod
     def _select_closing(
         operational_date: date,
+        *, allow_partial: bool = False,
     ) -> PointHistoricalInventoryClosing | None:
-        return (
+        verified = (
             PointHistoricalInventoryClosing.objects.filter(
                 operational_date=operational_date,
                 status=PointHistoricalInventoryClosing.STATUS_VERIFIED,
@@ -1899,6 +1901,14 @@ class BranchInventoryTraceabilityService:
             .order_by("-id")
             .first()
         )
+        if verified is not None or not allow_partial:
+            return verified
+        # Each draft row still requires independent documentary boundary proof.
+        return PointHistoricalInventoryClosing.objects.filter(
+            operational_date=operational_date,
+            status=PointHistoricalInventoryClosing.STATUS_DRAFT,
+            source=PointHistoricalInventoryClosing.SOURCE_STOCK_HISTORY,
+        ).order_by("-id").first()
 
     def _load_closing(
         self,
