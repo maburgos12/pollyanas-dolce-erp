@@ -16,7 +16,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Avg, Count, Prefetch, Q, Sum
-from django.http import Http404, JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
+from django.utils.http import content_disposition_header
 from rest_framework.exceptions import ValidationError as APIValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -109,7 +110,7 @@ from .services_identidad import (
     normalizar_codigo_empleado,
     vincular_identidad_pendiente,
 )
-from .services.lista_raya import importar_lista_raya_nomina
+from .services.lista_raya import guardar_soporte_lista_raya, importar_lista_raya_nomina
 from .services_personnel_normalization import build_personnel_normalization_plan
 from .services_niveles import jefatura_q, liderazgo_q, jefes_organizacionales
 from .services_permisos import (
@@ -2103,17 +2104,35 @@ def nomina(request):
 
         action = (request.POST.get("action") or "create_period").strip()
         if action == "import_lista_raya":
+            def respuesta(message, *, error=False, destino=None):
+                destino = destino or reverse("rrhh:nomina") + "#lista-raya"
+                if "application/json" in request.headers.get("Accept", ""):
+                    payload = {"ok": not error, "toast": {"type": "error" if error else "success", "message": message}}
+                    if not error:
+                        payload["redirect"] = destino
+                    return JsonResponse(payload, status=400 if error else 200)
+                (messages.error if error else messages.success)(request, message)
+                return redirect(destino)
+
             archivo = request.FILES.get("archivo")
             replace = request.POST.get("replace") == "on"
+            modo = request.POST.get("modo", "importar")
+            if modo not in {"soporte", "importar"}:
+                return respuesta("Selecciona guardar soporte o importar líneas.", error=True)
             if not archivo:
-                messages.error(request, "Selecciona el archivo XLS de lista de raya.")
-                return redirect("rrhh:nomina")
+                return respuesta("Selecciona el archivo XLS de lista de raya.", error=True)
             if Path(archivo.name or "").suffix.lower() != ".xls":
-                messages.error(request, "La importación de lista de raya espera el archivo .xls de CONTPAQi.")
-                return redirect("rrhh:nomina")
+                return respuesta("La lista de raya debe ser un archivo .xls de CONTPAQi.", error=True)
+            if archivo.size > 10 * 1024 * 1024:
+                return respuesta("La lista de raya debe pesar como máximo 10 MB.", error=True)
 
             temp_path = _guardar_upload_temporal(archivo)
             try:
+                if modo == "soporte":
+                    soporte, created = guardar_soporte_lista_raya(temp_path, created_by=request.user, archivo_nombre=archivo.name)
+                    message = ("Soporte guardado y cotejado." if created else "Este archivo ya estaba guardado como soporte.")
+                    return respuesta(message + " La nómina no cambió.", destino=
+                        reverse("rrhh:nomina_detail", kwargs={"pk": soporte.periodo_id}) + "#soportes-lista-raya")
                 resultado = importar_lista_raya_nomina(
                     temp_path,
                     created_by=request.user,
@@ -2121,18 +2140,12 @@ def nomina(request):
                     archivo_nombre=archivo.name,
                 )
             except Exception as exc:
-                messages.error(request, f"No se importó la lista de raya: {exc}")
-                return redirect("rrhh:nomina")
+                return respuesta(f"No se guardó la lista de raya: {exc}", error=True)
             finally:
                 temp_path.unlink(missing_ok=True)
 
             periodo = resultado["periodo"]
             importacion = resultado["importacion"]
-            messages.success(
-                request,
-                f"Lista de raya importada: {importacion.empleados_detectados} empleados, "
-                f"periodo {periodo.folio}, neto ${periodo.total_neto}.",
-            )
             log_event(
                 request.user,
                 "CREATE",
@@ -2145,7 +2158,9 @@ def nomina(request):
                     "replace": replace,
                 },
             )
-            return redirect("rrhh:nomina_detail", pk=periodo.id)
+            return respuesta(f"Lista de raya importada: {importacion.empleados_detectados} empleados, "
+                f"periodo {periodo.folio}, neto ${periodo.total_neto}.",
+                destino=reverse("rrhh:nomina_detail", kwargs={"pk": periodo.id}))
 
         fecha_inicio = request.POST.get("fecha_inicio")
         fecha_fin = request.POST.get("fecha_fin")
@@ -2231,7 +2246,7 @@ def nomina(request):
         "module_tabs": _module_tabs("nomina", request.user),
         "can_manage_rrhh": can_manage_rrhh(request.user),
         "nominas": nominas_qs.order_by("-fecha_fin", "-id")[:120],
-        "importaciones": NominaImportacion.objects.select_related("periodo", "created_by")[:10],
+        "importaciones": NominaImportacion.objects.defer("archivo_contenido").select_related("periodo", "created_by")[:10],
         "estatus": estatus,
         "tipo": tipo,
         "tipo_choices": NominaPeriodo.TIPO_CHOICES,
@@ -2273,6 +2288,20 @@ def nomina(request):
         maturity_summary=maturity_summary,
     )
     return render(request, "rrhh/nomina.html", context)
+
+
+@login_required
+def nomina_soporte_descargar(request, pk: int):
+    if not can_view_rrhh(request.user):
+        raise PermissionDenied("No tienes permisos para ver RRHH")
+    soporte = get_object_or_404(NominaImportacion, pk=pk, estatus=NominaImportacion.ESTATUS_SOPORTE)
+    if not soporte.archivo_contenido:
+        raise Http404("El soporte no contiene un archivo.")
+    response = HttpResponse(bytes(soporte.archivo_contenido), content_type="application/vnd.ms-excel")
+    response["Content-Disposition"] = content_disposition_header(True, soporte.archivo_nombre)
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @login_required
@@ -2446,6 +2475,8 @@ def nomina_detail(request, pk: int):
         "module_tabs": _module_tabs("nomina", request.user),
         "can_manage_rrhh": can_manage_rrhh(request.user),
         "periodo": periodo,
+        "soportes_lista_raya": periodo.importaciones.filter(estatus=NominaImportacion.ESTATUS_SOPORTE)
+            .defer("archivo_contenido").select_related("created_by"),
         "lineas": periodo.lineas.select_related("empleado").order_by("empleado__nombre", "id"),
         "empleados": Empleado.objects.filter(activo=True).order_by("nombre")[:1000],
         "estatus_choices": NominaPeriodo.ESTATUS_CHOICES,
