@@ -60,6 +60,10 @@ class InventoryAuditReportTests(InventoryAuditAgentFixtures, TestCase):
         self.assertIn("Entradas por transferencia registradas: 13; en historial: 10",
                       row["cases"][0]["pending_reason"])
         self.assertEqual(before, ProductInventoryAuditCase.objects.values().get(pk=case.pk))
+        summary = self.service().read_audit_report(self.month)
+        self.assertEqual(summary['counts']['incomplete'], 0)
+        self.assertEqual(summary['counts']['pending'], 1)
+        self.assertEqual(summary['audit_status'], 'Pendiente de conciliar')
 
     def sales_mismatch_case(self):
         return self.make_case(movement_status="SOURCE_INCOMPLETE", issue_codes=["SOURCE_INCOMPLETE"],
@@ -211,10 +215,15 @@ class InventoryAuditReportTests(InventoryAuditAgentFixtures, TestCase):
         from django.template.loader import render_to_string
         from reportes.views_produccion import ProducidoVsVendidoMermaView
         self.sales_mismatch_case()
+        from django.utils import timezone
+        self.audit_run.partial_published = True
+        self.audit_run.rebuilt_at = timezone.now()
+        self.audit_run.save(update_fields=['partial_published', 'rebuilt_at'])
         request = RequestFactory().get('/reportes/produccion/', {'periodo': '2026-08'})
         request.user = AnonymousUser()
         view = ProducidoVsVendidoMermaView()
         context = view._build_context(request)
+        self.assertEqual(context['operational_summary']['title'], 'Pendiente de conciliar')
         html = render_to_string(view.template_name, context, request=request)
         self.assertIn('Saldo calculado: 1', html)
         self.assertIn('Final Point: 2', html)

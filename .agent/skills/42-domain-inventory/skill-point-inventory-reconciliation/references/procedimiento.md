@@ -789,6 +789,9 @@ ambas cifras y mostrarlas: ecuación comercial con transferencias registradas,
 ecuación Stock comprobada independientemente. Incidencias de recepción/cantidad
 o asignación secundaria siguen visibles; no bloquear la aritmética conocida ni
 aprobar el caso por mostrarla. Otros rubros contradictorios siguen fallando cerrado.
+Los contadores y el encabezado de Producido vs Vendido usan el mismo estado visible
+que las filas; una diferencia calculable no se resume como falta de información.
+Conservar los flags de publicación y estados canónicos sin conceder cierre.
 No llamarlo conciliado ni relajar cierre/estado/autoridad canónicos. Faltantes,
 NaN, contradicción adicional o un corte sin acreditar mantienen pendiente.
 CASE_MISSING_FROM_REBUILD sólo sale del reporte si hubo rebuild exitoso no parcial;

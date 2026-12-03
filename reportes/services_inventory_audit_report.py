@@ -346,17 +346,18 @@ def read_audit_report(month, *, branch=""):
         row["conversion_provenance"] = row["conversion_provenance_label"]
         rows.append(row)
     cases = report_cases
+    display_statuses = [_report_balance_status(case) for case in cases]
     partial = bool(run and run.partial_published)
     stale = bool(run and (not run.last_successful_rebuild_at or (run.rebuilt_at and run.rebuilt_at > run.last_successful_rebuild_at)))
     return {
         "rows": rows, "run": run, "branches": branches, "selected_branch": str(selected.id) if selected else "",
         "selected_audit_branch_id": audit_branch_id,
         "selected_branch_label": selected.nombre if selected else "Sucursales de venta y CEDIS",
-        "audit_status": audit_status(c.movement_status for c in cases), "stale": stale,
+        "audit_status": audit_status(display_statuses), "stale": stale,
         "partial": partial,
         "updated_at": (run.rebuilt_at if partial else run.last_successful_rebuild_at) if run else None,
         "opening_reference": month - timedelta(days=1),
-        "counts": {"balanced": sum(c.movement_status in {"BALANCED", "RESOLVED"} for c in cases),
-                   "pending": sum(c.movement_status not in {"BALANCED", "RESOLVED", "SOURCE_INCOMPLETE"} for c in cases),
-                   "incomplete": sum(c.movement_status == "SOURCE_INCOMPLETE" for c in cases)},
+        "counts": {"balanced": sum(status in {"BALANCED", "RESOLVED"} for status in display_statuses),
+                   "pending": sum(status not in {"BALANCED", "RESOLVED", "SOURCE_INCOMPLETE"} for status in display_statuses),
+                   "incomplete": sum(status == "SOURCE_INCOMPLETE" for status in display_statuses)},
     }
