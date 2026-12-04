@@ -61,6 +61,7 @@ def observe_review(goal, *, notes):
         return observe_month_plan(case, goal, notes)
     history = AuditStockHistoryService().reconcile(case.branch, case.product, case.month)
     investigation = InventoryAuditAgent().investigate_case(case).summary
+    documentary = investigation.get('documentary_reconciliation')
     commercial = _case_quantity(case, 'sales')
     opening = _case_quantity(case, 'opening_point')
     closing = _case_quantity(case, 'point_closing')
@@ -85,7 +86,7 @@ def observe_review(goal, *, notes):
                 if note['month'] == case.month.isoformat()
                 and note['branch_external_id'] == case.branch.external_id
                 and note['product_external_id'] == case.product.external_id]
-    mismatch = (history.coverage_status != 'MISSING' and commercial is not None
+    mismatch = (not documentary and history.coverage_status != 'MISSING' and commercial is not None
                 and commercial != history.sales)
     if mismatch:
         missing.append(f'Venta comercial {commercial} frente a efecto de stock {history.sales}: relación no comprobada.')
@@ -94,7 +95,7 @@ def observe_review(goal, *, notes):
         missing.append(f'Movimientos de stock desconocidos: {list(history.unknown_movement_ids)}.')
     remainder = (history.unexplained_remainder(opening, closing)
                  if bounds_known and history.coverage_status != 'MISSING' else None)
-    if remainder is not None and remainder != 0:
+    if not documentary and remainder is not None and remainder != 0:
         missing.append(f'Remanente histórico {remainder}; una proyección anterior no lo explica.')
     if history.coverage_status != 'COMPLETE':
         missing.append(f'Cobertura histórica {history.coverage_status}; no equivale a cierre comprobado.')
@@ -108,7 +109,7 @@ def observe_review(goal, *, notes):
         code = 'REVIEW_MONTH_SOURCE_AUTHORITY'
     elif mismatch:
         code = 'REVIEW_COMMERCIAL_STOCK_EFFECT'
-    elif remainder is not None and remainder != 0:
+    elif not documentary and remainder is not None and remainder != 0:
         code = 'REVIEW_STOCK_REMAINDER'
     elif findings:
         code = 'REVIEW_STORED_VERIFIED_DOCUMENTS'

@@ -110,6 +110,25 @@ class InventoryReconciliationRuntimeTests(TestCase):
         self.case.refresh_from_db()
         self.assertEqual(self.case.sales, Decimal('14'))
 
+    def test_verified_documents_prevent_reopening_the_same_sale_and_chain_questions(self):
+        from pos_bridge.services.audit_stock_history_service import PointHistoryReconciliation
+        self.save_case(sales=14, difference=1)
+        before = ProductInventoryAuditCase.objects.values().get(pk=self.case.pk)
+        for remaining, missing in [('0', []), ('-4', ['Salida de 4 piezas sin cabecera.'])]:
+            summary = {'missing':missing, 'documentary_reconciliation':{
+                'remaining':remaining, 'note':'Evidencia verificada por el lector compartido.'}}
+            with self.subTest(remaining=remaining), patch.object(AuditStockHistoryService, 'reconcile',
+                    return_value=PointHistoryReconciliation('COMPLETE', identified_adjustment=Decimal('1'))), \
+                    patch('orquestacion.services.inventory_reconciliation.InventoryAuditAgent.investigate_case') as investigate:
+                investigate.return_value.summary = summary
+                result = self.review()
+            self.assertNotIn(result.observation['next_step']['code'],
+                             {'REVIEW_COMMERCIAL_STOCK_EFFECT','REVIEW_STOCK_REMAINDER'})
+            self.assertEqual(result.observation['missing'], missing)
+            self.assertEqual(result.observation['investigation']['documentary_reconciliation']['remaining'], remaining)
+            self.assertFalse(result.observation['closure_allowed'])
+        self.assertEqual(before, ProductInventoryAuditCase.objects.values().get(pk=self.case.pk))
+
     def test_received_transfer_without_finalization_is_not_a_missing_document(self):
         from pos_bridge.models import PointTransferLine
         transfer = PointTransferLine.objects.create(
