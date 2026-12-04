@@ -278,3 +278,24 @@ Pruebas de runtime con HTTP prohibido, capture prohibido, fuentes no autoritativ
 ventas originales, recepción pendiente, identidad de hallazgos y segunda revisión.
 Publicación exige CI, deploy oficial y revisión real visible en Orquestación.
 Sin scheduler nuevo: el operador/heartbeat invoca una revisión acotada por expediente.
+
+### Diferencias documentales por fecha y renglones de transferencia
+
+Antes de pedir aclaraciones por una diferencia, consultar
+`reportes.services_inventory_documentary_reconciliation.read_explanation(case)`.
+`POINT_DOCUMENTARY_CUT_RECONCILIATION_V1` conserva recibos originales y enlaza
+nota/folio/sucursal/SKU/cantidad con el movimiento Stock, sin igualar PK de nota
+con FK de movimiento. Nota comercial naive es local; Stock naive es UTC.
+Una venta comercial de noviembre puede descontarse en diciembre: conservar ambas
+fechas y ambos saldos. Una transferencia ya incluida en la apertura no se vuelve
+una pérdida porque el registro comercial de recepción cae después del corte.
+Para incorporar evidencia usar `record(case_id, packet, actor=actor_autorizado)`:
+valida identidad, recibos íntegros, ecuación por rubro y huella vigente, sin HTTP,
+reescribir fuentes, cambiar estados ni aprobar el caso. Segunda ejecución sin
+nuevos eventos. El reporte distingue **Explicado documentalmente** de
+**Conciliado** y de una diferencia realmente pendiente; no equivale al sello mensual.
+Si la misma transferencia tiene dos detalles de un producto, conservar ambos IDs.
+Un salto sólo queda explicado si el detalle original completo acredita su suma,
+el último movimiento y los dos saldos vecinos. No deduplicar por nombre/cantidad
+ni convertir cualquier salto en un renglón supuesto. Cabecera vacía no acredita
+origen ni responsabilidad; mantener la diferencia residual para aclaración.

@@ -65,6 +65,28 @@ class InventoryAuditReportTests(InventoryAuditAgentFixtures, TestCase):
         self.assertEqual(summary['counts']['pending'], 1)
         self.assertEqual(summary['audit_status'], 'Pendiente de conciliar')
 
+    def test_documentary_explanation_keeps_difference_and_does_not_claim_approval(self):
+        case = self.sales_mismatch_case()
+        before = ProductInventoryAuditCase.objects.values().get(pk=case.pk)
+        proof = {'difference':'1','explained':'1','remaining':'0','note':'Venta de noviembre descontada en diciembre.'}
+        with patch('reportes.services_inventory_audit_report.read_explanation',return_value=proof):
+            result = self.service().read_audit_report(self.month)
+        self.assertEqual(result['counts']['explained'], 1)
+        self.assertEqual(result['counts']['pending'], 0)
+        row=result['rows'][0]['cases'][0]
+        self.assertEqual(row['status'],'Explicado documentalmente')
+        self.assertEqual(row['difference'],1)
+        self.assertEqual(before,ProductInventoryAuditCase.objects.values().get(pk=case.pk))
+
+    def test_partial_explanation_remains_pending_with_exact_residual(self):
+        case = self.sales_mismatch_case()
+        proof={'remaining':'1','note':'Queda 1 pieza por aclarar.'}
+        with patch('reportes.services_inventory_audit_report.read_explanation',return_value=proof):
+            result=self.service().read_audit_report(self.month)
+        self.assertEqual(result['counts']['pending'],1)
+        self.assertEqual(result['counts']['explained'],0)
+        self.assertEqual(result['rows'][0]['cases'][0]['pending_reason'],proof['note'])
+
     def sales_mismatch_case(self):
         return self.make_case(movement_status="SOURCE_INCOMPLETE", issue_codes=["SOURCE_INCOMPLETE"],
             opening_point=0, point_closing=2, transfer_in=10, transfer_out=2, sales=5, waste=2,

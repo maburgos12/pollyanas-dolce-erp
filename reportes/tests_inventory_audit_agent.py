@@ -95,6 +95,18 @@ class InventoryAuditAgentModelTests(InventoryAuditAgentFixtures, TestCase):
 
 
 class InventoryAuditAgentServiceTests(InventoryAuditAgentFixtures, TestCase):
+    def test_documented_timing_difference_does_not_request_an_individual_explanation(self):
+        from reportes.services_inventory_audit_agent import InventoryAuditAgent
+        case = self.make_case()
+        proof = {'remaining':'0','note':'Desfase de registro acreditado.'}
+        with patch('reportes.services_inventory_documentary_reconciliation.read_explanation',return_value=proof):
+            result=InventoryAuditAgent().investigate_case(case)
+        self.assertEqual(result.attention_level,'GROUPED')
+        self.assertIsNone(result.assigned_to_id)
+        self.assertEqual(result.summary['missing'],[])
+        self.assertIn('traceability_missing',result.summary)
+        self.assertIn(proof['note'],result.summary['facts'])
+
     def test_projection_compares_the_json_that_is_persisted(self):
         from reportes.services_inventory_audit_agent import InventoryAuditAgent
         case = self.make_case(investigation_summary={"rows": [[1, 2]]},

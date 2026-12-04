@@ -476,6 +476,15 @@ class InventoryAuditAgent:
                 "No existe un corte intermedio suficiente para localizar el inicio de la diferencia."
             )
 
+        from reportes.services_inventory_documentary_reconciliation import read_explanation
+        documentary = read_explanation(case)
+        if documentary:
+            facts.append(documentary["note"])
+            if not Decimal(documentary["remaining"]) and not discrepancies:
+                attention = ProductInventoryAuditCase.AttentionLevel.GROUPED
+                assigned_to_id = None
+                assignment_reason = "Diferencia documental acreditada; no requiere aclaración individual."
+
         summary = {
             "balance_status": balance_status,
             "traceability_status": (
@@ -494,6 +503,10 @@ class InventoryAuditAgent:
             "recurrence_count": recurrence_count,
             "grouping_key": self._grouping_key(case, issue_codes),
         }
+        if documentary:
+            summary["documentary_reconciliation"] = documentary
+            summary["traceability_missing"] = summary["missing"]
+            summary["missing"] = [documentary["note"]] if Decimal(documentary["remaining"]) else []
         payload = {
             "case_id": case.id,
             "calculation_fingerprint": case.calculation_fingerprint,
