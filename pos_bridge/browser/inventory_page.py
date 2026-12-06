@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from pos_bridge.browser.screenshots import capture_screenshot
 from pos_bridge.browser.waits import click_first, find_first, wait_for_any
 from pos_bridge.selectors.inventory_selectors import (
     BRANCH_SELECT_CANDIDATES,
@@ -30,13 +31,17 @@ class PointInventoryPage:
             + select_candidates(self.settings.selector_overrides, "inventory.branch_select", BRANCH_SELECT_CANDIDATES)
         )
         base_url = (self.settings.base_url or "").rstrip("/")
+        direct_failure = None
+        direct_stage = "goto"
+        response = None
         if base_url:
             try:
-                self.page.goto(f"{base_url}/Stock/Index", wait_until="domcontentloaded")
+                response = self.page.goto(f"{base_url}/Stock/Index", wait_until="domcontentloaded")
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
                 except Exception:
                     pass
+                direct_stage = "ready"
                 wait_for_any(
                     self.page,
                     ready_selectors,
@@ -44,31 +49,57 @@ class PointInventoryPage:
                     timeout_ms=self.settings.timeout_ms,
                 )
                 return
+            except Exception as error:
+                # Store only diagnostic metadata; browser errors may contain credentials in URLs.
+                direct_failure = {"stage": direct_stage, "error_type": type(error).__name__}
+                if response is not None:
+                    direct_failure["http_status"] = response.status
+
+        menu_stage = "menu"
+        try:
+            click_first(
+                self.page,
+                select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
+                "menú de inventario",
+                timeout_ms=self.settings.timeout_ms,
+            )
+            menu_stage = "submenu"
+            click_first(
+                self.page,
+                select_candidates(self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES),
+                "submenú de existencias",
+                timeout_ms=self.settings.timeout_ms,
+            )
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
             except Exception:
                 pass
-
-        click_first(
-            self.page,
-            select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
-            "menú de inventario",
-            timeout_ms=self.settings.timeout_ms,
-        )
-        click_first(
-            self.page,
-            select_candidates(self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES),
-            "submenú de existencias",
-            timeout_ms=self.settings.timeout_ms,
-        )
-        try:
-            self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
-        except Exception:
-            pass
-        wait_for_any(
-            self.page,
-            ready_selectors,
-            "módulo de inventario",
-            timeout_ms=self.settings.timeout_ms,
-        )
+            menu_stage = "ready"
+            wait_for_any(
+                self.page,
+                ready_selectors,
+                "módulo de inventario",
+                timeout_ms=self.settings.timeout_ms,
+            )
+        except Exception as error:
+            context = {
+                **(getattr(error, "context", {}) or {}),
+                "direct_navigation": direct_failure,
+                "menu_navigation": {"stage": menu_stage, "error_type": type(error).__name__},
+                "screenshot_path": None,
+            }
+            # The session manager closes the browser before the extractor handles this error.
+            try:
+                context["screenshot_path"] = str(capture_screenshot(self.page, self.settings, "inventory_navigation_failure"))
+            except Exception as screenshot_error:
+                context["screenshot_error_type"] = type(screenshot_error).__name__
+            direct_label = (
+                f"{direct_failure['stage']}/{direct_failure['error_type']}" if direct_failure else "no intentada"
+            )
+            raise NavigationError(
+                f"No se pudo abrir inventario Point: directa={direct_label}; menú={menu_stage}/{type(error).__name__}.",
+                context=context,
+            ) from error
 
     def list_branches(self) -> list[dict]:
         branch_locator = find_first(
