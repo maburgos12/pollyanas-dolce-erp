@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -25,11 +25,30 @@ class PointInventoryPage:
         self.page = page
         self.settings = bridge_settings
 
+    @staticmethod
+    def _require_stock_location(url, origin):
+        location = urlsplit(url)
+        expected = (origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80))
+        actual = (location.scheme, location.hostname, location.port or (443 if location.scheme == "https" else 80))
+        if (location.scheme not in ("http", "https") or actual != expected
+                or location.username is not None or location.password is not None
+                or location.path not in ("/Stock/Index", "/Stock/Index/")
+                or location.query or location.fragment):
+            raise NavigationError("Point no confirmó una ruta de inventario del mismo origen.")
+        return location
+
+    def _confirm_inventory(self, ready_selectors, origin, response=None):
+        self._require_stock_location(self.page.url, origin)
+        if response is not None and response.status >= 400:
+            raise NavigationError("Point no confirmó la respuesta de inventario.", context={"http_status": response.status})
+        wait_for_any(self.page, ready_selectors, "módulo de inventario", timeout_ms=self.settings.timeout_ms)
+
     def open_inventory_module(self) -> None:
         ready_selectors = (
             select_candidates(self.settings.selector_overrides, "inventory.table", INVENTORY_TABLE_CANDIDATES)
             + select_candidates(self.settings.selector_overrides, "inventory.branch_select", BRANCH_SELECT_CANDIDATES)
         )
+        origin = urlsplit(self.page.url)
         base_url = (self.settings.base_url or "").rstrip("/")
         direct_failure = None
         direct_stage = "goto"
@@ -42,12 +61,7 @@ class PointInventoryPage:
                 except Exception:
                     pass
                 direct_stage = "ready"
-                wait_for_any(
-                    self.page,
-                    ready_selectors,
-                    "módulo de inventario",
-                    timeout_ms=self.settings.timeout_ms,
-                )
+                self._confirm_inventory(ready_selectors, origin, response)
                 return
             except Exception as error:
                 # Store only diagnostic metadata; browser errors may contain credentials in URLs.
@@ -57,30 +71,46 @@ class PointInventoryPage:
 
         menu_stage = "menu"
         try:
-            click_first(
-                self.page,
-                select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
-                "menú de inventario",
-                timeout_ms=self.settings.timeout_ms,
+            selectors = select_candidates(
+                self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES
             )
-            menu_stage = "submenu"
-            click_first(
-                self.page,
-                select_candidates(self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES),
-                "submenú de existencias",
-                timeout_ms=self.settings.timeout_ms,
-            )
+            target = None
+            for selector in selectors:
+                try:
+                    links = self.page.locator(selector)
+                    count = links.count()
+                except Exception:
+                    continue
+                for index in range(count):
+                    try:
+                        href = links.nth(index).get_attribute("href")
+                    except Exception:
+                        continue
+                    if href and href != "#":
+                        target = self._require_stock_location(urljoin(self.page.url, href), origin)
+                        break
+                if target is not None:
+                    break
+            response = None
+            if target is not None:
+                # A valid module link can be hidden or covered by its accordion; no pointer action is needed.
+                menu_stage = "submenu"
+                response = self.page.goto(target.geturl(), wait_until="domcontentloaded")
+            else:
+                click_first(
+                    self.page,
+                    select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
+                    "menú de inventario",
+                    timeout_ms=self.settings.timeout_ms,
+                )
+                menu_stage = "submenu"
+                click_first(self.page, selectors, "submenú de existencias", timeout_ms=self.settings.timeout_ms)
             try:
                 self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
             except Exception:
                 pass
             menu_stage = "ready"
-            wait_for_any(
-                self.page,
-                ready_selectors,
-                "módulo de inventario",
-                timeout_ms=self.settings.timeout_ms,
-            )
+            self._confirm_inventory(ready_selectors, origin, response)
         except Exception as error:
             context = {
                 **(getattr(error, "context", {}) or {}),

@@ -37,7 +37,8 @@ class PointInventoryPageTests(SimpleTestCase):
 
 class PointInventoryNavigationTests(SimpleTestCase):
     def setUp(self):
-        self.page = Mock()
+        self.page = Mock(url="https://point.invalid/Stock/Index")
+        self.page.locator.return_value.count.return_value = 0
         self.page.goto.return_value.status = 200
         self.settings = SimpleNamespace(base_url="https://point.invalid/", timeout_ms=1000, selector_overrides={})
         self.inventory = PointInventoryPage(self.page, self.settings)
@@ -103,3 +104,75 @@ class PointInventoryNavigationTests(SimpleTestCase):
         self.assertIsNone(raised.exception.context["screenshot_path"])
         self.assertEqual(raised.exception.context["screenshot_error_type"], "OSError")
         self.assertEqual(raised.exception.context["menu_navigation"]["error_type"], "RuntimeError")
+
+    def test_live_stock_href_bypasses_intercepted_menu_with_one_fallback(self):
+        response = SimpleNamespace(status=200)
+        self.page.goto.side_effect = [TimeoutError("direct failed"), response]
+        self.page.locator.return_value.count.return_value = 1
+        self.page.locator.return_value.nth.return_value.get_attribute.return_value = "/Stock/Index"
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first", side_effect=RuntimeError("intercepts pointer events")) as click:
+            self.inventory.open_inventory_module()
+        click.assert_not_called()
+        self.assertEqual(self.page.goto.call_count, 2)
+        self.assertEqual(self.page.goto.call_args.args[0], "https://point.invalid/Stock/Index")
+
+    def test_untrusted_stock_hrefs_are_rejected_before_request(self):
+        for href in (
+            "https://outside.invalid/Stock/Index", "//outside.invalid/Stock/Index",
+            "javascript:alert(1)", "https://user:synthetic@point.invalid/Stock/Index",
+            "http://point.invalid/Stock/Index", "https://point.invalid:444/Stock/Index", "/Stock/IndexEvil", "/Stock/Index?delete=1", "/Stock/Index#bad",
+        ):
+            with self.subTest(href=href):
+                self.page.goto.reset_mock()
+                self.page.goto.side_effect = TimeoutError("direct failed")
+                self.page.locator.return_value.count.return_value = 1
+                self.page.locator.return_value.nth.return_value.get_attribute.return_value = href
+                with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first") as click:
+                    with self.assertRaises(NavigationError):
+                        self.inventory.open_inventory_module()
+                self.assertEqual(self.page.goto.call_count, 1)
+                click.assert_not_called()
+
+    def test_explicit_default_port_is_same_origin(self):
+        self.page.goto.side_effect = [TimeoutError("direct failed"), SimpleNamespace(status=200)]
+        self.page.locator.return_value.count.return_value = 1
+        self.page.locator.return_value.nth.return_value.get_attribute.return_value = "https://point.invalid:443/Stock/Index"
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first") as click:
+            self.inventory.open_inventory_module()
+        click.assert_not_called()
+
+    def test_login_redirect_with_table_cannot_confirm_inventory(self):
+        self.page.url = "https://point.invalid/Login"
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first"):
+            with self.assertRaises(NavigationError):
+                self.inventory.open_inventory_module()
+
+    def test_failed_http_response_cannot_confirm_ready_table(self):
+        self.page.goto.return_value.status = 503
+        self.page.locator.return_value.count.return_value = 1
+        self.page.locator.return_value.nth.return_value.get_attribute.return_value = "/Stock/Index"
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first"):
+            with self.assertRaises(NavigationError):
+                self.inventory.open_inventory_module()
+
+    def test_button_override_without_href_keeps_existing_menu_flow(self):
+        self.settings.selector_overrides = {"menu.inventory_existences": "#custom-stock-button"}
+        self.page.goto.side_effect = TimeoutError("direct failed")
+        self.page.locator.return_value.count.return_value = 1
+        self.page.locator.return_value.nth.return_value.get_attribute.return_value = None
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first") as click:
+            self.inventory.open_inventory_module()
+        self.assertEqual(click.call_count, 2)
+        self.assertEqual(click.call_args.args[1], ["#custom-stock-button"])
+
+    def test_obsolete_selector_does_not_hide_later_valid_stock_link(self):
+        self.settings.selector_overrides = {"menu.inventory_existences": ["obsolete[", "a.stock"]}
+        link = Mock()
+        link.count.return_value = 1
+        link.nth.return_value.get_attribute.return_value = "/Stock/Index"
+        self.page.locator.side_effect = [RuntimeError("obsolete selector"), link]
+        self.page.goto.side_effect = [TimeoutError("direct failed"), SimpleNamespace(status=200)]
+        with patch("pos_bridge.browser.inventory_page.wait_for_any"), patch("pos_bridge.browser.inventory_page.click_first") as click:
+            self.inventory.open_inventory_module()
+        click.assert_not_called()
+        self.assertEqual(self.page.goto.call_count, 2)
