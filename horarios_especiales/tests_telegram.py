@@ -209,6 +209,20 @@ class TelegramHoursTests(TestCase):
         self.assertEqual(period['startDate'], {'year': 2026, 'month': 12, 'day': 1})
         self.assertEqual(period['closeTime'], {'hours': 18, 'minutes': 0})
 
+    @patch('horarios_especiales.services.effective_hours.read_effective_hours')
+    def test_tunnel_cierra_hoy_in_both_clock_formats(self, read_hours):
+        read_hours.return_value = {
+            'effective': {'status': 'VERIFIED', 'windows': [{'open': '09:00', 'close': '22:00'}]},
+        }
+        stamp = int(datetime(2026, 12, 5, 17, 10, tzinfo=ZoneInfo('America/Mazatlan')).timestamp())
+        for text in ('El túnel cierra hoy a las 5 pm', 'El túnel cierra hoy a las 17:00'):
+            with self.subTest(text=text):
+                ids, (rule,) = parse_instruction(text, stamp, strict_branches=True)
+                self.assertEqual(ids, [self.branches['EL_TUNEL'].pk])
+                self.assertEqual(rule, {'kind': 'date', 'start_date': '2026-12-05',
+                                        'closed_all_day': False,
+                                        'time_windows': [{'open': '09:00', 'close': '17:00'}]})
+
     def test_natural_range_and_weekly_instructions_have_different_vigencias(self):
         for text, kind, start, end in (
             ('Habrá un horario temporal del 4 al 6 de diciembre Las Glorias abre de 10 a 6',

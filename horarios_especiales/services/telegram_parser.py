@@ -67,6 +67,8 @@ def parse_daily_closing(text, today, *, strict_branches):
     if not change:
         change = re.fullmatch(rf'(?P<branch>.+?) {RELATIVE_DAY} cierra a las {CLOSING_TIME}', text)
     if not change:
+        change = re.fullmatch(rf'(?P<branch>.+?) cierra {RELATIVE_DAY} a las {CLOSING_TIME}', text)
+    if not change:
         return None
     day = today + timedelta(days=change['day'] == 'manana')
     if change['weekday'] and change['weekday'] != WEEKDAYS[day.weekday()]:
