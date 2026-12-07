@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% load static %}
+{% block title %}Historial de alternativas · Rentabilidad{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}<div class="gestion-precios module-shell">
+<a href="{% url 'rentabilidad_gestion_precios' %}">← Gestión de precios</a>
+<h1>Historial de alternativas</h1>
+<p>Alternativas parciales conservadas sin cambiar ventas, costos o precios operativos. Las revisiones y decisiones se registran en cada alternativa.</p>
+<ul>{% for e in pagina %}<li><a href="{% url 'rentabilidad_escenario' e.pk %}">{{ e.nombre }} · #{{ e.pk }}</a> · {{ e.filtros.periodo }} · {{ e.filtros.version }} · {% if e.filtros.sucursal_id %}Sucursal #{{ e.filtros.sucursal_id }}{% else %}Empresa{% endif %}, sólo presentaciones seleccionadas · autor #{{ e.autor_id }} · {{ e.creado_en|date:"d/m/Y H:i" }}</li>{% empty %}<li>No hay alternativas guardadas.</li>{% endfor %}</ul>
+<nav aria-label="Páginas del historial">{% if pagina.has_previous %}<a href="?pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %} Página {{ pagina.number }} de {{ pagina.paginator.num_pages }} {% if pagina.has_next %}<a href="?pagina={{ pagina.next_page_number }}">Siguiente</a>{% endif %}</nav>
+</div>{% endblock %}

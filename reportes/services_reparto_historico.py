@@ -70,7 +70,7 @@ def reparto_historico(buckets, lineas):
     detalle, totales = [], []
     for mes, nombre in enumerate(MESES, 1):
         claves = ('ingresos', 'gastos-venta', *FONDOS)
-        if not all(buckets[k][mes]['con_real'] for k in claves):
+        if not all(buckets[k][mes]['con_real'] and not buckets[k][mes].get('pendientes', 0) for k in claves):
             errores.append(f'{nombre}: falta consolidar alguno de los fondos.')
             continue
         bases = ventas[mes]

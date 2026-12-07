@@ -1,0 +1,5 @@
+<div id="guardar-recibo" role="status">
+{% if guardado %}<p>Alternativa #{{ guardado.pk }} guardada con sus fuentes y faltantes originales. Este formulario conserva el mismo intento para reintentar sin duplicar.</p>
+<a href="{% url 'rentabilidad_escenario' guardado.pk %}">Ver alternativa y registrar revisión o decisión</a>
+<p><a href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ guardado.ejercicio }}&amp;mes={{ guardado.filtros.periodo|slice:'5:7' }}&amp;version={{ guardado.filtros.version }}{% if guardado.filtros.sucursal_id %}&amp;sucursal={{ guardado.filtros.sucursal_id }}{% endif %}">Simular otra alternativa con un intento nuevo</a></p>{% endif %}
+</div>

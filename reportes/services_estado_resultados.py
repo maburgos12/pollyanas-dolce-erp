@@ -13,7 +13,8 @@ _ER_AREAS_EGRESO = [
 
 
 def _er_bucket() -> dict[int, dict[str, object]]:
-    return {m: {"ppto": ZERO, "real": ZERO, "con_real": False} for m in range(1, 13)}
+    # real conserva el subtotal documentado; pendientes impide tratarlo como total.
+    return {m: {"ppto": ZERO, "real": ZERO, "con_real": False, "pendientes": 0, "sin_fuente": 0} for m in range(1, 13)}
 
 
 def leer_estado_resultados(selected_year, selected_version):
@@ -79,15 +80,15 @@ def leer_estado_resultados(selected_year, selected_version):
             clave = area
         else:
             continue  # ventas por producto ya vive en Ingresos; nómina es control
-        celda = buckets[clave][linea.periodo.month]
-        celda["ppto"] += linea.monto_presupuesto or ZERO
-        if str(linea.fuente_real or "").strip():
-            celda["real"] += linea.monto_real or ZERO
-            celda["con_real"] = True
         celda_det = detalle.setdefault((clave, linea.rubro.concepto), _er_bucket())[linea.periodo.month]
-        celda_det["ppto"] += linea.monto_presupuesto or ZERO
-        if str(linea.fuente_real or "").strip():
-            celda_det["real"] += linea.monto_real or ZERO
-            celda_det["con_real"] = True
+        for celda in (buckets[clave][linea.periodo.month], celda_det):
+            celda["ppto"] += linea.monto_presupuesto or ZERO
+            if not str(linea.fuente_real or "").strip():
+                celda["sin_fuente"] += 1
+            elif linea.monto_real is not None:
+                celda["real"] += linea.monto_real
+                celda["con_real"] = True
+            else:
+                celda["pendientes"] += 1
 
     return buckets, detalle, lineas

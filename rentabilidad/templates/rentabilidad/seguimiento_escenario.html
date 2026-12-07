@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% load static humanize %}
+{% block title %}Seguimiento de alternativa · Rentabilidad{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}<div class="gestion-precios module-shell">
+<a href="{% url 'rentabilidad_escenario' escenario.pk %}">← Alternativa guardada</a>
+<h1>Seguimiento de {{ escenario.nombre }}</h1>
+<p>Real actual del mismo periodo {{ escenario.filtros.periodo }} y alcance. La base y resultado guardados se conservan por separado. El real observado no acredita un cierre completo.</p>
+<p>{{ seguimiento.bloqueo }}</p>
+<div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Comparación por presentación"><table><caption>Descomposición por presentación comparable; volumen incluye interacción</caption><thead><tr><th scope="col">Sucursal</th><th scope="col">Presentación</th><th scope="col">SKU</th><th scope="col">Escenario MXN</th><th scope="col">Real MXN</th><th scope="col">Δ ingreso MXN</th><th scope="col">Precio MXN</th><th scope="col">Volumen MXN</th></tr></thead><tbody>{% for r in seguimiento.comparables %}<tr><td>{{ r.sucursal }} · #{{ r.sucursal_id }}</td><th scope="row">{{ r.producto }}</th><td>{{ r.sku|default:"Sin SKU" }}</td><td>{{ r.presentacion.venta_escenario|floatformat:2|intcomma }}</td><td>{{ r.presentacion.venta_real|floatformat:2|intcomma }}</td><td>{{ r.presentacion.delta_venta|floatformat:2|intcomma }}</td><td>{{ r.presentacion.efecto_precio|floatformat:2|intcomma }}</td><td>{{ r.presentacion.efecto_volumen|floatformat:2|intcomma }}</td></tr>{% empty %}<tr><td colspan="8">Sin presentaciones comparables; diferencia desconocida.</td></tr>{% endfor %}</tbody></table></div>
+<ul>{% for r in seguimiento.no_comparables %}<li>No comparable: {{ r.sucursal }} · #{{ r.sucursal_id }} · {{ r.producto }} · SKU {{ r.sku|default:"sin SKU" }} (identidad guardada). {{ r.motivo }}</li>{% endfor %}</ul>
+<p>Presentaciones actuales fuera de selección, excluidas de la atribución: {{ seguimiento.fuera_seleccion|length }}. No se consideran cero ni se imputan al escenario.</p>
+<ul>{% for r in seguimiento.fuera_seleccion %}<li>{{ r.sucursal }} · #{{ r.sucursal_id }} · {{ r.producto }} · SKU {{ r.sku|default:"sin SKU" }} (identidad de la fuente actual).</li>{% endfor %}</ul>
+<p class="gp-huella">Huella real actual: {{ seguimiento.huella_actual }}.</p>
+</div>{% endblock %}
