@@ -32,7 +32,8 @@
 
 <section class="card">
   <div class="card-header">Estado de resultados · {{ selected_year }}</div>
-  <p class="muted">P&amp;L de la empresa completa: ingresos y costos consolidados, egresos de todas las áreas (a producción se le excluye la materia prima, que ya está en Costos) e inversiones. El real se llena conforme las fuentes consolidan cada mes.</p>
+  <p class="muted">P&amp;L de la empresa completa: ingresos y costos consolidados, egresos de todas las áreas (a producción se le excluye la materia prima, que ya está en Costos) e inversiones. El real corresponde a las fuentes declaradas, no acredita que todos los rubros presupuestados tengan cobertura. Las filas sin fuente se muestran por separado y no suman como cero confirmado.</p>
+  <p class="muted">{% if corte_real_label %}Acumulado real hasta {{ corte_real_label }} de {{ selected_year }} (YTD).{% else %}Sin ingresos reales documentados para determinar el corte del acumulado.{% endif %} Se conserva el presupuesto de 12 meses; la variación acumulada no se muestra mientras el corte real sea menor a diciembre.</p>
 
   <form method="get" novalidate>
     <div class="form-grid-2">
@@ -90,7 +91,7 @@
           {% for month_name, month_number in month_options %}
           <th>{{ month_name|slice:":3"|capfirst }}</th>
           {% endfor %}
-          <th>Anual</th>
+          <th>Acumulado real / presupuesto anual</th>
         </tr>
       </thead>
       <tbody>
@@ -101,13 +102,15 @@
           </td>
           {% for celda in fila.meses %}
           <td>
-            <span class="er-val er-val-real{% if celda.real is not None and celda.real < 0 %} er-neg{% endif %}">{% if celda.real is not None %}${{ celda.real|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real{% if celda.real is not None and celda.real < 0 %} er-neg{% endif %}">{% if celda.real is not None %}${{ celda.real|floatformat:0|intcomma }}{% elif celda.real_parcial is not None %}<span class="muted">Parcial: ${{ celda.real_parcial|floatformat:0|intcomma }}</span>{% elif celda.pendientes %}<span class="muted">Pendiente</span>{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real">{% if celda.sin_fuente %}<small class="muted">{{ celda.sin_fuente }} sin fuente</small>{% endif %}</span>
             <span class="er-val er-val-ppto{% if celda.ppto < 0 %} er-neg{% endif %}">${{ celda.ppto|floatformat:0|intcomma }}</span>
             <span class="er-val er-val-var{% if celda.var is not None and celda.var < 0 %} er-neg{% endif %}">{% if celda.var is not None %}${{ celda.var|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
           </td>
           {% endfor %}
           <td>
-            <span class="er-val er-val-real{% if fila.anual_real is not None and fila.anual_real < 0 %} er-neg{% endif %}">{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real{% if fila.anual_real is not None and fila.anual_real < 0 %} er-neg{% endif %}">{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:0|intcomma }}{% elif fila.anual_real_parcial is not None %}<span class="muted">Parcial: ${{ fila.anual_real_parcial|floatformat:0|intcomma }}</span>{% elif fila.pendientes %}<span class="muted">Pendiente</span>{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real">{% if fila.sin_fuente %}<small class="muted">{{ fila.sin_fuente }} sin fuente</small>{% endif %}</span>
             <span class="er-val er-val-ppto{% if fila.anual_ppto < 0 %} er-neg{% endif %}">${{ fila.anual_ppto|floatformat:0|intcomma }}</span>
             <span class="er-val er-val-var{% if fila.anual_var is not None and fila.anual_var < 0 %} er-neg{% endif %}">{% if fila.anual_var is not None %}${{ fila.anual_var|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
           </td>
@@ -116,7 +119,7 @@
       </tbody>
     </table>
   </div>
-  <p class="muted">Variación = real − presupuesto. En la vista Real, el acumulado "Anual" suma solo los meses que ya tienen datos; el real anual de utilidades usa como base los meses con ingresos consolidados, así que si a un área le falta consolidar un mes la utilidad de ese mes puede venir incompleta.</p>
+  <p class="muted">Variación mensual = real − presupuesto. Parcial muestra únicamente el subtotal documentado cuando una fuente declarada carece de importe; no permite calcular una variación ni un margen definitivo. Todos los acumulados reales usan el mismo corte de ingresos documentados y quedan parciales si una fuente declarada tiene importe pendiente dentro del corte; los meses posteriores conservan su estado en el detalle mensual.</p>
 </section>
 
 {% include "reportes/partials/reparto_historico.html" %}
@@ -132,7 +135,7 @@
           {% for month_name, month_number in month_options %}
           <th>{{ month_name|slice:":3"|capfirst }}</th>
           {% endfor %}
-          <th>Anual</th>
+          <th>Acumulado real / presupuesto anual</th>
         </tr>
       </thead>
       <tbody>
@@ -145,13 +148,15 @@
           <td>{{ fila.label }}</td>
           {% for celda in fila.meses %}
           <td>
-            <span class="er-val er-val-real{% if celda.real is not None and celda.real < 0 %} er-neg{% endif %}">{% if celda.real is not None %}${{ celda.real|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real{% if celda.real is not None and celda.real < 0 %} er-neg{% endif %}">{% if celda.real is not None %}${{ celda.real|floatformat:0|intcomma }}{% elif celda.real_parcial is not None %}<span class="muted">Parcial: ${{ celda.real_parcial|floatformat:0|intcomma }}</span>{% elif celda.pendientes %}<span class="muted">Pendiente</span>{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real">{% if celda.sin_fuente %}<small class="muted">{{ celda.sin_fuente }} sin fuente</small>{% endif %}</span>
             <span class="er-val er-val-ppto{% if celda.ppto < 0 %} er-neg{% endif %}">${{ celda.ppto|floatformat:0|intcomma }}</span>
             <span class="er-val er-val-var{% if celda.var is not None and celda.var < 0 %} er-neg{% endif %}">{% if celda.var is not None %}${{ celda.var|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
           </td>
           {% endfor %}
           <td>
-            <span class="er-val er-val-real{% if fila.anual_real is not None and fila.anual_real < 0 %} er-neg{% endif %}">{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real{% if fila.anual_real is not None and fila.anual_real < 0 %} er-neg{% endif %}">{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:0|intcomma }}{% elif fila.anual_real_parcial is not None %}<span class="muted">Parcial: ${{ fila.anual_real_parcial|floatformat:0|intcomma }}</span>{% elif fila.pendientes %}<span class="muted">Pendiente</span>{% else %}<span class="muted">—</span>{% endif %}</span>
+            <span class="er-val er-val-real">{% if fila.sin_fuente %}<small class="muted">{{ fila.sin_fuente }} sin fuente</small>{% endif %}</span>
             <span class="er-val er-val-ppto{% if fila.anual_ppto < 0 %} er-neg{% endif %}">${{ fila.anual_ppto|floatformat:0|intcomma }}</span>
             <span class="er-val er-val-var{% if fila.anual_var is not None and fila.anual_var < 0 %} er-neg{% endif %}">{% if fila.anual_var is not None %}${{ fila.anual_var|floatformat:0|intcomma }}{% else %}<span class="muted">—</span>{% endif %}</span>
           </td>

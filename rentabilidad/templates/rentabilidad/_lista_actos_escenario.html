@@ -1,0 +1,10 @@
+<div id="lista-actos">
+{% for a in actos %}<article>
+  <h3>{{ a.get_tipo_display }} · #{{ a.pk }}</h3>
+  <p>Autor #{{ a.autor_id }} · {{ a.creado_en|date:"d/m/Y H:i" }}.
+    {% if a.tipo == 'REVISION' %}{% if a.autor_distinto %}Persona distinta del creador; esta diferencia no certifica independencia financiera.{% else %}Mismo autor del escenario; revisión propia.{% endif %}{% endif %}</p>
+  <p>{{ a.nota|linebreaksbr }}</p>
+  <p>Vigencia: {{ a.vigente_hasta|date:"d/m/Y"|default:"No declarada" }}. Próxima revisión: {{ a.proxima_revision|date:"d/m/Y"|default:"No declarada" }}.</p>
+</article>{% empty %}<p>No hay actos para esta alternativa. Los actos de otra revisión no se trasladan.</p>{% endfor %}
+{% if acto_registrado %}<p role="status">Acto registrado. El formulario conserva este intento para reintentar sin duplicar.</p><a href="{% url 'rentabilidad_escenario' escenario.pk %}#actos">Abrir formulario para otro acto</a>{% endif %}
+</div>

@@ -102,6 +102,39 @@ CAS del ledger, registra intención durable y cambia únicamente `state` a
 simular rechazo. Una nueva revisión necesita su propio CI y botón. Esta operación
 no se ejecuta automáticamente ni reanuda intentos interrumpidos.
 
+### Instalación externa al ledger
+
+Un despliegue oficial hecho fuera del publicador no se convierte en una fila
+Telegram `published`. Si bloquea certificados históricos ya verificados, el
+operador puede llamar explícitamente `adopt_external_publication` del módulo
+`erp_release_resolution`, tras autorización humana para esa conciliación. No es
+una operación del timer ni un permiso para publicar el cambio que la implementa.
+Su instalación conserva CI, aprobación exacta y bootstrap supervisado.
+
+La evidencia privada0600 liga `release`, PR, `head`, `base` y hashes SHA256 de
+recibos de despliegue, verificación y autorización. El callback `authorize` del
+operador revisado debe cotejar los archivos auténticos y la autorización humana,
+no devolver éxito desde la mera presencia de hashes. Devuelve autorización para
+`adopt_external_publication`, revisión exacta, hash del JSON canónico de evidencia
+y referencia auténtica. Esa autorización es de conciliación, no una aprobación
+retrospectiva ficticia del despliegue original.
+
+El procedimiento toma los candados de despliegue y publicador, exige servicio
+inactivo y runtime comprobado por el verificador existente, compara GitHub main,
+PR mergeado, padres/árbol y ascendencia desde una publicación canónica. Revalida
+evidencia, ancla, servicio y candados antes de escribir un recibo exclusivo0600
+`supervision/resolutions/external-SHA.json`, con journal durable. No modifica
+decisiones, certificados históricos, permisos de consumidores ni servicios.
+El lector exige además `external-commit-SHA.json`, ligado al hash del recibo y
+escrito sólo después del cierre durable del journal. Un recibo parcial no habilita
+publicaciones; se conserva para revisión sin reintento automático.
+Un error conserva el intento para revisión; no reintentar a ciegas.
+
+`resolved` admite ese recibo sólo para la revisión instalada exacta y conserva
+las demás guardas históricas. No acredita releases futuros por ascendencia ni
+autoriza ejecutar la fila antigua. La aceptación Point sigue requiriendo su
+propia aprobación vigente y verificación funcional después de publicar.
+
 Pruebas afectadas: `test_release_*.py`, `test_telegram*.py` y
 `scripts/test_deploy_web_safe.sh`; integración aislada con PostgreSQL16,
 Redis/Celery reales, restauración nativa y descriptor de flock heredado. Registrar

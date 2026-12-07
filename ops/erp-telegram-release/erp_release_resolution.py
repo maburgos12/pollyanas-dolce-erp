@@ -220,7 +220,8 @@ elapsed time, merge metadata alone or filesystem HEAD.
                 'live_main_changed')
         require(any(candidate['state'] == 'published' and candidate['decision'] == 'approved'
                     and candidate['release_sha'] == live
-                    for candidate in (ledger.read(path.stem) for path in ledger.directory.glob('*.json'))),
+                    for candidate in (ledger.read(path.stem) for path in ledger.directory.glob('*.json')))
+                or external_publication_verified(live, api, ledger),
                 'live_canonical_publication_required')
         ancestor(api, certificate['current_release'], live)
         return True
@@ -247,6 +248,137 @@ def _private_bytes(path):
             return raw
     finally:
         os.close(directory)
+
+
+def _external_certificate(value, release, ledger):
+    """Separate operator adoption: never a Telegram decision or historical success."""
+    fields = {'schema', 'release', 'anchor_nonce', 'anchor_binding', 'evidence',
+              'evidence_sha256', 'authorization', 'runtime', 'epoch'}
+    require(isinstance(value, dict) and set(value) == fields
+            and type(value['schema']) is int and value['schema'] == 1
+            and value['release'] == release, 'external_certificate_schema')
+    anchor = current_publication(value['anchor_nonce'], ledger)
+    require(binding(anchor) == value['anchor_binding'], 'external_anchor_changed')
+    evidence = value['evidence']
+    digest = hashlib.sha256(encoded(evidence)).hexdigest()
+    require(value['evidence_sha256'] == digest, 'external_evidence_changed')
+    require(isinstance(evidence, dict) and evidence.get('release') == release
+            and type(evidence.get('pr')) is int and evidence['pr'] > 0,
+            'external_evidence_binding')
+    for key in ('head', 'base'):
+        require(isinstance(evidence.get(key), str) and canonical.SHA.fullmatch(evidence[key]),
+                'external_revision')
+    receipts = evidence.get('receipts')
+    require(isinstance(receipts, dict) and {'deployment', 'verification', 'authorization'} <= set(receipts)
+            and all(isinstance(v, str) and len(v) == 64 and set(v) <= set('0123456789abcdef')
+                    for v in receipts.values()), 'external_receipts_required')
+    authorization = value['authorization']
+    require(isinstance(authorization, dict) and authorization.get('authorized') is True
+            and authorization.get('action') == 'adopt_external_publication'
+            and authorization.get('release') == release and authorization.get('evidence_sha256') == digest
+            and isinstance(authorization.get('reference'), str) and bool(authorization['reference'].strip()),
+            'external_authorization_required')
+    runtime = value['runtime']
+    require(isinstance(runtime, dict) and runtime.get('verified') is True
+            and runtime.get('release') == release, 'external_runtime_required')
+    require(type(value['epoch']) is int and 0 < value['epoch'] <= int(time.time()), 'external_epoch')
+    return anchor, evidence
+
+
+def _external_git(evidence, anchor, api):
+    release = evidence['release']
+    require(api('GET', canonical.PREFIX + '/git/ref/heads/main')['object']['sha'] == release,
+            'external_main_changed')
+    pr = api('GET', canonical.PREFIX + '/pulls/' + str(evidence['pr']))
+    require(pr['merged'] is True and pr['merge_commit_sha'] == release
+            and pr['head']['sha'] == evidence['head'] and pr['base']['sha'] == evidence['base']
+            and pr['head']['repo']['full_name'] == canonical.REPO
+            and pr['base']['repo']['full_name'] == canonical.REPO, 'external_pr_changed')
+    merge = api('GET', canonical.PREFIX + '/git/commits/' + release)
+    head = api('GET', canonical.PREFIX + '/git/commits/' + evidence['head'])
+    require([p['sha'] for p in merge['parents']] == [evidence['base'], evidence['head']]
+            and merge['tree']['sha'] == head['tree']['sha'], 'external_merge_changed')
+    ancestor(api, anchor['release_sha'], release)
+
+
+def external_publication_verified(release, api, ledger):
+    require(isinstance(release, str) and canonical.SHA.fullmatch(release), 'external_release')
+    path = ledger.directory / 'supervision/resolutions' / ('external-' + release + '.json')
+    raw = _private_bytes(path)
+    committed = strict_json(_private_bytes(path.with_name('external-commit-' + release + '.json')))
+    require(committed == {'certificate_sha256': hashlib.sha256(raw).hexdigest()},
+            'external_commit_required')
+    value = strict_json(raw)
+    anchor, evidence = _external_certificate(value, release, ledger)
+    _external_git(evidence, anchor, api)
+    return True
+
+
+def adopt_external_publication(release, anchor_nonce, api, ledger, *, evidence_path,
+                               expected_evidence_sha256, authorize, runtime_verify,
+                               service_inactive, journal, production=canonical.production_sha,
+                               deploy_lock=Path('/run/lock/erp-deploy.lock')):
+    """Explicit reviewed operator only; callbacks attest authentic evidence, not guesses.
+
+    authorize must review the human authorization and the actual referenced
+    receipts, returning their binding. No command, merge or ledger write occurs.
+    An interrupted journal is retained for review, never automatically replayed.
+    """
+    from erp_release_supervisor import Journal
+    from erp_release_worker import lease, leases_intact
+
+    require(isinstance(release, str) and canonical.SHA.fullmatch(release), 'external_release')
+    deploy_lock = Path(deploy_lock)
+    worker_path = ledger.directory / '.worker.lock'
+    with lease(deploy_lock) as deploy_fd, lease(worker_path) as worker_fd:
+        held = [(deploy_lock, deploy_fd), (worker_path, worker_fd)]
+        audit = Journal(journal)
+        try:
+            raw = _private_bytes(evidence_path)
+            require(hashlib.sha256(raw).hexdigest() == expected_evidence_sha256, 'external_evidence_cas')
+            evidence = strict_json(raw)
+            anchor = current_publication(anchor_nonce, ledger)
+            proof = {'schema': 1, 'release': release, 'anchor_nonce': anchor_nonce,
+                     'anchor_binding': binding(anchor), 'evidence': evidence,
+                     'evidence_sha256': hashlib.sha256(encoded(evidence)).hexdigest(),
+                     'authorization': authorize(strict_json(encoded(evidence))),
+                     'runtime': runtime_verify(release), 'epoch': int(time.time())}
+            proof = strict_json(encoded(proof))
+            def validate_now():
+                require(service_inactive() is True, 'external_publisher_active')
+                require(production() == release and leases_intact(held), 'external_runtime_changed')
+                require(hashlib.sha256(_private_bytes(evidence_path)).hexdigest() == expected_evidence_sha256,
+                        'external_evidence_cas')
+                current, source = _external_certificate(proof, release, ledger)
+                _external_git(source, current, api)
+            validate_now()
+            audit.append('EXTERNAL_ADOPTION_INTENT', certificate=proof)
+            with ledger.lock(), certificate_directory(ledger, create=True) as directory:
+                validate_now()
+                fd = os.open('external-' + release + '.json',
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+                with os.fdopen(fd, 'wb') as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(encoded(proof)); stream.flush(); os.fsync(stream.fileno())
+                os.fsync(directory)
+            audit.append('EXTERNAL_ADOPTED', release=release,
+                         certificate_sha256=hashlib.sha256(encoded(proof)).hexdigest())
+            # Readers require this final durable marker; a partial attempt stays HOLD.
+            with certificate_directory(ledger) as directory:
+                validate_now()
+                fd = os.open('external-commit-' + release + '.json',
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+                with os.fdopen(fd, 'wb') as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(encoded({'certificate_sha256': hashlib.sha256(encoded(proof)).hexdigest()}))
+                    stream.flush(); os.fsync(stream.fileno())
+                os.fsync(directory)
+            return proof
+        except BaseException:
+            audit.append('HOLD', code='external_adoption_requires_operator_review')
+            raise
+        finally:
+            audit.close()
 
 
 def supersede_before_publish(nonce, new_head, new_base, api, ledger, *,

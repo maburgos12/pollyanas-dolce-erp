@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% load static humanize %}
+{% block title %}Gestión de precios · Rentabilidad{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}
+<div class="gestion-precios module-shell">
+  <header>
+    <a href="{{ volver|default:'/rentabilidad/' }}">← Volver a Rentabilidad</a>
+    <h1>Gestión de precios</h1>
+    <a href="{% url 'rentabilidad_historial' %}">Consultar historial de alternativas</a>
+    <p>Consulta las fuentes del mes y compara cambios de precio y volumen sobre ventas reales. Ventas en MXN, netas de impuestos y descuentos según fuente.</p>
+  </header>
+  <form method="get" class="gp-filtros" aria-label="Periodo y alcance">
+    {% for field in filtros %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+    <button type="submit">Consultar fuentes</button>
+  </form>
+  {% if filtros.errors %}<p role="alert">Revisa los filtros señalados. No se consultó otra base.</p>{% endif %}
+  {% if base %}
+  <section aria-labelledby="gp-fuentes">
+    <h2 id="gp-fuentes">Cobertura de fuentes · {{ base.periodo|date:"m/Y" }}</h2>
+    <p>Versión {{ base.version }}. Presupuesto parcial: tener renglones registrados no acredita un presupuesto integral. En empresa se muestran centros activos del catálogo actual y centros históricos observados; no acredita obligación histórica por centro. No aplicabilidad: no documentada; una ausencia conserva estado desconocido.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Cobertura por área">
+      <table><caption>Fuentes por área y centro · {{ base.periodo|date:"m/Y" }} · {{ base.version }}</caption>
+        <thead><tr><th scope="col">Área</th><th scope="col">Centro</th><th scope="col">Renglones de presupuesto</th><th scope="col">Reales documentados</th><th scope="col">Estado</th></tr></thead>
+        <tbody>{% for c in base.cobertura %}<tr><th scope="row">{{ c.nombre }}</th><td>{{ c.centro }}</td><td>{{ c.lineas }}</td><td>{{ c.reales }}</td><td>{% if not c.lineas %}Sin fuente registrada{% elif c.reales < c.lineas %}Parcial · faltan reales{% else %}Renglones documentados · completitud por confirmar{% endif %}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <p>Costos operativos: {{ base.costos_operativos }} registros de empresa en el mes. Contribución: {{ base.contribuciones|length }} registros de contribución del mes/alcance. Son evidencia histórica asignada; no prueban clasificación variable/fijo ni capacidad disponible.</p>
+    <p>Los importes financieros conservan el tratamiento fiscal de origen. No se acredita compatibilidad automática con ventas.</p>
+    <p><strong>Residual y diferencia: no calculables.</strong> No se aplicó reparto; falta una regla conciliada para este alcance. {% if enlace_resultados %}<a href="{{ enlace_resultados }}">Consultar Estado de resultados del ejercicio y versión</a> (según permisos existentes).{% endif %}</p>
+    {% if base.lineas %}
+    <details><summary>Rastrear presupuesto y real por concepto ({{ base.lineas|length }} registros)</summary>
+      <p>Los importes financieros conservan el tratamiento fiscal de origen; la compatibilidad con ventas está pendiente, sin comparación automática.</p>
+      <p>Los centros corporativos se muestran sin distribuir. Nómina es control separado; esta vista no suma controles y gastos de áreas ni realiza repartos.</p>
+      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Detalle de fuentes financieras">
+      <table><thead><tr><th scope="col">Fuente</th><th scope="col">Área / centro</th><th scope="col">Concepto</th><th scope="col">Presupuesto MXN</th><th scope="col">Real MXN</th><th scope="col">Referencia</th></tr></thead>
+        <tbody>{% for l in base.lineas %}<tr><td>LineaPresupuestoMensual #{{ l.id }}</td><td>{{ l.area_nombre }}<br>{{ l.centro }}{% if l.es_control %}<br><strong>Control · no sumar</strong>{% endif %}</td><th scope="row">{{ l.concepto }}</th><td>{{ l.presupuesto|floatformat:2|intcomma }}</td><td>{% if l.real is not None %}{{ l.real|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}<br>{{ l.estado_real }}</td><td>{{ l.fuente_presupuesto|default:"Archivo de origen pendiente" }}<br>{{ l.referencia_presupuesto|default:"Hoja/celda/huella no acreditadas en esta referencia" }}<br>{{ l.fuente_real|default:"Sin fuente real" }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </details>{% endif %}
+  </section>
+  <section aria-labelledby="gp-base">
+    <h2 id="gp-base">Base real de ventas</h2>
+    <p>Rango solicitado: {{ base.periodo|date:"d/m/Y" }}–{{ base.hasta|date:"d/m/Y" }}. Se conserva la sucursal histórica y cada SKU/presentación. Tener ventas observadas no acredita todos los días, canales o sucursales del mes.</p>
+    {% if base.filas %}
+    <form method="post" id="simulacion">
+      {% csrf_token %}{{ form.huella }}{{ form.intento }}
+      {% if form.errors %}<div role="alert"><h3>Revisa la simulación</h3>{{ form.non_field_errors }}{% for field in form %}{% if field.errors %}<p>{{ field.label }}: {{ field.errors|striptags }}</p>{% endif %}{% endfor %}</div>{% endif %}
+      <fieldset><legend>Selecciona las presentaciones existentes</legend>
+        <p id="gp-seleccion">Se modifican únicamente las filas seleccionadas. El precio se calcula como venta neta ÷ cantidad del mismo lector; no es precio de lista Point.</p>
+        {{ form.filas }}
+      </fieldset>
+      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Ventas y trazabilidad por presentación">
+      <table><caption>Venta neta = bruto − impuestos − descuentos; unidades según presentación ERP</caption>
+        <thead><tr><th scope="col">Sucursal / presentación</th><th scope="col">Cantidad</th><th scope="col">Venta neta MXN</th><th scope="col">Precio neto medio MXN</th><th scope="col">Costo / confianza</th><th scope="col">Origen y corte observado</th></tr></thead>
+        <tbody>{% for f in base.filas %}<tr><th scope="row">{{ f.sucursal }}<br>{{ f.producto }} · {{ f.sku|default:"SKU pendiente" }}<br>Producto #{{ f.producto_id|default_if_none:"sin ID" }} · receta #{{ f.receta_id|default_if_none:"sin vínculo" }}</th><td>{% if f.cantidad is not None %}{{ f.cantidad|floatformat:3|intcomma }}{% else %}Desconocida{% endif %}<br>{{ f.unidad }}</td><td>{% if f.venta_neta is not None %}{{ f.venta_neta|floatformat:2|intcomma }}{% else %}Desconocida{% endif %}</td><td>{% if f.precio_neto is not None %}{{ f.precio_neto|floatformat:4|intcomma }}{% else %}No calculable{% endif %}</td><td>{% if f.estado_costo == "NO_CONFIABLE_GUARDRAIL" %}<strong>NO CONFIABLE · guardrail aplicado</strong>{% elif f.estado_costo == "REGISTRADO_SIN_ACREDITACION" %}<strong>Registrado · cobertura sin acreditar</strong>{% else %}<strong>Sin costo documentado</strong>{% endif %}<br>{{ f.motivo_costo }}<br>{% if f.costo_id %}ProductoCostoOperativoMensual #{{ f.costo_id }}{% endif %}</td><td>{{ f.origen }}<br>IDs {{ f.origen_ids|join:", " }}<br>Corte {{ f.corte|date:"d/m/Y" }}{% if not f.simulable %}<br>No simulable: revisar identidad, cantidad o venta neta{% endif %}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      <fieldset><legend>Hipótesis de sensibilidad</legend>
+        <p id="gp-limites">De −100% a 1000%. Sin elasticidad ni demanda garantizada. No cambia el presupuesto ni las ventas originales.</p>
+        <div class="gp-filtros">{% for field in form %}{% if field.name == 'precio_pct' or field.name == 'volumen_pct' %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endif %}{% endfor %}</div>
+        <button type="submit">Simular</button>
+      </fieldset>
+    </form>
+    {% else %}<div class="gp-aviso"><h3>Sin base de ventas para este ejercicio y mes</h3><p>Falta una fuente de ventas reales homogénea para simular. No se sustituyó por otro ejercicio. Puedes seleccionar expresamente un mes histórico con ventas; el resultado será sensibilidad histórica.</p></div>{% endif %}
+  </section>
+  {% if resultado %}<section id="resultado" aria-labelledby="gp-resultado">
+    <h2 id="gp-resultado">Simulación transitoria</h2>
+    <p>Precio {{ resultado.precio_pct }}% · volumen {{ resultado.volumen_pct }}%. Sobre {{ resultado.detalle|length }} presentaciones seleccionadas. Se conserva sólo durante esta consulta.</p>
+    <dl class="gp-resultados">
+      <div><dt>Ingreso neto base</dt><dd>${{ resultado.presentacion.venta0|floatformat:2|intcomma }}</dd></div>
+      <div><dt>Ingreso neto simulado</dt><dd>${{ resultado.presentacion.venta1|floatformat:2|intcomma }}</dd></div>
+      <div><dt>Δ ingresos netos</dt><dd>${{ resultado.presentacion.delta_venta|floatformat:2|intcomma }}</dd></div>
+      <div><dt>Efecto precio</dt><dd>${{ resultado.presentacion.efecto_precio|floatformat:2|intcomma }}</dd></div>
+      <div><dt>Efecto volumen, incluida interacción</dt><dd>${{ resultado.presentacion.efecto_volumen|floatformat:2|intcomma }}</dd></div>
+    </dl>
+    <p>Unidades requeridas por presentación (no equivalen a lotes ni horas de capacidad):</p>
+    <ul>{% for r in resultado.detalle %}<li>{% for f in base.filas %}{% if f.clave == r.clave %}{{ f.sucursal }} · {{ f.producto }} · {{ f.sku }}:{% endif %}{% endfor %} {{ r.cantidad0|floatformat:3 }} → {{ r.cantidad1|floatformat:3 }} unidades.</li>{% endfor %}</ul>
+    <p>Δ ingresos no es utilidad ni recomendación de precio. La descomposición suma precio y volumen una vez; los centavos se redondean sólo para mostrar el resultado.</p>
+    {% if can_manage %}{% include 'rentabilidad/_guardar_escenario.html' %}{% endif %}
+  </section>{% endif %}
+  <aside class="gp-aviso" aria-label="Cálculos pendientes de evidencia"><h2>Cálculos bloqueados por evidencia</h2><p>{{ base.bloqueo }}</p><ul>
+      <li><strong>Referencia presupuestada:</strong> bloqueada si faltan ventas, producción o resultados del ejercicio; los renglones parciales no acreditan una referencia integral.</li>
+      <li><strong>Precios actuales con costos del ejercicio:</strong> bloqueado sin precio vigente neto comparable y costos mensuales sustentados. El precio medio histórico mostrado no es precio actual.</li>
+      <li><strong>Gasto y productividad:</strong> bloqueado sin gasto evitable identificado, método, fecha y costo de transición.</li>
+      <li><strong>Estructura de personal:</strong> bloqueada sin capacidad, turnos/plazas, carga de trabajo y ahorro neto sustentados.</li>
+      <li><strong>Combinado y brecha residual:</strong> bloqueados hasta sustentar los componentes anteriores y sus solapamientos. No se suman ahorros supuestos.</li>
+    </ul><p>La simulación no aplica cambios en Point, RRHH, inventario, recetas ni libros.</p></aside>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}<script src="{% static 'js/rentabilidad_historial.js' %}" defer></script>{% endblock %}
