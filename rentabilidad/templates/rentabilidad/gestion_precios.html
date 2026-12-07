@@ -21,23 +21,15 @@
     <p>Versión {{ base.version }}. Presupuesto parcial: tener renglones registrados no acredita un presupuesto integral. En empresa se muestran centros activos del catálogo actual y centros históricos observados; no acredita obligación histórica por centro. No aplicabilidad: no documentada; una ausencia conserva estado desconocido.</p>
     <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Cobertura por área">
       <table><caption>Fuentes por área y centro · {{ base.periodo|date:"m/Y" }} · {{ base.version }}</caption>
-        <thead><tr><th scope="col">Área</th><th scope="col">Centro</th><th scope="col">Renglones de presupuesto</th><th scope="col">Reales documentados</th><th scope="col">Estado</th></tr></thead>
-        <tbody>{% for c in base.cobertura %}<tr><th scope="row">{{ c.nombre }}</th><td>{{ c.centro }}</td><td>{{ c.lineas }}</td><td>{{ c.reales }}</td><td>{% if not c.lineas %}Sin fuente registrada{% elif c.reales < c.lineas %}Parcial · faltan reales{% else %}Renglones documentados · completitud por confirmar{% endif %}</td></tr>{% endfor %}</tbody>
+        <thead><tr><th scope="col">Área</th><th scope="col">Centro</th><th scope="col">Renglones de presupuesto</th><th scope="col">Reales registrados (lector histórico)</th><th scope="col">Estado</th></tr></thead>
+        <tbody>{% for c in base.cobertura %}<tr><th scope="row">{{ c.nombre }}</th><td>{{ c.centro }}</td><td>{{ c.lineas }}</td><td>{{ c.reales }}</td><td>{% if not c.lineas %}Sin fuente registrada{% elif c.reales < c.lineas %}Parcial · faltan reales{% else %}Renglones registrados · vigencia y completitud por confirmar{% endif %}</td></tr>{% endfor %}</tbody>
       </table>
     </div>
     <p>Costos operativos: {{ base.costos_operativos }} registros de empresa en el mes. Contribución: {{ base.contribuciones|length }} registros de contribución del mes/alcance. Son evidencia histórica asignada; no prueban clasificación variable/fijo ni capacidad disponible.</p>
     <p>Los importes financieros conservan el tratamiento fiscal de origen. No se acredita compatibilidad automática con ventas.</p>
-    <p><strong>Residual y diferencia: no calculables.</strong> No se aplicó reparto; falta una regla conciliada para este alcance. {% if enlace_resultados %}<a href="{{ enlace_resultados }}">Consultar Estado de resultados del ejercicio y versión</a> (según permisos existentes).{% endif %}</p>
-    {% if base.lineas %}
-    <details><summary>Rastrear presupuesto y real por concepto ({{ base.lineas|length }} registros)</summary>
-      <p>Los importes financieros conservan el tratamiento fiscal de origen; la compatibilidad con ventas está pendiente, sin comparación automática.</p>
-      <p>Los centros corporativos se muestran sin distribuir. Nómina es control separado; esta vista no suma controles y gastos de áreas ni realiza repartos.</p>
-      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Detalle de fuentes financieras">
-      <table><thead><tr><th scope="col">Fuente</th><th scope="col">Área / centro</th><th scope="col">Concepto</th><th scope="col">Presupuesto MXN</th><th scope="col">Real MXN</th><th scope="col">Referencia</th></tr></thead>
-        <tbody>{% for l in base.lineas %}<tr><td>LineaPresupuestoMensual #{{ l.id }}</td><td>{{ l.area_nombre }}<br>{{ l.centro }}{% if l.es_control %}<br><strong>Control · no sumar</strong>{% endif %}</td><th scope="row">{{ l.concepto }}</th><td>{{ l.presupuesto|floatformat:2|intcomma }}</td><td>{% if l.real is not None %}{{ l.real|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}<br>{{ l.estado_real }}</td><td>{{ l.fuente_presupuesto|default:"Archivo de origen pendiente" }}<br>{{ l.referencia_presupuesto|default:"Hoja/celda/huella no acreditadas en esta referencia" }}<br>{{ l.fuente_real|default:"Sin fuente real" }}</td></tr>{% endfor %}</tbody>
-      </table></div>
-    </details>{% endif %}
+    <p><strong>Residual y diferencia: no calculables.</strong> Para el resultado económico completo falta una regla conciliada. La sección siguiente muestra únicamente identidad de líneas ERP y residual corporativo identificado, sin reparto. {% if enlace_resultados %}<a href="{{ enlace_resultados }}">Consultar Estado de resultados del ejercicio y versión</a> (según permisos existentes).{% endif %}</p>
   </section>
+  {% include 'rentabilidad/_conciliacion_fuentes.html' %}
   <section aria-labelledby="gp-base">
     <h2 id="gp-base">Base real de ventas</h2>
     <p>Rango solicitado: {{ base.periodo|date:"d/m/Y" }}–{{ base.hasta|date:"d/m/Y" }}. Se conserva la sucursal histórica y cada SKU/presentación. Tener ventas observadas no acredita todos los días, canales o sucursales del mes.</p>
