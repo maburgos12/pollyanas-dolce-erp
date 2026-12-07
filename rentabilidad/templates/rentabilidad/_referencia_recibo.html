@@ -1,0 +1,7 @@
+<div id="referencia-recibo">
+{% if referencia %}
+  <p><strong>Referencia #{{ referencia.pk }} conservada.</strong> {{ referencia.ejercicio }} · {{ referencia.version }} · autor {{ referencia.autor.get_username }} · {{ referencia.creado_en|date:"d/m/Y H:i" }}.</p>
+  <p class="gp-huella">SHA256 {{ referencia.sha256 }}. {{ referencia.propietario }} · {{ referencia.contrato }}.</p>
+  {% if enlace_referencia %}<p><a href="{{ enlace_referencia }}">Consultar esta referencia en otra sesión</a></p>{% endif %}
+{% endif %}
+</div>

@@ -1,0 +1,51 @@
+{% load humanize %}
+<section aria-labelledby="gp-conciliacion">
+  <h2 id="gp-conciliacion">Conciliación parcial de fuentes ERP</h2>
+  <p>{{ conciliacion.periodo|date:"m/Y" }} · {{ conciliacion.version }}. Origen de empresa global; directo por {{ conciliacion.alcance_directo|lower }}. Los importes son presupuesto registrado en LineaPresupuestoMensual, en MXN con tratamiento fiscal de origen.</p>
+  <p>El centro directo es la sucursal explícita del rubro. El residual corporativo identificado queda sin repartir. La identidad aritmética no acredita una conciliación externa ni un presupuesto integral de {{ conciliacion.periodo|date:"Y" }}. Ausencia de líneas: desconocido; no aplicabilidad: {{ conciliacion.no_aplicabilidad|lower }}.</p>
+  <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-labelledby="gp-fondos-caption">
+    <table><caption id="gp-fondos-caption">Presupuesto por fondo · CAPEX separado del gasto · MXN</caption>
+      <thead><tr><th scope="col">Fondo / cobertura</th><th scope="col">Origen empresa</th><th scope="col">Directo todas</th><th scope="col">Directo seleccionado</th><th scope="col">Directo otras</th><th scope="col">Residual corporativo</th><th scope="col">Δ identidad</th><th scope="col">Subtotal ER / Δ ERP</th></tr></thead>
+      <tbody>{% for f in conciliacion.fondos %}<tr>
+        <th scope="row">{{ f.nombre }}<br>{% if f.lineas %}{{ f.lineas }} líneas · parcial{% else %}Sin líneas sumables{% endif %}</th>
+        <td>{% if f.origen is not None %}{{ f.origen|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+        <td>{% if f.directo_todas is not None %}{{ f.directo_todas|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+        <td>{% if f.directo_seleccionado is not None %}{{ f.directo_seleccionado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+        <td>{% if f.directo_otras is not None %}{{ f.directo_otras|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+        <td>{% if f.residual is not None %}{{ f.residual|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+        <td>{% if f.diferencia_control is not None %}{{ f.diferencia_control|floatformat:2|intcomma }}{% else %}No calculable{% endif %}</td>
+        <td>{% if f.presupuesto_erp is not None %}{{ f.presupuesto_erp|floatformat:2|intcomma }} / {{ f.diferencia_erp|floatformat:2|intcomma }}{% else %}Sin líneas ER{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <p>Δ identidad = origen − directo todas − residual. Δ ERP = origen sumable aquí − subtotal del Estado de resultados. Una exclusión adicional deja su diferencia visible. Diferencia contra fuente externa: pendiente de correspondencia revisada; no calculable.</p>
+  <details><summary>Revisar reales y diferencias con Estado de resultados</summary>
+    <p>Subtotal con fuente registrada no certifica vigencia ni completitud. Un importe retenido con aviso de fuente sin datos se conserva como observado y queda fuera del subtotal documentado de esta conciliación.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Reales por fondo y diferencias ERP">
+      <table><caption>Reales registrados de empresa · {{ conciliacion.periodo|date:"m/Y" }} · {{ conciliacion.version }}</caption>
+        <thead><tr><th scope="col">Fondo</th><th scope="col">Subtotal con fuente</th><th scope="col">Subtotal real ER</th><th scope="col">Δ real ERP</th><th scope="col">Cobertura</th></tr></thead>
+        <tbody>{% for f in conciliacion.fondos %}<tr><th scope="row">{{ f.nombre }}</th>
+          <td>{% if f.real_documentado is not None %}{{ f.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+          <td>{% if f.real_erp is not None %}{{ f.real_erp|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+          <td>{% if f.diferencia_real_erp is not None %}{{ f.diferencia_real_erp|floatformat:2|intcomma }}{% else %}No calculable{% endif %}</td>
+          <td>{{ f.reales_documentados }} con fuente · {{ f.reales_pendientes }} pendientes</td>
+        </tr>{% endfor %}</tbody>
+      </table>
+    </div>
+  </details>
+  <details><summary>Rastrear líneas sumables ({{ conciliacion.lineas|length }}) y exclusiones ({{ conciliacion.excluidas|length }})</summary>
+    <p>{{ conciliacion.clasificacion_costos }}. Los IDs de regla identifican reglas de consolidación; no son transacciones de origen.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Renglones de conciliación y fuentes">
+      <table><caption>Líneas ERP · {{ conciliacion.periodo|date:"m/Y" }} · {{ conciliacion.version }} · todos los centros</caption>
+        <thead><tr><th scope="col">Concepto / fuente</th><th scope="col">Área / centro</th><th scope="col">Presupuesto</th><th scope="col">Real observado</th><th scope="col">Estado / referencia</th></tr></thead>
+        <tbody>{% for l in conciliacion.lineas %}<tr>
+          <th scope="row">{{ l.concepto }}<br>LineaPresupuestoMensual #{{ l.id }} · rubro #{{ l.rubro_id }}</th>
+          <td>{{ l.area }}<br>{{ l.centro }}</td><td>{{ l.presupuesto|floatformat:2|intcomma }}</td>
+          <td>{% if l.real_observado is not None %}{{ l.real_observado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td>
+          <td>{{ l.estado_real }}<br>{{ l.fuente_real|default:"Sin fuente real" }}<br>{{ l.fuente_presupuesto|default:"Archivo de origen pendiente" }}<br>{{ l.referencia_presupuesto|default:"Hoja/celda/huella no acreditadas" }}<br>Actualizado {{ l.actualizado|date:"d/m/Y H:i" }}</td>
+        </tr>{% empty %}<tr><td colspan="5">Sin líneas sumables para este mes y versión.</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    {% if conciliacion.excluidas %}<ul>{% for l in conciliacion.excluidas %}<li>Línea #{{ l.id }} · {{ l.concepto }} · {{ l.area }} · {{ l.centro }}: {{ l.presupuesto|floatformat:2|intcomma }} MXN · {{ l.motivo }}. No sumable.{% for r in l.reglas %} Regla #{{ r.id }} · {{ r.modo }} · {{ r.clave_fuente|default:"sin clave" }}.{% endfor %}</li>{% endfor %}</ul>{% endif %}
+  </details>
+</section>
