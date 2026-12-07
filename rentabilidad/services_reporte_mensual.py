@@ -136,7 +136,7 @@ def _rentabilidad_por_mes(desde: date, hasta: date, sucursal_id: int | None,
                 mes[sid] = {"nombre": fila["nombre"], "ingresos": fila["ventas"],
                             "nomina": nominas.get(sid),
                             "utilidad": fila["utilidad"], "central_registrado": None,
-                            "alcance": "REPARTO_CONCILIADO", "etapa": fila["etapa"],
+                            "alcance": "REPARTO_PARCIAL" if periodo.month in cierre.get("parciales", []) else "REPARTO_CONCILIADO", "etapa": fila["etapa"],
                             "financiero": _detalle_financiero(fila)}
             continue
         for row in registros_del_mes(periodo):
@@ -221,6 +221,8 @@ def _fila_mes(periodo: date, rent_mes: dict, he_mes: dict) -> dict:
     nomina_total = nomina
 
     alcance = "REPARTO_CONCILIADO" if rent_mes and all(s.get("alcance") == "REPARTO_CONCILIADO" for s in rent_mes.values()) else "RESULTADO_PARCIAL_SUCURSAL"
+    if any(s.get("alcance") == "REPARTO_PARCIAL" for s in rent_mes.values()):
+        alcance = "REPARTO_PARCIAL"
     if not rent_mes:
         alcance = "SIN_DATOS"
     central = next((s.get("central_registrado") for s in rent_mes.values()), None)
@@ -338,7 +340,7 @@ def build_reporte_mensual_consolidado(
         }
         filas.append(fila)
 
-    completas = [f for f in filas if f["financiero"] is not None]
+    completas = [f for f in filas if f["financiero"] is not None and f["alcance"] != "REPARTO_PARCIAL"]
     ventas_cierre = sum((f["ingresos"] for f in completas), Decimal("0"))
     financiero_total = _sumar_financiero([f["financiero"] for f in completas], ventas_cierre)
     if financiero_total:
@@ -414,5 +416,5 @@ def reporte_a_json(reporte: dict) -> dict:
         "filas": filas,
         "totales": {k: _num(v) for k, v in reporte["totales"].items()},
         "alcance": "POR_PERIODO",
-        "nota": "utilidad_neta es un alias legado: consultar alcance por mes. REPARTO_CONCILIADO incluye costos centrales asignados; RESULTADO_PARCIAL_SUCURSAL los excluye. Las horas extra son informativas y no se suman otra vez a nómina.",
+        "nota": "utilidad_neta es un alias legado: consultar alcance por mes. REPARTO_CONCILIADO incluye costos centrales asignados; REPARTO_PARCIAL es subtotal con importes pendientes y se excluye del total cerrado; RESULTADO_PARCIAL_SUCURSAL excluye costos centrales. Las horas extra son informativas y no se suman otra vez a nómina.",
     }

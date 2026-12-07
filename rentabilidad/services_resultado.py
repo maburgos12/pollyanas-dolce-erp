@@ -281,4 +281,5 @@ def resumen_cierre_mensual(cierre, periodo, sucursal_id=None):
             fila['punto_equilibrio'] = (fila['gasto_fijo_escenario'] * fila['ventas'] / contribucion).quantize(Decimal('.01'))
             fila['diferencia_pe'] = fila['ventas'] - fila['punto_equilibrio']
     return {"filas": filas, "total": total, "errores": cierre["errores"], "periodo": periodo,
-            "sucursal_id": sucursal_id}
+            "sucursal_id": sucursal_id, "parcial": periodo.month in cierre.get("parciales", []),
+            "reparto_parcial": bool(cierre.get("parciales"))}

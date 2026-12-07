@@ -2,6 +2,7 @@
 {% if errores %}
 <section class="rent-panel" role="alert"><h2>No se puede conciliar el cierre</h2><ul>{% for error in errores %}<li>{{ error }}</li>{% endfor %}</ul></section>
 {% else %}
+{% if parcial %}<p role="status"><strong>Parcial · subtotal documentado.</strong> Hay importes pendientes: los resultados y el punto de equilibrio son provisionales.</p>{% endif %}
 <section class="kpi-grid">
   <article class="kpi-card"><div class="kpi-label">Ventas totales</div><div class="kpi-value">${{ total.ventas|floatformat:2|intcomma }}</div><div class="kpi-note">{{ filas|length }} sucursales · base del Estado de resultados</div></article>
   <article class="kpi-card"><div class="kpi-label">Margen después de costos y producción</div><div class="kpi-value">{% if total.margen_pct is not None %}{{ total.margen_pct|floatformat:2 }}%{% else %}Sin ventas{% endif %}</div><div class="kpi-note">${{ total.margen|floatformat:2|intcomma }} · reparto autorizado</div></article>
@@ -13,7 +14,7 @@
   <div class="summary-grid">
     <article class="mini-metric"><span>Mayor resultado asignado</span><strong>{{ mayor_resultado.nombre|default:"Sin movimientos" }}</strong>{% if mayor_resultado %}<div class="muted">${{ mayor_resultado.utilidad|floatformat:2|intcomma }}</div>{% endif %}</article>
     <article class="mini-metric"><span>Menor resultado asignado</span><strong>{{ menor_resultado.nombre|default:"Sin movimientos" }}</strong>{% if menor_resultado %}<div class="muted">${{ menor_resultado.utilidad|floatformat:2|intcomma }} · {{ menor_resultado.etapa }}</div>{% endif %}</article>
-    <article class="mini-metric"><span>Informes</span><p><a href="{% url 'rentabilidad_reporte_mensual' %}?hasta={{ periodo|date:'Y-m' }}">Informe mensual</a></p><p><a href="{% url 'rentabilidad_dashboard' %}?export=reparto">Descargar detalle enero–septiembre CSV</a></p>{% if sucursal_id %}<p><a href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}">Ver todas las sucursales</a></p>{% endif %}</article>
+    <article class="mini-metric"><span>Informes</span><p><a href="{% url 'rentabilidad_reporte_mensual' %}?hasta={{ periodo|date:'Y-m' }}">Informe mensual</a></p>{% if not reparto_parcial %}<p><a href="{% url 'rentabilidad_dashboard' %}?export=reparto">Descargar detalle enero–septiembre CSV</a></p>{% else %}<p>Acumulado parcial · descarga no disponible hasta completar los importes pendientes.</p>{% endif %}{% if sucursal_id %}<p><a href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}">Ver todas las sucursales</a></p>{% endif %}</article>
   </div>
 </section>
 {% if active_tab == 'diagnostico' %}
@@ -37,7 +38,7 @@
 </section>
 {% endif %}
 <section class="rent-panel">
-  <div class="panel-head"><div><h2>Tabla auditable</h2><p>Detalle por sucursal con los fondos del cierre conciliado. Pesos MXN, incluidos los impuestos de sus fuentes.</p></div></div>
+  <div class="panel-head"><div><h2>Tabla auditable</h2><p>Detalle por sucursal con los fondos del reparto registrado. Pesos MXN, incluidos los impuestos de sus fuentes.</p></div></div>
   <div class="table-wrap"><table class="rent-table" id="cierre-table">
     <thead><tr><th class="col-branch">Sucursal</th><th class="num">Ventas</th><th class="num">Costos y producción</th><th class="num">Margen después de costos y producción</th><th class="num">Gastos operativos</th><th class="col-pe">Punto equilibrio</th><th class="num">Resultado operativo asignado</th><th class="col-ia">Diagnóstico</th></tr></thead>
     <tbody>{% for f in filas %}
@@ -81,5 +82,5 @@
   </table></div>
 </section>
 <p class="muted">Punto de equilibrio = gastos mantenidos al importe del mes ÷ (1 − costo variable ÷ ventas). Escenario aprobado: materiales, reventa, merma y combustible varían con las ventas; los demás gastos permanecen al nivel observado del mes. Incluye los fondos compartidos asignados y no representa el ahorro de cerrar una sucursal.</p>
-<p class="muted pd-u-20d43445e1">Fórmula: ventas − costos − producción − gastos directos − administración − logística = resultado operativo asignado. El cierre conciliado no certifica por sí solo la cobertura documental de todos los gastos; la pestaña Gastos conserva esa revisión.</p>
+<p class="muted pd-u-20d43445e1">Fórmula: ventas − costos − producción − gastos directos − administración − logística = resultado operativo asignado. El reparto registrado no certifica por sí solo la cobertura documental de todos los gastos; la pestaña Gastos conserva esa revisión.</p>
 {% endif %}
