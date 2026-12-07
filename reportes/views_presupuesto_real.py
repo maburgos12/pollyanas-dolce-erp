@@ -1399,6 +1399,8 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         reparto = reparto_historico(buckets, lineas)
     if request.GET.get("export") == "reparto":
         from .services_reparto_historico import exportar_reparto
+        if reparto and reparto.get("parciales"):
+            return HttpResponse("Reparto parcial: subtotal documentado; descarga no disponible.", status=409)
         return exportar_reparto(reparto)
 
     return render(request, "reportes/estado_resultados.html", {

@@ -14,12 +14,13 @@
 <nav aria-label="Informes de rentabilidad">
 <a href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}">Todas las sucursales</a>
 <a href="{% url 'rentabilidad_dashboard' %}?tab=reparto">Acumulado enero–septiembre</a>
-<a href="{% url 'rentabilidad_dashboard' %}?export=reparto">Descargar detalle enero–septiembre CSV</a>
+{% if not reparto_parcial and not errores %}<a href="{% url 'rentabilidad_dashboard' %}?export=reparto">Descargar detalle enero–septiembre CSV</a>{% endif %}
 <a href="{% url 'rentabilidad_reporte_mensual' %}?hasta={{ periodo|date:'Y-m' }}">Informe mensual</a>
 </nav>
 {% if errores %}
 <h2>No se puede conciliar el cierre</h2><ul>{% for error in errores %}<li>{{ error }}</li>{% endfor %}</ul>
 {% else %}
+{% if parcial %}<p role="status"><strong>Parcial · subtotal documentado.</strong> Hay importes pendientes; el resultado es provisional.</p>{% endif %}
 <p>Resultado del cierre registrado, con el reparto autorizado por participación en ventas. Los gastos directos se conservan en su sucursal; costos, producción, administración y logística se distribuyen una sola vez.</p>
 <div class="resumen"><strong>Resultado operativo asignado: ${{ total.utilidad|floatformat:2|intcomma }}</strong>{% if total.utilidad_pct is not None %} · {{ total.utilidad_pct|floatformat:2 }}% de las ventas{% endif %}</div>
 <div class="table-responsive" role="region" aria-label="Resultado mensual por sucursal" tabindex="0">

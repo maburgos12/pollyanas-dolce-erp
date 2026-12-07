@@ -38,7 +38,7 @@
 
     <div class="source-strip">
       {% if cierre_conciliado %}
-      <article class="source-chip {% if not errores %}is-ok{% else %}is-warn{% endif %}"><span>Cierre registrado</span><strong>{% if errores %}Por conciliar{% else %}Conciliado{% endif %}</strong></article>
+      <article class="source-chip {% if not errores and not parcial %}is-ok{% else %}is-warn{% endif %}"><span>Cierre registrado</span><strong>{% if errores %}Por conciliar{% elif parcial %}Parcial · subtotal documentado{% else %}Conciliado{% endif %}</strong></article>
       <article class="source-chip"><span>Periodo</span><strong>{{ periodo|date:"F Y" }}</strong></article>
       <article class="source-chip"><span>Sucursales del mes</span><strong>{{ filas|length }}</strong></article>
       <article class="source-chip"><span>Base del resultado</span><strong>Reparto autorizado</strong></article>
