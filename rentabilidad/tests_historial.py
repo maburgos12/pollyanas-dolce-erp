@@ -166,7 +166,7 @@ class HistorialTests(TestCase):
                 lambda e: e.base.update(periodo='2026-02-31'),
                 lambda e: e.base['filas'][0].update(cantidad=3.0),
                 lambda e: e.base['filas'][0].update(venta_neta='NaN'),
-                lambda e: e.base['filas'][0].update(producto='x'*251),
+                lambda e: e.base['filas'][0].update(producto='x'*256),
                 lambda e: e.resultado.update(venta1='999'),
                 lambda e: e.hipotesis.update(extra='x'),
                 lambda e: e.base.update(alcance='x'*2000001)):

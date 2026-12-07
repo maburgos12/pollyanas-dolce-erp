@@ -238,3 +238,17 @@ class EscenariosTests(TestCase):
         nueva = self.base()
         self.assertEqual({f['clave'] for f in nueva['filas']}, claves)
         self.assertNotEqual(nueva['fingerprint'], base['fingerprint'])
+
+    def test_historial_conserva_nombre_point_de_255_caracteres(self):
+        import uuid
+        from django.core import signing
+        from .services_historial import guardar_escenario, reproducir
+        self.producto.name = 'P' * 255
+        self.producto.save(update_fields=['name'])
+        base = self.base(sucursal_id=self.sucursal.pk)
+        escenario = guardar_escenario(self.user, dict(nombre='Nombre completo', intento=uuid.uuid4(),
+            periodo=self.periodo, sucursal_id=self.sucursal.pk, version='ORIGINAL', anterior_id=None,
+            filas=[base['filas'][0]['clave']], precio_pct=D('0'), volumen_pct=D('0'),
+            huella=signing.dumps(base['fingerprint'], salt='rentabilidad-escenario')))
+        self.assertEqual(escenario.base['filas'][0]['producto'], self.producto.name)
+        self.assertEqual(reproducir(escenario)['venta1'], D('950'))

@@ -117,7 +117,7 @@ def validar_base(base):
         for k in ('sucursal_id','producto_id','receta_id'):
             _entero(f[k], nullable=k in ('receta_id','producto_id','product_id'))
         for k in ('sucursal','producto','sku','origen'):
-            _texto(f[k], 250)
+            _texto(f[k], 255 if k == 'producto' else 250)
         if f['simulable'] is not True or _decimal(f['cantidad']) <= 0 or _decimal(f['venta_neta']) < 0:
             raise ValidationError('La fila carece de cantidad y venta comparables.')
         if not inicio <= _fecha(f['corte']) <= fin:
