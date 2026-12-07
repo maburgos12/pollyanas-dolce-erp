@@ -93,6 +93,9 @@ def gestion_precios(request):
     if sucursal_id:
         back_filters['sucursal'] = sucursal_id
     context.update(base=base, form=form, huella=huella,
+        enlace_referencia=(reverse('rentabilidad_referencia_presupuesto')+'?'+urlencode({
+            'ejercicio':periodo.year,'mes':periodo.month,'version':data['version'],
+            **({'sucursal':sucursal_id} if sucursal_id else {})})),
         conciliacion=leer_conciliacion(periodo, data['version'], sucursal_id),
         volver=reverse('rentabilidad_dashboard') + '?' + urlencode(back_filters),
         enlace_resultados=(reverse('reportes:estado_resultados') + '?' +

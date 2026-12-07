@@ -30,6 +30,7 @@
     <p><strong>Residual y diferencia: no calculables.</strong> Para el resultado económico completo falta una regla conciliada. La sección siguiente muestra únicamente identidad de líneas ERP y residual corporativo identificado, sin reparto. {% if enlace_resultados %}<a href="{{ enlace_resultados }}">Consultar Estado de resultados del ejercicio y versión</a> (según permisos existentes).{% endif %}</p>
   </section>
   {% include 'rentabilidad/_conciliacion_fuentes.html' %}
+  <p><a href="{{ enlace_referencia }}">Consultar referencia presupuestaria del mismo ejercicio y versión</a>. Conserva los agregados del Consolidado tras revisión explícita, con sus controles y diferencias pendientes.</p>
   <section aria-labelledby="gp-base">
     <h2 id="gp-base">Base real de ventas</h2>
     <p>Rango solicitado: {{ base.periodo|date:"d/m/Y" }}–{{ base.hasta|date:"d/m/Y" }}. Se conserva la sucursal histórica y cada SKU/presentación. Tener ventas observadas no acredita todos los días, canales o sucursales del mes.</p>
