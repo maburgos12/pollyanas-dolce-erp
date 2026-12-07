@@ -35,4 +35,8 @@
 @media (prefers-reduced-motion: reduce) { .gestion-precios *, .gestion-precios *::before, .gestion-precios *::after { animation: none !important; transition: none !important; } }
 .gestion-precios textarea { width: 100%; min-height: 100px; font: inherit; padding: .65rem; border: 1px solid #9e8793; border-radius: 6px; }
 .gestion-precios .gp-huella { overflow-wrap: anywhere; }
+.main-content[data-hallmark-scope="erp"] .referencia-presupuesto .gp-scroll { max-block-size: 34rem; overflow: auto; }
+.referencia-presupuesto .gp-scroll table { border-collapse: separate; border-spacing: 0; overflow: visible; }
+.referencia-presupuesto thead { position: sticky; top: 0; z-index: 2; }
+.referencia-presupuesto tbody th { position: sticky; left: 0; background: #fff; }
 @media (max-width: 600px) { .gestion-precios input, .gestion-precios select, .gestion-precios textarea { font-size: 16px; } }

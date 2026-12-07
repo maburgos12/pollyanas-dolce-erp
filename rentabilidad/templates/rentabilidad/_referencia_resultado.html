@@ -1,0 +1,62 @@
+{% load humanize %}
+<section id="referencia-resultado" aria-labelledby="referencia-titulo">
+  <h2 id="referencia-titulo">{% if referencia %}Referencia seleccionada{% elif documento %}Vista previa · pendiente de conservar{% else %}Selecciona una referencia{% endif %}</h2>
+  <p data-referencia-obsoleta hidden role="status">Esta vista previa corresponde al archivo anterior. Previsualiza el archivo seleccionado antes de conservar una referencia.</p>
+  {% include 'rentabilidad/_referencia_recibo.html' %}
+  {% if documento %}
+    {% if not referencia %}<p class="gp-huella">{{ documento.propietario }} · {{ documento.contrato }}<br>SHA256 {{ documento.sha256 }}</p>{% endif %}
+    <p><strong>{{ detalle.controles|length }} controles aritméticos conciliados.</strong> Tolerancia máxima 0.01 MXN; mayor diferencia de caches {{ detalle.max_diferencia|floatformat:10 }} MXN. Se conserva precisión de origen y se redondea sólo la presentación. El anual de GENERAL129 suma los meses redondeados según la fuente.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Doce meses de empresa">
+      <table><caption>Presupuesto de origen · doce meses · MXN</caption>
+        <thead><tr><th scope="col">Mes</th><th scope="col">Ingresos</th><th scope="col">Consumo y merma</th><th scope="col">Egresos base</th><th scope="col">Saldo tras ISR e inversión</th><th scope="col">Principal · caja</th><th scope="col">Flujo después de deuda</th></tr></thead>
+        <tbody>{% for mes in detalle.meses %}<tr><th scope="row">{{ mes.nombre }}</th>{% for fila in mes.filas %}<td>${{ fila.monto|floatformat:2|intcomma }}<br><small>{{ fila.celda }}</small></td>{% endfor %}</tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <h3>Puente financiero del propietario · {{ mes_seleccionado.nombre }}</h3>
+    <p>Clasificación del presupuesto de origen. El resultado operativo se presenta antes de depreciación; la fuente no certifica costo vendido, IVA uniforme ni utilidad fiscal. Inversión y principal se separan del gasto.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Puente financiero del mes">
+      <table><caption>Operación, provisión de ISR, inversión y deuda · MXN</caption>
+        <thead><tr><th scope="col">Concepto de origen</th><th scope="col">Presupuesto</th><th scope="col">Referencia</th></tr></thead>
+        <tbody>{% for fila in mes_seleccionado.puente %}<tr><th scope="row">{{ fila.nombre }}</th><td>${{ fila.monto|floatformat:2|intcomma }}</td><td>{{ fila.celda }}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <details><summary>Consultar anual guardado de origen</summary>
+      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Anual guardado de origen"><table><caption>Puente anual de origen · MXN</caption>
+        <thead><tr><th scope="col">Concepto</th><th scope="col">Presupuesto anual</th><th scope="col">Referencia</th></tr></thead>
+        <tbody>{% for fila in detalle.anual.puente %}<tr><th scope="row">{{ fila.nombre }}</th><td>${{ fila.monto|floatformat:2|intcomma }}</td><td>{{ fila.celda }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% for centro in detalle.anual.centros %}<details><summary>{{ centro.nombre }} · Anual de origen · {{ centro.estado }}</summary>
+        <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Presupuesto anual de {{ centro.nombre }}"><table><caption>{{ centro.nombre }} · Anual de origen · MXN</caption>
+          <thead><tr><th scope="col">Concepto</th><th scope="col">Presupuesto anual</th><th scope="col">Celda de origen</th></tr></thead>
+          <tbody>{% for fila in centro.filas %}<tr><th scope="row">{{ fila.nombre }}</th><td>${{ fila.monto|floatformat:2|intcomma }}</td><td>{{ fila.celda }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </details>{% endfor %}
+    </details>
+    <h3>Presupuesto de origen frente al ERP · {{ mes_seleccionado.nombre }}</h3>
+    <p>Sin equivalencia revisada se conservan los importes lado a lado y la diferencia desconocida. Ninguna coincidencia numérica acredita cobertura o identidad. El ERP usa el mismo ejercicio, mes y versión; las variaciones reales se consultan en Gestión de precios.</p>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Fuente y ERP sin equivalencias supuestas"><table><caption>Comparación de empresa · {{ periodo|date:"m/Y" }} · {{ ambito.version }} · MXN</caption>
+      <thead><tr><th scope="col">Concepto</th><th scope="col">Fuente</th><th scope="col">Presupuesto ERP</th><th scope="col">Diferencia</th><th scope="col">Cobertura y motivo</th></tr></thead>
+      <tbody>{% for fila in comparacion %}<tr><th scope="row">{{ fila.nombre }}</th><td>${{ fila.fuente|floatformat:2|intcomma }}<br>{{ fila.celda }}</td><td>{% if fila.erp is not None %}${{ fila.erp|floatformat:2|intcomma }}{% else %}Sin fuente ERP{% endif %}</td><td>{% if fila.diferencia is not None %}${{ fila.diferencia|floatformat:2|intcomma }}{% else %}Desconocida{% endif %}</td><td>{{ fila.estado }} · {{ fila.cobertura }}<br>{{ fila.motivo }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <h3>Fondos y conservación del reparto · {{ mes_seleccionado.nombre }}</h3>
+    <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Origen, asignación y residual del reparto"><table><caption>Origen = asignación de once centros + residual explícito · MXN</caption>
+      <thead><tr><th scope="col">Fondo de origen</th><th scope="col">Importe origen</th><th scope="col">Asignado en la fuente</th><th scope="col">Residual</th><th scope="col">Referencias</th></tr></thead>
+      <tbody>{% for fondo in mes_seleccionado.fondos %}<tr><th scope="row">{{ fondo.nombre }}</th><td>${{ fondo.origen|floatformat:2|intcomma }}</td><td>${{ fondo.asignado|floatformat:2|intcomma }}</td><td>${{ fondo.residual|floatformat:2|intcomma }}</td><td>{{ fondo.celda }}<br>{{ fondo.celda_residual }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <h3>Once centros del presupuesto · {{ mes_seleccionado.nombre }}</h3>
+    <p>No se asignaron IDs de sucursal por etiqueta. Otros centrales no equivale a Administración pura. Fondos, componentes y totales son vistas del mismo presupuesto y no se suman entre sí.</p>
+    {% for centro in mes_seleccionado.centros %}<details><summary>{{ centro.nombre }} · {{ centro.estado }}</summary>
+      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Presupuesto de {{ centro.nombre }}"><table><caption>{{ centro.nombre }} · {{ mes_seleccionado.nombre }} · MXN</caption>
+        <thead><tr><th scope="col">Concepto</th><th scope="col">Presupuesto</th><th scope="col">Celda de origen</th></tr></thead>
+        <tbody>{% for fila in centro.filas %}<tr><th scope="row">{{ fila.nombre }}</th><td>${{ fila.monto|floatformat:2|intcomma }}</td><td>{{ fila.celda }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </details>{% endfor %}
+  {% else %}<p>No se eligió otra revisión automáticamente. Selecciona una referencia del mismo ejercicio y versión o previsualiza un Consolidado acreditado.</p>{% endif %}
+  {% if confirmar_form %}
+    <form method="post" action="{{ accion_url }}" data-async-action data-capture-snapshot="true" data-referencia-confirmacion>
+      {% csrf_token %}{{ confirmar_form.non_field_errors }}{{ confirmar_form.token }}{{ confirmar_form.token.errors }}
+      <p>{{ confirmar_form.confirmar }} {{ confirmar_form.confirmar.label_tag }}{{ confirmar_form.confirmar.errors }}</p>
+      <button type="submit" name="accion" value="confirmar" data-pending-label="Guardando…">Conservar referencia agregada</button>
+    </form>
+  {% endif %}
+</section>

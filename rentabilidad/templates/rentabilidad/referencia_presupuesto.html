@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Referencia presupuestaria · Rentabilidad{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}
+<div class="gestion-precios referencia-presupuesto module-shell">
+  <header><a href="{{ volver|default:'/rentabilidad/gestion-precios/' }}">← Volver a Gestión de precios</a>
+    <h1>Referencia presupuestaria</h1>
+    <p>Consulta el presupuesto de origen y su reparto, con referencia verificable por archivo. Sus controles aritméticos se revisan aparte de las diferencias contra ERP y de las variaciones reales.</p>
+  </header>
+  <form method="get" class="gp-filtros" aria-label="Periodo y referencia">
+    {% for field in filtros %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+    <div><label for="referencia-seleccionada">Referencia del ejercicio y versión</label>
+      <select id="referencia-seleccionada" name="referencia"><option value="">Selecciona una referencia</option>
+        {% for r in referencias %}<option value="{{ r.pk }}"{% if referencia.pk == r.pk %} selected{% endif %}>#{{ r.pk }} · {{ r.creado_en|date:"d/m/Y H:i" }} · {{ r.sha256|slice:':12' }}</option>{% endfor %}
+      </select></div>
+    <button type="submit">Consultar referencia</button>
+  </form>
+  {% if filtros.errors %}<p role="alert">Revisa los filtros. No se sustituyó otro ejercicio ni versión.</p>{% else %}
+    <p>{{ periodo|date:"m/Y" }} · {{ ambito.version }}. Comparación de empresa; las etiquetas de los once centros requieren equivalencias revisadas con ERP. La sucursal del contexto se conserva para volver.</p>
+    {% if can_manage %}
+    <section aria-labelledby="referencia-carga"><h2 id="referencia-carga">Revisar otro archivo</h2>
+      <p id="referencia-ayuda">Diseño acreditado: Consolidado 2027, hasta 8 MB. Sólo valores guardados y agregados permitidos; no se conserva el libro ni se recalculan sus fórmulas. La vista previa no crea una referencia.</p>
+      <form method="post" enctype="multipart/form-data" action="{{ accion_url }}" data-async-action data-capture-snapshot="true" data-referencia-preview>
+        {% csrf_token %}{{ archivo_form.non_field_errors }}
+        <div>{{ archivo_form.archivo.label_tag }}{{ archivo_form.archivo }}{{ archivo_form.archivo.errors }}</div>
+        <button type="submit" name="accion" value="previsualizar" data-pending-label="Procesando…">Previsualizar agregados</button>
+      </form>
+    </section>{% endif %}
+    {% include 'rentabilidad/_referencia_resultado.html' %}
+  {% endif %}
+</div>
+{% endblock %}
+{% block extra_js %}<script src="{% static 'js/rentabilidad_historial.js' %}" defer></script>{% endblock %}

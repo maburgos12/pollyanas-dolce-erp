@@ -1,5 +1,9 @@
 # Cobertura de acciones sin perder contexto
 
+### Rentabilidad · referencia presupuestaria (6 de diciembre de 2026)
+
+Previsualizar XLSX y conservar sólo sus agregados usa `data-async-action`, toast global y bloqueo exclusivo del botón enviado. Preview no escribe; confirmación firmada por autor y ámbito, con vencimiento, preserva el intento y devuelve el mismo recibo al reintentar. Los errores async conservan archivo y confirmación, sin reemplazar formularios. Cambiar el archivo invalida la confirmación anterior, incluso si su respuesta de preview llega después del cambio. POST tradicional vuelve a `#referencia-resultado`; el navegador requiere volver a seleccionar el archivo tras error tradicional. GET no escribe ni elige otra revisión/año/versión. Pruebas: `rentabilidad.tests_referencia_presupuesto`; QA local en Chrome y WebKit móvil emulado verificó recuperación entre sesiones, reintento sin duplicación, invalidación de vista previa y desplazamiento de tablas. Evidencia externa en la tarea `rentabilidad-conciliacion-fuentes-2027`. Producción e iPhone físico pendientes.
+
 ### RRHH · lista de raya como soporte (3 de diciembre de 2026)
 
 Guardar soporte y cotejar en Nómina usa `data-async-action`, toast global, bloqueo del botón y snapshot del intento en memoria. Los errores JSON conservan el archivo y permiten reintentar; el servidor deduplica por periodo/hash. El éxito vuelve a `#soportes-lista-raya` con recibo, fecha y descarga privada. El POST tradicional usa el mismo servicio y retorna al ancla estable. No aplica ajustes a nómina ni confirma pagos. La importación tradicional de líneas conserva su flujo y rechaza reemplazar nómina fiscal. Validación y alcance de navegador se registran fuera del repositorio en la tarea `rrhh-lista-raya-cotejo-sat-20261203`.
