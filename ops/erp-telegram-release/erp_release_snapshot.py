@@ -138,7 +138,8 @@ def inspect_nodes(app, nodes, *, deadline):
     replies = {}
     for phase in PHASES:
         fresh(deadline)
-        inspector = app.control.inspect(destination=list(nodes), timeout=min(2.0, deadline - time.monotonic()))
+        # Solo workers cannot answer control commands while a task is executing.
+        inspector = app.control.inspect(destination=list(nodes), timeout=max(0.0, deadline - time.monotonic()))
         reply = getattr(inspector, phase)()
         fresh(deadline)
         require(isinstance(reply, dict) and set(reply) == set(nodes), 'Missing or extra addressed worker response')
