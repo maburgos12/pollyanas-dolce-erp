@@ -21,6 +21,7 @@
         </p>
       </div>
       <div class="rent-actions">
+        <a class="btn-analizar-todo" href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ periodo|date:'Y' }}&amp;mes={{ periodo|date:'n' }}{% if sucursal_id %}&amp;sucursal={{ sucursal_id }}{% endif %}">Gestión de precios · fuentes y simulación</a>
         <div class="periodo-select">
           <span id="periodo-label">Periodo</span>
           <select id="periodo-select" aria-labelledby="periodo-label" data-native-select="true">

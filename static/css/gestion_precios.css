@@ -1,0 +1,35 @@
+.gestion-precios { color: #20151a; max-width: 1440px; margin: auto; min-width: 0; }
+.gestion-precios h1 { font: 700 1.8rem/1.2 "Nunito", sans-serif; margin: 1rem 0; }
+.gestion-precios h2 { font-size: 1.25rem; margin: 0 0 .75rem; }
+.gestion-precios h3 { font-size: 1.05rem; }
+.gestion-precios p { max-width: 82ch; line-height: 1.6; }
+.gestion-precios a { color: #7b1947; text-decoration: underline; }
+.gestion-precios section { border-top: 1px solid #decbd5; margin-top: 1.75rem; padding-top: 1.5rem; }
+.gestion-precios .gp-filtros { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin: 1rem 0; }
+.gestion-precios .gp-filtros > div { flex: 1 1 190px; min-width: 0; }
+.gestion-precios label { display: block; font-weight: 700; margin-bottom: .35rem; }
+.gestion-precios input:not([type=checkbox]), .gestion-precios select { width: 100%; min-height: 44px; padding: .65rem; border: 1px solid #9e8793; border-radius: 6px; color: #20151a; background: #fff; font: inherit; }
+.gestion-precios button { min-height: 44px; padding: .65rem 1.1rem; border: 0; border-radius: 6px; background: #8b2252; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .gestion-precios button:hover { background: #541331; } }
+.gestion-precios button:active { background: #541331; }
+.gestion-precios :focus-visible { outline: 3px solid #245b8f; outline-offset: 3px; }
+.gestion-precios .gp-scroll { overflow-x: auto; max-width: 100%; margin: 1rem 0; }
+.gestion-precios table { border-collapse: collapse; width: 100%; font-size: .94rem; }
+.gestion-precios caption { text-align: left; padding-bottom: .75rem; font-weight: 700; }
+.gestion-precios th, .gestion-precios td { text-align: left; vertical-align: top; padding: .85rem; border-bottom: 1px solid #decbd5; min-width: 120px; overflow-wrap: anywhere; }
+.gestion-precios thead { background: #f9eef4; }
+.gestion-precios td { font-variant-numeric: tabular-nums; }
+.gestion-precios details { margin: 1.25rem 0; }
+.gestion-precios summary { cursor: pointer; min-height: 44px; padding: .65rem 0; font-weight: 700; }
+.gestion-precios fieldset { border: 1px solid #decbd5; border-radius: 8px; padding: 1rem; margin: 1rem 0; min-width: 0; }
+.gestion-precios legend { font-weight: 700; padding: 0 .35rem; width: auto; font-size: 1rem; }
+.gestion-precios #id_filas { max-height: 22rem; overflow-y: auto; }
+.gestion-precios #id_filas label { display: flex; gap: .75rem; align-items: center; min-height: 44px; font-weight: 400; margin: 0; padding: .35rem; }
+.gestion-precios input[type=checkbox] { width: 22px; height: 22px; flex: 0 0 auto; accent-color: #8b2252; }
+.gestion-precios .gp-aviso { border-left: 4px solid #8b2252; padding: 1rem; background: #f9eef4; margin: 1.5rem 0; }
+.gestion-precios .errorlist, .gestion-precios [role=alert] { color: #9c2118; }
+.gestion-precios .gp-resultados { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+.gestion-precios .gp-resultados > div { flex: 1 1 190px; }
+.gestion-precios dd { margin: .3rem 0; font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) { .gestion-precios .gp-filtros > div { flex-basis: 100%; } .gestion-precios button { width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .gestion-precios *, .gestion-precios *::before, .gestion-precios *::after { animation: none !important; transition: none !important; } }
