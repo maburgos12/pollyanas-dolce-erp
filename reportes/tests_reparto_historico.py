@@ -49,6 +49,7 @@ class RepartoHistoricoTests(TestCase):
         before = list(PointDailySale.objects.values())
         result = self.calculate()
         self.assertEqual(result['errores'], [])
+        self.assertEqual(result['parciales'], [])
         self.assertEqual(result['total'], D(79*9-1))
         for m in range(1,10):
             month=[r for r in result['detalle'] if r['mes']==m]
@@ -92,6 +93,20 @@ class RepartoHistoricoTests(TestCase):
         # Subtotal documentado: no se entrega como cifra cerrada.
         self.assertEqual(exportar_reparto(parcial).status_code, 409)
         self.client.force_login(self.user)
+        response = self.client.get('/rentabilidad/?periodo=2026-02')
+        self.assertContains(response, 'Parcial · subtotal documentado')
+        self.assertNotContains(response, '>Conciliado<', html=False)
+        self.assertTrue(response.context['filas'])
+        self.assertNotContains(response, '?export=reparto')
+        for url in ('/rentabilidad/?tab=reparto', '/reportes/estado-resultados/?year=2026'):
+            response = self.client.get(url)
+            self.assertContains(response, 'Acumulado parcial')
+            self.assertNotContains(response, 'export=reparto')
+        response = self.client.get('/rentabilidad/reporte-mensual/?hasta=2026-09')
+        fila = next(f for f in response.context['filas'] if f['periodo'] == date(2026, 2, 1))
+        self.assertEqual(fila['alcance'], 'REPARTO_PARCIAL')
+        self.assertIsNotNone(fila['financiero'])
+        self.assertEqual(response.context['reporte']['meses_con_cierre'], 8)
         for url in ('/reportes/estado-resultados/?year=2026&export=reparto',
                     '/rentabilidad/?export=reparto'):
             self.assertEqual(self.client.get(url).status_code, 409)
@@ -101,6 +116,7 @@ class RepartoHistoricoTests(TestCase):
         result = self.calculate()
         self.assertIn('Febrero', str(result['errores']))
         self.assertEqual(result['filas'], [])
+        self.assertEqual(result['parciales'], [])
 
     def test_sinaloa_preopening_preserves_expense_and_csv_stage(self):
         anterior = self.calculate()['total']
