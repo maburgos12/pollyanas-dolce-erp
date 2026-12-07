@@ -48,6 +48,8 @@ class RepartoParcialConsumidoresTests(TestCase):
                 self.assertContains(response, 'Parcial · subtotal documentado')
                 self.assertNotContains(response, '>Conciliado<', html=False)
                 self.assertNotContains(response, '?export=reparto')
+                self.assertNotContains(response, 'Ver reparto conciliado y descargar detalle')
+                self.assertContains(response, 'Ver reparto y detalle por sucursal')
                 self.assertContains(response, 'Bamoa')
             response = self.client.get('/rentabilidad/?periodo=2026-08')
             self.assertContains(response, '>Conciliado<', html=False)
