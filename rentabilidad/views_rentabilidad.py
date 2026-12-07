@@ -323,6 +323,9 @@ def dashboard_rentabilidad(request):
         buckets, _, lineas = leer_estado_resultados(2026, "ORIGINAL")
         reparto = reparto_historico(buckets, lineas)
         if request.GET.get("export") == "reparto":
+            if reparto.get("parciales"):
+                from django.http import HttpResponse
+                return HttpResponse("Reparto parcial: subtotal documentado; descarga no disponible.", status=409)
             return exportar_reparto(reparto)
         return render(request, "rentabilidad/reparto.html", {"reparto": reparto, "periodo": periodo})
     active_tab = request.GET.get("tab", "resumen")

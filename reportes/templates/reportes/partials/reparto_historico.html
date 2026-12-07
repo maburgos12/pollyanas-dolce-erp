@@ -7,17 +7,18 @@
   <p><strong>Reparto pendiente de conciliación.</strong> No se muestran utilidades parciales como un acumulado completo.</p>
   <ul>{% for error in reparto.errores %}<li>{{ error }}</li>{% endfor %}</ul>
   {% else %}
-  <p><strong>Total conciliado enero–septiembre: ${{ reparto.total|floatformat:2|intcomma }}</strong></p>
-  <p><a class="btn btn-secondary" href="{{ reparto_export_url|default:"?year=2026&version=ORIGINAL&export=reparto"|force_escape }}">Descargar detalle mensual CSV</a></p>
+  {% if reparto.parciales %}<p role="status"><strong>Parcial · subtotal documentado.</strong> Los meses señalados y los acumulados que los incluyen tienen importes pendientes; no son un cierre completo.</p>{% endif %}
+  <p><strong>{% if reparto.parciales %}Acumulado parcial{% else %}Total conciliado enero–septiembre{% endif %}: ${{ reparto.total|floatformat:2|intcomma }}</strong></p>
+  {% if not reparto.parciales %}<p><a class="btn btn-secondary" href="{{ reparto_export_url|default:"?year=2026&version=ORIGINAL&export=reparto"|force_escape }}">Descargar detalle mensual CSV</a></p>{% else %}<p>Descarga no disponible: completa los importes pendientes.</p>{% endif %}
   <div class="table-responsive" role="region" aria-label="Utilidad mensual asignada por sucursal" tabindex="0">
     <table class="table table-striped" id="reparto-table">
       <caption>Utilidad operativa asignada en pesos. — indica que no hay ventas ni gastos registrados en ese mes.</caption>
-      <thead><tr><th scope="col">Sucursal</th>{% for mes in reparto.meses %}<th scope="col">{{ mes }}</th>{% endfor %}<th scope="col">Acumulado</th><th scope="col">Margen</th></tr></thead>
+      <thead><tr><th scope="col">Sucursal</th>{% for mes in reparto.meses %}<th scope="col">{{ mes }}{% if forloop.counter in reparto.parciales %}<br><small>Parcial · subtotal documentado</small>{% endif %}</th>{% endfor %}<th scope="col">Acumulado{% if reparto.parciales %} parcial{% endif %}</th><th scope="col">Margen</th></tr></thead>
       <tbody>
       {% for fila in reparto.filas %}
       <tr><th scope="row">{{ fila.nombre }}{% if fila.previo %}<br><small>Incluye ${{ fila.previo|floatformat:2|intcomma }} registrados antes de abrir.</small>{% endif %}</th>
         {% for celda in fila.meses %}<td>{% if celda is not None %}<span title="{{ celda.etapa }}">${{ celda.importe|floatformat:2|intcomma }}</span>{% if celda.etapa != 'Operación' and celda.etapa != 'Operación histórica' %}<br><small>{{ celda.etapa }}</small>{% endif %}{% else %}—{% endif %}</td>{% endfor %}
-        <td><strong>${{ fila.utilidad|floatformat:2|intcomma }}</strong></td><td>{% if fila.margen is not None %}{{ fila.margen|floatformat:2 }}%{% else %}—{% endif %}</td>
+        <td><strong>${{ fila.utilidad|floatformat:2|intcomma }}</strong>{% if reparto.parciales %}<br><small>Acumulado parcial</small>{% endif %}</td><td>{% if fila.margen is not None %}{{ fila.margen|floatformat:2 }}%{% else %}—{% endif %}</td>
       </tr>
       {% endfor %}
       </tbody>
@@ -28,7 +29,7 @@
     <div class="table-responsive" role="region" aria-label="Detalle de fondos por mes y sucursal" tabindex="0">
       <table class="table table-striped">
         <thead><tr><th scope="col">Mes</th><th scope="col">Sucursal</th><th scope="col">Ventas</th><th scope="col">Gasto directo</th><th scope="col">Costos</th><th scope="col">Producción</th><th scope="col">Administración</th><th scope="col">Logística</th><th scope="col">Utilidad asignada</th></tr></thead>
-        <tbody>{% for fila in reparto.detalle %}<tr><td>{{ fila.mes_nombre }}</td><th scope="row">{{ fila.nombre }}</th><td>${{ fila.ventas|floatformat:2|intcomma }}</td><td>${{ fila.gasto_directo|floatformat:2|intcomma }}</td><td>${{ fila.costos|floatformat:2|intcomma }}</td><td>${{ fila.produccion|floatformat:2|intcomma }}</td><td>${{ fila.administracion|floatformat:2|intcomma }}</td><td>${{ fila.logistica|floatformat:2|intcomma }}</td><td>${{ fila.utilidad|floatformat:2|intcomma }}</td></tr>{% endfor %}</tbody>
+        <tbody>{% for fila in reparto.detalle %}<tr><td>{{ fila.mes_nombre }}{% if fila.mes in reparto.parciales %}<br><small>Parcial · subtotal documentado</small>{% endif %}</td><th scope="row">{{ fila.nombre }}</th><td>${{ fila.ventas|floatformat:2|intcomma }}</td><td>${{ fila.gasto_directo|floatformat:2|intcomma }}</td><td>${{ fila.costos|floatformat:2|intcomma }}</td><td>${{ fila.produccion|floatformat:2|intcomma }}</td><td>${{ fila.administracion|floatformat:2|intcomma }}</td><td>${{ fila.logistica|floatformat:2|intcomma }}</td><td>${{ fila.utilidad|floatformat:2|intcomma }}</td></tr>{% endfor %}</tbody>
       </table>
     </div>
   </details>

@@ -38,7 +38,7 @@
 
     <div class="source-strip">
       {% if cierre_conciliado %}
-      <article class="source-chip {% if not errores %}is-ok{% else %}is-warn{% endif %}"><span>Cierre registrado</span><strong>{% if errores %}Por conciliar{% else %}Conciliado{% endif %}</strong></article>
+      <article class="source-chip {% if not errores and not parcial %}is-ok{% else %}is-warn{% endif %}"><span>Cierre registrado</span><strong>{% if errores %}Por conciliar{% elif parcial %}Parcial · subtotal documentado{% else %}Conciliado{% endif %}</strong></article>
       <article class="source-chip"><span>Periodo</span><strong>{{ periodo|date:"F Y" }}</strong></article>
       <article class="source-chip"><span>Sucursales del mes</span><strong>{{ filas|length }}</strong></article>
       <article class="source-chip"><span>Base del resultado</span><strong>Reparto autorizado</strong></article>
@@ -64,9 +64,9 @@
   </section>
 
   <section class="rent-panel">
-    <h2>{% if cierre_conciliado %}Reparto conciliado{% else %}Referencia histórica{% endif %} · enero–septiembre 2026</h2>
+    <h2>{% if reparto_parcial %}Reparto parcial · subtotal documentado{% elif cierre_conciliado %}Reparto conciliado{% else %}Referencia histórica{% endif %} · enero–septiembre 2026</h2>
     <p>Utilidad por sucursal después de distribuir los fondos de costos, producción, administración y logística del Estado de resultados.</p>
-    <a class="btn btn-secondary" href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}&amp;tab=reparto">Ver reparto conciliado y descargar detalle</a>
+    <a class="btn btn-secondary" href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}&amp;tab=reparto">Ver reparto y detalle por sucursal</a>
     {% if not cierre_conciliado %}<p>La lectura del periodo seleccionado usa ventas sin impuestos y costos de productos vendidos. Los pendientes del mes aparecen abajo.</p>{% endif %}
   </section>
   {% if not cierre_conciliado %}{% include "reportes/partials/sales_confidence.html" %}{% endif %}
