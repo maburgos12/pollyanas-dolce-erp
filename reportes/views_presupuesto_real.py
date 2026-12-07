@@ -1253,22 +1253,31 @@ def presupuesto_real_liberar(request: HttpRequest) -> HttpResponse:
 
 
 
-def _er_fila(label: str, bucket, kind: str = "linea", area: str = "") -> dict[str, object]:
+def _er_fila(label: str, bucket, kind: str = "linea", area: str = "", hasta_mes: int = 12) -> dict[str, object]:
     meses = []
     anual_ppto = ZERO
     anual_real = ZERO
     hay_real = False
+    pendientes = 0
+    sin_fuente = 0
     for m in range(1, 13):
         celda = bucket[m]
         ppto = celda["ppto"]
-        real = celda["real"] if celda["con_real"] else None
+        pendiente = celda.get("pendientes", 0)
+        real = celda["real"] if celda["con_real"] and not pendiente else None
         anual_ppto += ppto
-        if real is not None:
-            anual_real += real
-            hay_real = True
+        if m <= hasta_mes:
+            pendientes += pendiente
+            sin_fuente += celda.get("sin_fuente", 0)
+            if celda["con_real"]:
+                anual_real += celda["real"]
+                hay_real = True
         meses.append({
             "ppto": ppto,
             "real": real,
+            "pendientes": pendiente,
+            "sin_fuente": celda.get("sin_fuente", 0),
+            "real_parcial": celda["real"] if celda["con_real"] and pendiente else None,
             "var": (real - ppto) if real is not None else None,
         })
     return {
@@ -1277,8 +1286,11 @@ def _er_fila(label: str, bucket, kind: str = "linea", area: str = "") -> dict[st
         "area": area,
         "meses": meses,
         "anual_ppto": anual_ppto,
-        "anual_real": anual_real if hay_real else None,
-        "anual_var": (anual_real - anual_ppto) if hay_real else None,
+        "anual_real": anual_real if hay_real and not pendientes else None,
+        "anual_var": (anual_real - anual_ppto) if hay_real and not pendientes and hasta_mes == 12 else None,
+        "pendientes": pendientes,
+        "sin_fuente": sin_fuente,
+        "anual_real_parcial": anual_real if hay_real and pendientes else None,
     }
 
 
@@ -1287,6 +1299,8 @@ def _er_resta(bucket_a, bucket_b) -> dict[int, dict[str, object]]:
     out = _er_bucket()
     for m in range(1, 13):
         out[m]["ppto"] = bucket_a[m]["ppto"] - bucket_b[m]["ppto"]
+        out[m]["sin_fuente"] = bucket_a[m].get("sin_fuente", 0) + bucket_b[m].get("sin_fuente", 0)
+        out[m]["pendientes"] = bucket_a[m].get("pendientes", 0) + bucket_b[m].get("pendientes", 0)
         if bucket_a[m]["con_real"]:
             real_b = bucket_b[m]["real"] if bucket_b[m]["con_real"] else ZERO
             out[m]["real"] = bucket_a[m]["real"] - real_b
@@ -1299,6 +1313,8 @@ def _er_suma(*buckets) -> dict[int, dict[str, object]]:
     for m in range(1, 13):
         for b in buckets:
             out[m]["ppto"] += b[m]["ppto"]
+            out[m]["pendientes"] += b[m].get("pendientes", 0)
+            out[m]["sin_fuente"] += b[m].get("sin_fuente", 0)
             if b[m]["con_real"]:
                 out[m]["real"] += b[m]["real"]
                 out[m]["con_real"] = True
@@ -1317,6 +1333,8 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     selected_version = normalize_version(request.GET.get("version"))
 
     buckets, detalle, lineas = leer_estado_resultados(selected_year, selected_version)
+    meses_con_ingresos = [m for m, celda in buckets["ingresos"].items() if celda["con_real"]]
+    hasta_mes_real = max(meses_con_ingresos, default=0)
     egreso_keys = {clave for clave, _ in _ER_AREAS_EGRESO}
 
     utilidad_bruta = _er_resta(buckets["ingresos"], buckets["costos"])
@@ -1326,17 +1344,17 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     resultado_final = _er_resta(utilidad_operativa, inversion_total)
 
     filas = [
-        _er_fila("Ingresos", buckets["ingresos"], area="resultados"),
-        _er_fila("Costos", buckets["costos"], area="resultados"),
-        _er_fila("Utilidad bruta", utilidad_bruta, kind="total"),
+        _er_fila("Ingresos", buckets["ingresos"], area="resultados", hasta_mes=hasta_mes_real),
+        _er_fila("Costos", buckets["costos"], area="resultados", hasta_mes=hasta_mes_real),
+        _er_fila("Utilidad bruta", utilidad_bruta, kind="total", hasta_mes=hasta_mes_real),
     ]
     filas.extend(
-        _er_fila(nombre, buckets[clave], area=clave) for clave, nombre in _ER_AREAS_EGRESO
+        _er_fila(nombre, buckets[clave], area=clave, hasta_mes=hasta_mes_real) for clave, nombre in _ER_AREAS_EGRESO
     )
-    filas.append(_er_fila("Utilidad operativa", utilidad_operativa, kind="total"))
-    filas.append(_er_fila("Inversión en proyectos (aperturas)", buckets["capex_proyectos"], area="capex"))
-    filas.append(_er_fila("Compras de equipo", buckets["capex_equipo"], area="capex"))
-    filas.append(_er_fila("Resultado final", resultado_final, kind="total"))
+    filas.append(_er_fila("Utilidad operativa", utilidad_operativa, kind="total", hasta_mes=hasta_mes_real))
+    filas.append(_er_fila("Inversión en proyectos (aperturas)", buckets["capex_proyectos"], area="capex", hasta_mes=hasta_mes_real))
+    filas.append(_er_fila("Compras de equipo", buckets["capex_equipo"], area="capex", hasta_mes=hasta_mes_real))
+    filas.append(_er_fila("Resultado final", resultado_final, kind="total", hasta_mes=hasta_mes_real))
 
     # ---- desglose por concepto (orden y nombres de los bloques del P&L) ----
     NOMBRES_GRUPO = {
@@ -1352,7 +1370,7 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     desglose = []
     for grupo in orden_grupos:
         conceptos = [
-            _er_fila(concepto, bucket)
+            _er_fila(concepto, bucket, hasta_mes=hasta_mes_real)
             for (g, concepto), bucket in detalle.items()
             if g == grupo
         ]
@@ -1368,9 +1386,9 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         "utilidad_operativa_real": por_label["Utilidad operativa"]["anual_real"],
         "resultado_final_real": por_label["Resultado final"]["anual_real"],
     }
-    if kpis["ingresos_real"]:
+    if kpis["ingresos_real"] and kpis["utilidad_operativa_real"] is not None:
         kpis["margen_operativo_pct"] = (
-            (kpis["utilidad_operativa_real"] or ZERO) / kpis["ingresos_real"] * 100
+            kpis["utilidad_operativa_real"] / kpis["ingresos_real"] * 100
         )
     else:
         kpis["margen_operativo_pct"] = None
@@ -1389,6 +1407,8 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         "reparto": reparto,
         "desglose": desglose,
         "kpis": kpis,
+        "hasta_mes_real": hasta_mes_real,
+        "corte_real_label": dict((m, name) for name, m in MONTH_COLUMNS).get(hasta_mes_real),
         "month_options": MONTH_COLUMNS,
         "selected_year": selected_year,
         "selected_version": selected_version,
