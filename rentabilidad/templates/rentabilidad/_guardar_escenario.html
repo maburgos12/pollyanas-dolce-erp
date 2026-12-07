@@ -1,0 +1,13 @@
+<div id="guardar-escenario">
+{% if guardar_form %}
+  <h3>Conservar esta alternativa</h3>
+  <p>Se guarda una sensibilidad parcial con las presentaciones seleccionadas. Guardar no valida la recomendación ni completa fuentes faltantes.</p>
+  <form method="post" action="{% url 'rentabilidad_guardar_escenario' %}#guardar-escenario" data-async-action aria-label="Guardar alternativa">
+    {% csrf_token %}
+    {% if guardar_form.errors %}<div role="alert">{{ guardar_form.non_field_errors }}{% for field in guardar_form %}{{ field.errors }}{% endfor %}</div>{% endif %}
+    {% for field in guardar_form %}{% if field.is_hidden %}{{ field }}{% else %}<p>{{ field.label_tag }}{{ field }}{{ field.errors }}</p>{% endif %}{% endfor %}
+    <button type="submit" data-loading-text="Guardando…">Guardar alternativa</button>
+  </form>
+{% endif %}
+{% include 'rentabilidad/_recibo_escenario.html' %}
+</div>

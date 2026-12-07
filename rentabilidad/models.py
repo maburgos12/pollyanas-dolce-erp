@@ -1,1 +1,2 @@
 from .models_rentabilidad import EstadoRentabilidad, SucursalRentabilidad
+from .models_historial import EscenarioRentabilidad, DecisionEscenarioRentabilidad

@@ -229,3 +229,12 @@ class EscenariosTests(TestCase):
             self.assertEqual({c['sucursal_id'] for c in filas}, {None, self.sucursal.pk})
             self.assertTrue(all(c['lineas'] == 0 and c['reales'] == 0 for c in filas))
         self.assertIn('inversión', next(c['nombre'] for c in base['cobertura'] if c['area'] == 'capex'))
+
+    def test_nombre_descriptivo_no_cambia_identidad_presentacion(self):
+        base = self.base()
+        claves = {f['clave'] for f in base['filas']}
+        self.producto.name = 'Etiqueta actualizada de la misma presentación'
+        self.producto.save(update_fields=['name'])
+        nueva = self.base()
+        self.assertEqual({f['clave'] for f in nueva['filas']}, claves)
+        self.assertNotEqual(nueva['fingerprint'], base['fingerprint'])

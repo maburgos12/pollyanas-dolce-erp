@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% load static %}
+{% block title %}Historial de alternativas · Rentabilidad{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}<div class="gestion-precios module-shell">
+<a href="{% url 'rentabilidad_historial' %}">← Historial de alternativas</a>
+<h1>Historial de alternativas</h1>
+{% include parcial %}
+</div>{% endblock %}
+
+{% block extra_js %}<script src="{% static 'js/rentabilidad_historial.js' %}" defer></script>{% endblock %}

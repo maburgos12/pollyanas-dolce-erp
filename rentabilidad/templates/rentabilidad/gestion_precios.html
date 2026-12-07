@@ -3,10 +3,11 @@
 {% block title %}Gestión de precios · Rentabilidad{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
 {% block content %}
-<div class="gestion-precios">
+<div class="gestion-precios module-shell">
   <header>
     <a href="{{ volver|default:'/rentabilidad/' }}">← Volver a Rentabilidad</a>
     <h1>Gestión de precios</h1>
+    <a href="{% url 'rentabilidad_historial' %}">Consultar historial de alternativas</a>
     <p>Consulta las fuentes del mes y compara cambios de precio y volumen sobre ventas reales. Ventas en MXN, netas de impuestos y descuentos según fuente.</p>
   </header>
   <form method="get" class="gp-filtros" aria-label="Periodo y alcance">
@@ -42,7 +43,7 @@
     <p>Rango solicitado: {{ base.periodo|date:"d/m/Y" }}–{{ base.hasta|date:"d/m/Y" }}. Se conserva la sucursal histórica y cada SKU/presentación. Tener ventas observadas no acredita todos los días, canales o sucursales del mes.</p>
     {% if base.filas %}
     <form method="post" id="simulacion">
-      {% csrf_token %}{{ form.huella }}
+      {% csrf_token %}{{ form.huella }}{{ form.intento }}
       {% if form.errors %}<div role="alert"><h3>Revisa la simulación</h3>{{ form.non_field_errors }}{% for field in form %}{% if field.errors %}<p>{{ field.label }}: {{ field.errors|striptags }}</p>{% endif %}{% endfor %}</div>{% endif %}
       <fieldset><legend>Selecciona las presentaciones existentes</legend>
         <p id="gp-seleccion">Se modifican únicamente las filas seleccionadas. El precio se calcula como venta neta ÷ cantidad del mismo lector; no es precio de lista Point.</p>
@@ -74,6 +75,7 @@
     <p>Unidades requeridas por presentación (no equivalen a lotes ni horas de capacidad):</p>
     <ul>{% for r in resultado.detalle %}<li>{% for f in base.filas %}{% if f.clave == r.clave %}{{ f.sucursal }} · {{ f.producto }} · {{ f.sku }}:{% endif %}{% endfor %} {{ r.cantidad0|floatformat:3 }} → {{ r.cantidad1|floatformat:3 }} unidades.</li>{% endfor %}</ul>
     <p>Δ ingresos no es utilidad ni recomendación de precio. La descomposición suma precio y volumen una vez; los centavos se redondean sólo para mostrar el resultado.</p>
+    {% if can_manage %}{% include 'rentabilidad/_guardar_escenario.html' %}{% endif %}
   </section>{% endif %}
   <aside class="gp-aviso" aria-label="Cálculos pendientes de evidencia"><h2>Cálculos bloqueados por evidencia</h2><p>{{ base.bloqueo }}</p><ul>
       <li><strong>Referencia presupuestada:</strong> bloqueada si faltan ventas, producción o resultados del ejercicio; los renglones parciales no acreditan una referencia integral.</li>
@@ -85,3 +87,5 @@
   {% endif %}
 </div>
 {% endblock %}
+
+{% block extra_js %}<script src="{% static 'js/rentabilidad_historial.js' %}" defer></script>{% endblock %}

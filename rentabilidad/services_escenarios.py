@@ -46,7 +46,8 @@ def leer_base(periodo, sucursal_id=None, version='ORIGINAL'):
     for venta in ventas.order_by('pk').values(*campos):
         identidad = (venta['sucursal_historica_id'], venta['product_id'], venta['product__sku'],
                      venta['product__name'], venta['receta_id'])
-        clave = hashlib.sha256(json.dumps(identidad).encode()).hexdigest()[:24]
+        # El nombre es descriptivo: un cambio de etiqueta no cambia la presentación.
+        clave = hashlib.sha256(json.dumps((fuente, identidad[0], identidad[1], identidad[2], identidad[4])).encode()).hexdigest()[:24]
         fila = grupos.setdefault(clave, dict(clave=clave, sucursal_id=identidad[0],
             sucursal=sucursales.get(identidad[0], 'Sin identidad histórica confirmada'),
             producto_id=identidad[1], sku=identidad[2], producto=identidad[3], receta_id=identidad[4],
@@ -77,6 +78,7 @@ def leer_base(periodo, sucursal_id=None, version='ORIGINAL'):
         if not fila['completa']:
             fila['venta_neta'] = fila['cantidad'] = None
         fila['simulable'] = (fila['completa'] and fila['sucursal_id'] is not None
+                             and (fila['producto_id'] is not None or bool(fila['sku']))
                              and fila['cantidad'] > ZERO and fila['venta_neta'] >= ZERO)
         fila['precio_neto'] = fila['venta_neta'] / fila['cantidad'] if fila['simulable'] else None
     lineas_qs = LineaPresupuestoMensual.objects.filter(periodo=periodo, version=version,

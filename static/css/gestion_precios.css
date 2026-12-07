@@ -33,3 +33,6 @@
 .gestion-precios dd { margin: .3rem 0; font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) { .gestion-precios .gp-filtros > div { flex-basis: 100%; } .gestion-precios button { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .gestion-precios *, .gestion-precios *::before, .gestion-precios *::after { animation: none !important; transition: none !important; } }
+.gestion-precios textarea { width: 100%; min-height: 100px; font: inherit; padding: .65rem; border: 1px solid #9e8793; border-radius: 6px; }
+.gestion-precios .gp-huella { overflow-wrap: anywhere; }
+@media (max-width: 600px) { .gestion-precios input, .gestion-precios select, .gestion-precios textarea { font-size: 16px; } }

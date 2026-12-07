@@ -1,5 +1,6 @@
 """Consulta y POST transitorio: nunca guarda ni actualiza fuentes financieras."""
 from datetime import date
+import uuid
 from urllib.parse import urlencode
 
 from django import forms
@@ -11,6 +12,8 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from core.models import Sucursal
+from core.access import can_manage_rentabilidad
+from .views_historial import formulario_guardado
 from reportes.models import LineaPresupuestoMensual
 from .services_escenarios import leer_base, simular
 from .views_rentabilidad import _require_view_rentabilidad
@@ -25,6 +28,7 @@ class FiltrosEscenarioForm(forms.Form):
 
 
 class SimulacionForm(forms.Form):
+    intento = forms.UUIDField(required=False, widget=forms.HiddenInput)
     huella = forms.CharField(widget=forms.HiddenInput)
     filas = forms.MultipleChoiceField(label='Presentaciones a simular', widget=forms.CheckboxSelectMultiple)
     precio_pct = forms.DecimalField(label='Cambio de precio neto (%)', min_value=-100, max_value=1000, decimal_places=4)
@@ -52,7 +56,8 @@ def gestion_precios(request):
     hoy = timezone.localdate()
     defaults = {'ejercicio': hoy.year, 'mes': hoy.month, 'version': 'ORIGINAL'}
     filtros = FiltrosEscenarioForm({**defaults, **request.GET.dict()})
-    context = dict(filtros=filtros, base=None, resultado=None)
+    context = dict(filtros=filtros, base=None, resultado=None, can_manage=can_manage_rentabilidad(request.user))
+    intento = uuid.uuid4()
     if not filtros.is_valid():
         return render(request, 'rentabilidad/gestion_precios.html', context, status=400)
     data = filtros.cleaned_data
@@ -61,7 +66,7 @@ def gestion_precios(request):
     base = leer_base(periodo, sucursal_id=sucursal_id, version=data['version'])
     huella = signing.dumps(base['fingerprint'], salt='rentabilidad-escenario')
     form = SimulacionForm(request.POST if request.method == 'POST' else None,
-                          base=base, initial={'huella': huella})
+                          base=base, initial={'huella': huella, 'intento': intento})
     status = 200
     if request.method == 'POST':
         status = 400
@@ -73,6 +78,12 @@ def gestion_precios(request):
                 context['resultado'] = simular(base, form.cleaned_data['filas'],
                     form.cleaned_data['precio_pct'], form.cleaned_data['volumen_pct'])
                 status = 200
+                anterior = request.GET.get('anterior')
+                context['guardar_form'] = formulario_guardado(base, form, anterior_id=anterior,
+                    intento=form.cleaned_data['intento'] or intento)
+                # La siguiente simulación es otro intento; el formulario de guardado conserva el suyo.
+                form.data = form.data.copy()
+                form.data['intento'] = str(uuid.uuid4())
             except signing.BadSignature:
                 form.add_error(None, 'La referencia de base venció o no es válida. Consulta de nuevo.')
             except ValueError as exc:

@@ -11,7 +11,7 @@ from core import views as core_views
 from core.private_operational_media import serve_private_maintenance_media
 from core import superuser_preview
 from orquestacion import chat_views as ai_chat_views
-from rentabilidad import views_rentabilidad, views_escenarios
+from rentabilidad import views_rentabilidad, views_escenarios, views_historial
 
 
 admin.site.site_url = "/dashboard/"
@@ -125,6 +125,11 @@ urlpatterns = [
         views_rentabilidad.reporte_mensual,
         name="rentabilidad_reporte_mensual",
     ),
+    path("rentabilidad/escenarios/", views_historial.historial, name="rentabilidad_historial"),
+    path("rentabilidad/escenarios/guardar/", views_historial.guardar, name="rentabilidad_guardar_escenario"),
+    path("rentabilidad/escenarios/<int:pk>/", views_historial.detalle, name="rentabilidad_escenario"),
+    path("rentabilidad/escenarios/<int:pk>/actos/", views_historial.acto, name="rentabilidad_acto_escenario"),
+    path("rentabilidad/escenarios/<int:pk>/seguimiento/", views_historial.seguimiento_actual, name="rentabilidad_seguimiento_escenario"),
     path("rentabilidad/gestion-precios/", views_escenarios.gestion_precios, name="rentabilidad_gestion_precios"),
     path("rentabilidad/<int:pk>/", views_rentabilidad.detalle_sucursal, name="rentabilidad_detalle"),
     path(

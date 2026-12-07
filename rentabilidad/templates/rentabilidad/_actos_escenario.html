@@ -1,0 +1,13 @@
+<section id="actos" aria-labelledby="titulo-actos">
+<h2 id="titulo-actos">Revisión financiera y decisión de negocio</h2>
+<p>Son actos distintos. Una decisión no sustituye revisión financiera ni ejecuta cambios operativos. Ningún acto completa la evidencia faltante.</p>
+{% include 'rentabilidad/_lista_actos_escenario.html' %}
+{% if can_manage %}
+<form method="post" action="{% url 'rentabilidad_acto_escenario' escenario.pk %}#actos" data-async-action aria-label="Registrar revisión o decisión">
+  {% csrf_token %}{{ acto_form.intento }}
+  {% if acto_form.errors %}<div role="alert">{{ acto_form.non_field_errors }}{% for field in acto_form %}{{ field.errors }}{% endfor %}</div>{% endif %}
+  {% for field in acto_form %}{% if not field.is_hidden %}<p>{{ field.label_tag }}{{ field }}{{ field.errors }}</p>{% endif %}{% endfor %}
+  <button type="submit" data-loading-text="Guardando…">Registrar acto</button>
+</form>
+{% endif %}
+</section>
