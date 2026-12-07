@@ -126,6 +126,27 @@ class PointSyncServiceTests(TestCase):
         self.assertEqual(sync_job.result_summary["inventory_cost_unresolved_matches"], 1)
         self.assertEqual(cost_capture.calls[0]["branch_hint"], service.settings.inventory_cost_capture_branch)
 
+    def test_navigation_failure_keeps_diagnostics_without_publishing_inventory(self):
+        context = {
+            "direct_navigation": {"stage": "goto", "error_type": "TimeoutError"},
+            "menu_navigation": {"stage": "submenu", "error_type": "TimeoutError"},
+            "screenshot_path": "/tmp/synthetic-navigation-failure.png",
+        }
+        extractor = Mock()
+        extractor.extract.side_effect = NavigationError("No se pudo abrir inventario Point", context=context)
+        counts_before = (PointBranch.objects.count(), PointProduct.objects.count(), PointInventorySnapshot.objects.count())
+        service = PointSyncService(extractor=extractor, inventory_cost_capture_service=FakeInventoryCostCaptureService())
+
+        job = service.run_inventory_sync(triggered_by=self.user, capture_costs=False)
+
+        self.assertEqual(job.status, PointSyncJob.STATUS_FAILED)
+        self.assertEqual(job.artifacts, context)
+        log = job.logs.filter(level=PointExtractionLog.LEVEL_ERROR).get()
+        self.assertEqual(log.context, context)
+        self.assertEqual(
+            (PointBranch.objects.count(), PointProduct.objects.count(), PointInventorySnapshot.objects.count()), counts_before
+        )
+
     def test_run_inventory_sync_marks_failure_when_no_data(self):
         service = PointSyncService(extractor=FakeExtractor(), inventory_cost_capture_service=FakeInventoryCostCaptureService())
         sync_job = service.run_inventory_sync(triggered_by=self.user, branch_filter="empty")

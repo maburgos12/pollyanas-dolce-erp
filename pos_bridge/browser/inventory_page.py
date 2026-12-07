@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from pos_bridge.browser.screenshots import capture_screenshot
 from pos_bridge.browser.waits import click_first, find_first, wait_for_any
 from pos_bridge.selectors.inventory_selectors import (
     BRANCH_SELECT_CANDIDATES,
@@ -24,51 +25,111 @@ class PointInventoryPage:
         self.page = page
         self.settings = bridge_settings
 
+    @staticmethod
+    def _require_stock_location(url, origin):
+        location = urlsplit(url)
+        expected = (origin.scheme, origin.hostname, origin.port or (443 if origin.scheme == "https" else 80))
+        actual = (location.scheme, location.hostname, location.port or (443 if location.scheme == "https" else 80))
+        if (location.scheme not in ("http", "https") or actual != expected
+                or location.username is not None or location.password is not None
+                or location.path not in ("/Stock/Index", "/Stock/Index/")
+                or location.query or location.fragment):
+            raise NavigationError("Point no confirmó una ruta de inventario del mismo origen.")
+        return location
+
+    def _confirm_inventory(self, ready_selectors, origin, response=None):
+        self._require_stock_location(self.page.url, origin)
+        if response is not None and response.status >= 400:
+            raise NavigationError("Point no confirmó la respuesta de inventario.", context={"http_status": response.status})
+        wait_for_any(self.page, ready_selectors, "módulo de inventario", timeout_ms=self.settings.timeout_ms)
+
     def open_inventory_module(self) -> None:
         ready_selectors = (
             select_candidates(self.settings.selector_overrides, "inventory.table", INVENTORY_TABLE_CANDIDATES)
             + select_candidates(self.settings.selector_overrides, "inventory.branch_select", BRANCH_SELECT_CANDIDATES)
         )
+        origin = urlsplit(self.page.url)
         base_url = (self.settings.base_url or "").rstrip("/")
+        direct_failure = None
+        direct_stage = "goto"
+        response = None
         if base_url:
             try:
-                self.page.goto(f"{base_url}/Stock/Index", wait_until="domcontentloaded")
+                response = self.page.goto(f"{base_url}/Stock/Index", wait_until="domcontentloaded")
                 try:
                     self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
                 except Exception:
                     pass
-                wait_for_any(
+                direct_stage = "ready"
+                self._confirm_inventory(ready_selectors, origin, response)
+                return
+            except Exception as error:
+                # Store only diagnostic metadata; browser errors may contain credentials in URLs.
+                direct_failure = {"stage": direct_stage, "error_type": type(error).__name__}
+                if response is not None:
+                    direct_failure["http_status"] = response.status
+
+        menu_stage = "menu"
+        try:
+            selectors = select_candidates(
+                self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES
+            )
+            target = None
+            for selector in selectors:
+                try:
+                    links = self.page.locator(selector)
+                    count = links.count()
+                except Exception:
+                    continue
+                for index in range(count):
+                    try:
+                        href = links.nth(index).get_attribute("href")
+                    except Exception:
+                        continue
+                    if href and href != "#":
+                        target = self._require_stock_location(urljoin(self.page.url, href), origin)
+                        break
+                if target is not None:
+                    break
+            response = None
+            if target is not None:
+                # A valid module link can be hidden or covered by its accordion; no pointer action is needed.
+                menu_stage = "submenu"
+                response = self.page.goto(target.geturl(), wait_until="domcontentloaded")
+            else:
+                click_first(
                     self.page,
-                    ready_selectors,
-                    "módulo de inventario",
+                    select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
+                    "menú de inventario",
                     timeout_ms=self.settings.timeout_ms,
                 )
-                return
+                menu_stage = "submenu"
+                click_first(self.page, selectors, "submenú de existencias", timeout_ms=self.settings.timeout_ms)
+            try:
+                self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
             except Exception:
                 pass
-
-        click_first(
-            self.page,
-            select_candidates(self.settings.selector_overrides, "menu.inventory", INVENTORY_MENU_CANDIDATES),
-            "menú de inventario",
-            timeout_ms=self.settings.timeout_ms,
-        )
-        click_first(
-            self.page,
-            select_candidates(self.settings.selector_overrides, "menu.inventory_existences", INVENTORY_EXISTENCES_CANDIDATES),
-            "submenú de existencias",
-            timeout_ms=self.settings.timeout_ms,
-        )
-        try:
-            self.page.wait_for_load_state("networkidle", timeout=self.settings.timeout_ms)
-        except Exception:
-            pass
-        wait_for_any(
-            self.page,
-            ready_selectors,
-            "módulo de inventario",
-            timeout_ms=self.settings.timeout_ms,
-        )
+            menu_stage = "ready"
+            self._confirm_inventory(ready_selectors, origin, response)
+        except Exception as error:
+            context = {
+                **(getattr(error, "context", {}) or {}),
+                "direct_navigation": direct_failure,
+                "menu_navigation": {"stage": menu_stage, "error_type": type(error).__name__},
+                "screenshot_path": None,
+            }
+            # The session manager closes the browser before the extractor handles this error.
+            try:
+                context["screenshot_path"] = str(capture_screenshot(self.page, self.settings, "inventory_navigation_failure"))
+            except Exception as screenshot_error:
+                context["screenshot_error_type"] = type(screenshot_error).__name__
+            direct_label = (
+                f"{direct_failure['stage']}/{direct_failure['error_type']}" if direct_failure else "no intentada"
+            )
+            raise NavigationError(
+                f"No se pudo abrir inventario Point: directa={direct_label}; menú={menu_stage}/{type(error).__name__}.",
+                context=context,
+            ) from error
 
     def list_branches(self) -> list[dict]:
         branch_locator = find_first(
