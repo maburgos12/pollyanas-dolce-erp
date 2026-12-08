@@ -362,23 +362,18 @@ def _agente_lector() -> AgentDefinition:
 # --------------------------------------------------------------------------
 
 def _validar_control_saldo(preview) -> None:
-    """Si el documento trae saldo corrido, su continuidad debe cuadrar.
-
-    No es una garantía universal (muchos estados no traen saldo por fila);
-    cuando sí está disponible y no cuadra, se rechaza explícitamente en vez
-    de importar de forma parcial o silenciosa.
-    """
+    """Valida un único orden cronológico, original o inverso, sin ordenar empates."""
     movimientos = sorted(preview.movimientos, key=lambda m: m.fila)
-    anterior = None
-    for mov in movimientos:
-        if mov.saldo is not None and anterior is not None and anterior.saldo is not None:
-            esperado = anterior.saldo + mov.monto_firmado
-            if abs(esperado - mov.saldo) > Decimal("0.01"):
-                raise IngestaFinancieraError(
-                    f"Control de saldo inconsistente en fila {mov.fila}: saldo esperado {esperado}, "
-                    f"saldo en documento {mov.saldo}."
-                )
-        anterior = mov
+    # Un extracto puede venir del más reciente al más antiguo; nunca elegir
+    # dirección por cada par ni reconstruir un orden que el documento no trae.
+    for orden in (movimientos, list(reversed(movimientos))):
+        if all(anterior.fecha <= mov.fecha and
+                (anterior.saldo is None or mov.saldo is None or
+                 abs(anterior.saldo + mov.monto_firmado - mov.saldo) <= Decimal('0.01'))
+                for anterior, mov in zip(orden, orden[1:])):
+            return
+    raise IngestaFinancieraError(
+        'Control de saldo inconsistente: las fechas y saldos no concilian en un único orden del documento.')
 
 
 def _vista_previa_regla(*, fuente: FuenteConfig, datos: bytes, nombre: str, cuenta: CuentaBancaria | None) -> dict[str, Any]:

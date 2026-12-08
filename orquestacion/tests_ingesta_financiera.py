@@ -201,6 +201,30 @@ class IngestaFinancieraBancariaTests(TestCase):
         self.assertEqual(resultado["documentos"][0]["accion"], "rechazado")
         self.assertEqual(MovimientoBancario.objects.count(), 0)
 
+    def test_saldo_descendente_admite_documento_completo_sin_reordenar_filas(self):
+        lineas = CSV_CONTENIDO.splitlines(keepends=True)
+        self._escribir('descendente.csv', lineas[0] + b''.join(reversed(lineas[1:])))
+        plan = svc.planificar(self._config())
+        self.assertEqual(plan['documentos'][0]['estado'], 'nuevo')
+        resultado = svc.aplicar(actor=self.actor, config=self._config(), plan_digest=plan['plan_digest'])
+        self.assertEqual(resultado['documentos'][0]['accion'], 'importado')
+        self.assertEqual(MovimientoBancario.objects.count(), 2)
+
+    def test_saldo_no_cambia_de_direccion_entre_pares_ni_ignora_fechas(self):
+        from types import SimpleNamespace
+        from datetime import datetime
+        # El primer par sólo cuadra hacia adelante; el segundo, hacia atrás.
+        filas = [SimpleNamespace(fila=i, fecha=datetime(2026, 1, dia),
+            saldo=Decimal(saldo), monto_firmado=Decimal(monto))
+            for i, (dia, saldo, monto) in enumerate([(1, '100', '5'), (2, '110', '10'), (3, '100', '5')], 1)]
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._validar_control_saldo(SimpleNamespace(movimientos=filas))
+        # Aunque los saldos cuadren, no se ordenan fechas arbitrariamente.
+        filas[2].saldo = Decimal('115')
+        filas[1].fecha, filas[2].fecha = filas[2].fecha, filas[1].fecha
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._validar_control_saldo(SimpleNamespace(movimientos=filas))
+
     def test_identidad_cuenta_ajena_rechaza_sin_escribir(self):
         self._escribir("estado.csv", CSV_CONTENIDO)
         config = self._config(cuenta_banco="banbajio")  # no hay CuentaBancaria BanBajio activa en este fixture
