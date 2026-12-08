@@ -30,6 +30,13 @@ la suite completa, sin etiquetas ni filtros. El gate obligatorio `test` exige qu
 todos terminen correctamente y coteja los inventarios completos: ni una prueba
 omitida, duplicada ni un perfil distinto entre shards permite aprobarlo.
 
+La suite incluye `logistica.tests_carga_point_cola.EdicionDuranteCargaPointTests`
+y la contención PostgreSQL de `CargaPointContencionTests`: durante una solicitud
+ERP o app no se permite eliminar CEDIS, agregar/reordenar paradas ni cambiar la
+planeación. Se exige completar el primer intento y capturar carga disponible
+conservando capturas y entregas previas; solicitudes terminadas o vencidas no
+congelan la planeación. Estas regresiones forman parte del mismo gate `test`.
+
 Los seis grupos usan seis runners y bases PostgreSQL independientes, sin compartir
 estado mutable. El perfil y cada clase completa se conservan; el gate exige los
 seis manifiestos. El mayor paralelismo se acepta sólo con ahorro total medido y
