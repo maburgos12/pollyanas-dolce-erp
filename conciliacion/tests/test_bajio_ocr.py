@@ -198,4 +198,3 @@ class OCRGuardarTests(TestCase):
             confirmar_importacion(preview=self.preview, user=None)
         self.assertFalse(MovimientoBancario.objects.exists())
         self.assertFalse(ImportacionBancaria.objects.exists())
-
