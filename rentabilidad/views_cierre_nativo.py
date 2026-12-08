@@ -15,6 +15,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from core.access import can_manage_rentabilidad
+from reportes.models import LineaPresupuestoMensual
 from .models import ReferenciaPresupuestoRentabilidad, RevisionCierreRentabilidad
 from .services_cierre_nativo import preparar_cierre, registrar_acto, vigente
 from .views_rentabilidad import _require_view_rentabilidad, _require_manage_rentabilidad
@@ -25,12 +26,25 @@ class PrepararCierreForm(forms.Form):
         widget=forms.DateInput(format='%Y-%m', attrs={'type': 'month'}))
     automatizar = forms.BooleanField(label='Preparar también los cierres mensuales con esta referencia y mis permisos actuales', required=False)
     referencia = forms.ModelChoiceField(label='Presupuesto de referencia',
-        queryset=ReferenciaPresupuestoRentabilidad.objects.none())
+        queryset=ReferenciaPresupuestoRentabilidad.objects.none(), required=False)
+    base_erp = forms.BooleanField(required=False, label='Usar las partidas actuales del ERP como base')
+    version = forms.ChoiceField(choices=LineaPresupuestoMensual.VERSION_CHOICES, required=False, label='Versión del presupuesto ERP')
+    base_digest = forms.CharField(required=False, max_length=64, widget=forms.HiddenInput)
+    aprobar_base = forms.BooleanField(required=False, label='Revisé el presupuesto ERP mostrado y apruebo conservar esta base')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields['referencia'].queryset = ReferenciaPresupuestoRentabilidad.objects.defer('contenido').all()
         self.fields['referencia'].label_from_instance = lambda r: f'#{r.pk} · {r.ejercicio} · {r.version} · {r.sha256[:12]}'
+
+    def clean(self):
+        data = super().clean()
+        if data.get('base_erp'):
+            if not data.get('aprobar_base') or not data.get('version') or not data.get('base_digest'):
+                raise forms.ValidationError('Revisa la base ERP y confirma su aprobación antes de conservar el cierre.')
+        elif not data.get('referencia'):
+            self.add_error('referencia', 'Selecciona una base guardada o utiliza la base del ERP.')
+        return data
 
 
 class ActoCierreForm(forms.Form):
@@ -75,6 +89,7 @@ class PlaneacionCierreForm(forms.Form):
 
 def _contexto(request, revision=None):
     from orquestacion.services.presupuesto_sincronizacion import estado
+    from reportes.services_fuentes_nativas import estado_conexiones
     hoy = timezone.localdate().replace(day=1)
     try:
         hoy = date.fromisoformat(request.GET.get('periodo', hoy.strftime('%Y-%m'))+'-01')
@@ -84,14 +99,27 @@ def _contexto(request, revision=None):
         hoy = revision.periodo
         request.contexto_rentabilidad = {'periodo':hoy.strftime('%Y-%m'),
             'version':revision.version_presupuesto, 'revision':revision.pk, 'digest':revision.digest}
+    version = revision.version_presupuesto if revision else request.GET.get('version', 'REVISADO')
+    from .services_presupuesto_erp import leer_base, controles_mes, digest
+    base, error_base = None, ''
+    try:
+        base = leer_base(ejercicio=hoy.year, version=version)
+    except ValidationError as exc:
+        error_base = ' '.join(exc.messages)
+    preparar_form = PrepararCierreForm(initial={
+        'periodo': hoy.strftime('%Y-%m'), 'version': version,
+        'base_erp': bool(base), 'base_digest': digest(base) if base else ''})
     planeacion = request.resolver_match.url_name == 'rentabilidad_planeacion_integral'
-    return dict(preparar_form=PrepararCierreForm(initial={'periodo': hoy.strftime('%Y-%m')}),
+    return dict(preparar_form=preparar_form,
+        base_erp=base, error_base_erp=error_base,
+        conexiones=estado_conexiones(hoy, version),
+        controles_base_erp=controles_mes(base, hoy.month) if base else None,
         es_planeacion=planeacion,
         sincronizacion_presupuesto=estado(),
         productos_url=reverse('rentabilidad_gestion_precios')+'?'+urlencode({
-            'ejercicio':hoy.year, 'mes':hoy.month, 'version':revision.version_presupuesto if revision else request.GET.get('version','ORIGINAL')}),
+            'ejercicio':hoy.year, 'mes':hoy.month, 'version':version}),
         presupuesto_url=reverse('reportes:presupuesto_maestro')+'?'+urlencode({
-            'year':hoy.year, 'month':hoy.month, 'version':revision.version_presupuesto if revision else request.GET.get('version','ORIGINAL')}),
+            'year':hoy.year, 'month':hoy.month, 'version':version}),
         acto_form=ActoCierreForm(initial={'revision': revision.pk, 'digest': revision.digest, 'intento': uuid4()}) if revision else None,
         revision=revision, vigente=vigente(revision) if revision else None,
         planeacion_form=PlaneacionCierreForm(revision=revision,initial={'revision':revision.pk,'digest':revision.digest,'intento':uuid4()}) if revision else None,
@@ -137,10 +165,15 @@ def cierre_nativo(request, planeacion=False):
                     if d['automatizar']:
                         from orquestacion.services.cierre_financiero import _permisos
                         _permisos(request.user)
-                    revision = preparar_cierre(request.user, periodo=d['periodo'], referencia_id=d['referencia'].pk)
+                    referencia = d['referencia']
+                    if d['base_erp']:
+                        from .services_presupuesto_erp import guardar_base
+                        referencia = guardar_base(request.user, ejercicio=d['periodo'].year,
+                            version=d['version'], esperado=d['base_digest'])
+                    revision = preparar_cierre(request.user, periodo=d['periodo'], referencia_id=referencia.pk)
                     if d['automatizar']:
                         from orquestacion.services.cierre_financiero import configurar_cierre
-                        configurar_cierre(request.user, referencia_id=d['referencia'].pk)
+                        configurar_cierre(request.user, referencia_id=referencia.pk)
                     mensaje = f'Cierre #{revision.pk} conservado con sus fuentes; revisa los pendientes antes de dictaminar.'
                 elif accion in ('planear', 'guardar_plan'):
                     from .services_planeacion_integral import simular_presupuesto, guardar_planeacion
@@ -171,9 +204,11 @@ def cierre_nativo(request, planeacion=False):
                 mensaje = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc) if isinstance(exc,ValueError) else 'La referencia o revisión ya no está disponible.'
                 form.add_error(None, mensaje)
         else:
-            mensaje = 'Revisa los campos del cierre; no se registró ningún cambio.'
+            mensaje = ' '.join(
+                (str(form.fields[campo].label) + ': ' if campo in form.fields else '') + str(error)
+                for campo, errores in form.errors.items() for error in errores)
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest' or 'application/json' in request.headers.get('Accept', ''):
-            payload = dict(ok=status == 200, toast=dict(type='success' if status == 200 else 'error', message=mensaje))
+            payload = dict(ok=status == 200, toast=dict(type='success' if status == 200 else 'error', message=mensaje, persistent=status != 200))
             if status == 200:
                 payload.update(target='#cierre-resultado', html=render_to_string('rentabilidad/_cierre_nativo_resultado.html', contexto, request=request))
             return JsonResponse(payload, status=status)

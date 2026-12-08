@@ -100,3 +100,99 @@ class CierreFinancieroProgramadoTests(TestCase):
                 'reportes.services_presupuesto_real.PresupuestoRealConsolidacionService.consolidar') as consolidar:
             with self.assertRaises(PermissionDenied): procesar_cierre_programado(date(2027,2,1))
             consolidar.assert_not_called()
+
+    def configurar_nas_fixture(self):
+        from .services.cierre_financiero import configurar_fuentes_nas
+        rule = configurar_cierre(self.user, referencia_id=self.ref.pk)
+        config = {'empresa': 'fixture', 'fuentes': []}
+        with patch('orquestacion.services.ingesta_financiera.planificar', return_value={'plan_digest': 'a'*64}):
+            configurar_fuentes_nas(self.user, config=config, plan_digest='a'*64)
+        rule.refresh_from_db()
+        return rule
+
+    def test_cambiar_referencia_no_pierde_conexion_nas_aprobada(self):
+        rule = self.configurar_nas_fixture()
+        config = rule.condition_json.copy()
+        configurar_cierre(self.user, referencia_id=self.ref.pk)
+        rule.refresh_from_db()
+        self.assertEqual(rule.condition_json, config)
+
+    def test_nas_con_faltantes_conserva_cierre_parcial_y_no_certifica(self):
+        from rentabilidad.models import RevisionCierreRentabilidad
+        self.configurar_nas_fixture()
+        with patch('orquestacion.services.ingesta_financiera.planificar', return_value={'plan_digest': 'b'*64}), patch(
+                'orquestacion.services.ingesta_financiera.aplicar', return_value={
+                    'faltantes': [{'motivo': 'NAS no disponible'}], 'documentos': []}), patch(
+                'reportes.services_presupuesto_real.PresupuestoRealConsolidacionService.consolidar') as consolidar, patch(
+                'orquestacion.services.local_router.submit', side_effect=ValueError('router_disabled')):
+            resultado = procesar_cierre_programado(date(2027, 2, 1))
+            consolidar.assert_called_once()
+        revision = RevisionCierreRentabilidad.objects.get(pk=resultado['revision_id'])
+        self.assertFalse(revision.contenido['completo'])
+        self.assertTrue(any(p.startswith('NAS:') for p in revision.contenido['pendientes']))
+        self.assertIn('fuentes_nas', revision.manifiesto)
+        self.assertEqual(AgentTask.objects.filter(run_id=resultado['run_id']).count(), 5)
+
+    def test_revocacion_de_contrato_nas_bloquea_antes_de_leer_archivos(self):
+        from django.core.exceptions import ValidationError
+        rule = self.configurar_nas_fixture()
+        rule.condition_json['fuentes_nas']['empresa'] = 'otro_scope'
+        rule.save()
+        with patch('orquestacion.services.ingesta_financiera.planificar') as planificar:
+            with self.assertRaises(ValidationError):
+                procesar_cierre_programado(date(2027, 2, 1))
+            planificar.assert_not_called()
+
+    def test_recibo_nas_cambio_y_retorno_no_reutiliza_corte_antiguo(self):
+        from .services.cierre_financiero import _guardar_corte_nas, leer_corte_nas
+        rule = self.configurar_nas_fixture()
+        a = {'faltantes': [{'motivo': 'Fuente pendiente'}], 'documentos': []}
+        b = {'faltantes': [], 'documentos': []}
+        mes = date(2027, 2, 1)
+        uno = _guardar_corte_nas(rule, rule.condition_json, mes, a)
+        self.assertEqual(_guardar_corte_nas(rule, rule.condition_json, mes, a).pk, uno.pk)
+        dos = _guardar_corte_nas(rule, rule.condition_json, mes, b)
+        tres = _guardar_corte_nas(rule, rule.condition_json, mes, a)
+        self.assertGreater(tres.pk, dos.pk)
+        self.assertNotEqual(tres.pk, uno.pk)
+        self.assertEqual(leer_corte_nas(mes, 'ORIGINAL')['run_id'], tres.pk)
+
+    def test_nueva_evidencia_nas_invalida_revision_previa_sin_borrar_subtotales(self):
+        from .services.cierre_financiero import _guardar_corte_nas
+        from rentabilidad.services_cierre_nativo import preparar_cierre, vigente
+        rule = self.configurar_nas_fixture()
+        mes = date(2027, 2, 1)
+        uno = preparar_cierre(self.user, periodo=mes, referencia_id=self.ref.pk)
+        self.assertTrue(vigente(uno))
+        _guardar_corte_nas(rule, rule.condition_json, mes, {'faltantes': [], 'documentos': []})
+        self.assertFalse(vigente(uno))
+        dos = preparar_cierre(self.user, periodo=mes, referencia_id=self.ref.pk)
+        self.assertNotEqual(uno.pk, dos.pk)
+        self.assertEqual(uno.contenido['fondos'], dos.contenido['fondos'])
+
+    def test_desactivar_agenda_no_omite_fuentes_nas_del_cierre_manual(self):
+        from .services.cierre_financiero import leer_corte_nas
+        from rentabilidad.services_cierre_nativo import preparar_cierre
+        rule = self.configurar_nas_fixture()
+        generacion = rule.condition_json['fuentes_nas_revision']
+        rule = configurar_cierre(self.user, referencia_id=self.ref.pk, enabled=False)
+        self.assertEqual(rule.condition_json['fuentes_nas_revision'], generacion)
+        mes = date(2027, 2, 1)
+        self.assertEqual(leer_corte_nas(mes, 'ORIGINAL')['pendientes'], 1)
+        revision = preparar_cierre(self.user, periodo=mes, referencia_id=self.ref.pk)
+        self.assertTrue(any(p.startswith('NAS:') for p in revision.contenido['pendientes']))
+
+    def test_reaprobar_configuracion_a_b_a_no_resucita_recibo_anterior(self):
+        from .services.cierre_financiero import _guardar_corte_nas, leer_corte_nas, configurar_fuentes_nas
+        from rentabilidad.services_cierre_nativo import preparar_cierre, vigente
+        rule = self.configurar_nas_fixture()
+        config_a = rule.condition_json['fuentes_nas']
+        mes = date(2027, 2, 1)
+        _guardar_corte_nas(rule, rule.condition_json, mes, {'faltantes': [], 'documentos': []})
+        revision = preparar_cierre(self.user, periodo=mes, referencia_id=self.ref.pk)
+        self.assertTrue(vigente(revision))
+        with patch('orquestacion.services.ingesta_financiera.planificar', return_value={'plan_digest': 'a'*64}):
+            configurar_fuentes_nas(self.user, config={**config_a, 'empresa': 'otra'}, plan_digest='a'*64)
+            configurar_fuentes_nas(self.user, config=config_a, plan_digest='a'*64)
+        self.assertEqual(leer_corte_nas(mes, 'ORIGINAL')['estado'], 'recepcion_no_comprobada')
+        self.assertFalse(vigente(revision))

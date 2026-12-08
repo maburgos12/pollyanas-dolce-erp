@@ -997,7 +997,7 @@ class PresupuestoMaestroService:
         qs = LineaPresupuestoMensual.objects.filter(periodo__year=year, version=version).exclude(metadata__has_key="control_presupuesto_nativo").select_related(
             "rubro", "rubro__area"
         )
-        if not area_code and qs.filter(metadata__has_key="presupuesto_nativo").exists():
+        if not area_code and qs.filter(Q(metadata__has_key="presupuesto_nativo") | Q(rubro__metadata__has_key="naturaleza_financiera")).exists():
             return qs.filter(rubro__tipo=RubroPresupuesto.TIPO_INGRESO, rubro__activo=True)
         if area_code:
             return qs.filter(rubro__area__codigo=area_code, rubro__activo=True)
@@ -1048,7 +1048,7 @@ class PresupuestoMaestroService:
             real_month = real_month if real_month is not None else Decimal("0")
         variance = real_month - monthly_budget
         fuentes_nativas = self._budget_lines_for_kpi(year=year, version=version, area=area_code or None)
-        es_nativo = fuentes_nativas.filter(metadata__has_key='presupuesto_nativo').exists()
+        es_nativo = fuentes_nativas.filter(Q(metadata__has_key='presupuesto_nativo') | Q(rubro__metadata__has_key='naturaleza_financiera')).exists()
         real_note = "Sin dato para esta área" if sin_dato else ""
         if es_nativo:
             from .services_presupuesto_nativo import reglas_reales_nativas
@@ -1093,7 +1093,7 @@ class PresupuestoMaestroService:
                 return None, fuente
         if line.monto_real is not None and (fuente.startswith("AUTO:") or fuente.startswith("MANUAL:")):
             return line.monto_real, line.fuente_real
-        if (line.metadata or {}).get("presupuesto_nativo"):
+        if (line.metadata or {}).get("presupuesto_nativo") or (rubro.metadata or {}).get("naturaleza_financiera"):
             return None, ""
         actual_key = str((rubro.metadata or {}).get("actual_key") or "")
         if not actual_key:
@@ -1154,7 +1154,7 @@ class PresupuestoMaestroService:
                 },
             )
             actual, fuente_real = self._line_actual(line, actuals, consumed_actuals, reglas_nativas)
-            nativo = bool((line.metadata or {}).get('presupuesto_nativo'))
+            nativo = bool((line.metadata or {}).get('presupuesto_nativo') or (rubro.metadata or {}).get('naturaleza_financiera'))
             parcial = fuente_real == 'AUTO:NATIVO' and bool(
                 (line.metadata or {}).get('real_nativo', {}).get('pendientes'))
             area_payload['nativo'] |= nativo
@@ -1313,7 +1313,7 @@ class PresupuestoMaestroService:
             area_total["total"] += total
             area_total["signed_total"] += signed_total
             area_total['ingresos' if rubro.tipo == RubroPresupuesto.TIPO_INGRESO else 'salidas'] += total
-            area_total['nativo'] |= bool((rubro.metadata or {}).get('presupuesto_nativo'))
+            area_total['nativo'] |= bool((rubro.metadata or {}).get('presupuesto_nativo') or (rubro.metadata or {}).get('naturaleza_financiera'))
             area_total["row_count"] += 1
             rows.append(
                 {

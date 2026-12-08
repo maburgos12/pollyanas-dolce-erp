@@ -1,6 +1,6 @@
 """Preparación mensual en la agenda existente; IA local sólo comenta y coteja."""
 from datetime import date
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError, PermissionDenied
@@ -39,7 +39,12 @@ def configurar_cierre(user, *, referencia_id, enabled=True):
         'name': 'Cierre mensual de rentabilidad', 'primary_agent': agentes['coordinador'],
         'secondary_agent': agentes['auditor'], 'trigger_type': 'event',
         'source_event': 'core.month_close.completed', 'action_mode': 'approval_required', 'is_active': False})
-    rule.condition_json = {'referencia_id': referencia.pk, 'autor_id': user.pk, 'contrato': 'cierre-rentabilidad-v1'}
+    rule = OrchestrationRule.objects.select_for_update().get(pk=rule.pk)
+    fuentes = {k: v for k, v in rule.condition_json.items() if k in (
+        'fuentes_nas', 'fuentes_nas_digest', 'fuentes_nas_revision')}
+    if fuentes and rule.condition_json.get('autor_id') != user.pk:
+        raise ValidationError('La recepción NAS tiene otro responsable; requiere revisar su contrato antes de transferirla.')
+    rule.condition_json = {**fuentes, 'referencia_id': referencia.pk, 'autor_id': user.pk, 'contrato': 'cierre-rentabilidad-v1'}
     rule.is_active = bool(enabled)
     rule.save(update_fields=['condition_json', 'is_active', 'updated_at'])
     log_event(user, 'cierre_financiero_configurado', 'orquestacion.OrchestrationRule', str(rule.pk),
@@ -48,11 +53,114 @@ def configurar_cierre(user, *, referencia_id, enabled=True):
 
 
 @transaction.atomic
+def configurar_fuentes_nas(user, *, config, plan_digest):
+    """Aprueba el contrato de lectura; no importa documentos al configurarlo."""
+    _permisos(user)
+    from .ingesta_financiera import planificar
+    from rentabilidad.services_historial import digest
+    plan = planificar(config)
+    if plan['plan_digest'] != plan_digest:
+        raise ValidationError('El inventario NAS cambió; revisa el plan actualizado.')
+    rule = OrchestrationRule.objects.select_for_update().get(code=RULE)
+    if rule.condition_json.get('autor_id') != user.pk:
+        raise ValidationError('La configuración corresponde a otro responsable del cierre.')
+    rule.condition_json = {**rule.condition_json, 'fuentes_nas': config,
+        'fuentes_nas_digest': digest(config), 'fuentes_nas_revision': str(uuid4())}
+    rule.save(update_fields=['condition_json', 'updated_at'])
+    log_event(user, 'fuentes_nas_cierre_configuradas', 'orquestacion.OrchestrationRule',
+        str(rule.pk), {'config_digest': digest(config), 'plan_digest': plan_digest})
+    return rule
+
+
 def procesar_cierre_programado(periodo):
+    # La lectura de archivos ocurre fuera de la transacción y locks del cierre.
+    rule = OrchestrationRule.objects.filter(code=RULE, is_active=True).first()
+    if rule and rule.condition_json.get('fuentes_nas'):
+        from .ingesta_financiera import planificar, aplicar
+        from rentabilidad.services_historial import digest
+        config = rule.condition_json
+        if (digest(config['fuentes_nas']) != config.get('fuentes_nas_digest')
+                or not config.get('fuentes_nas_revision')):
+            raise ValidationError('El contrato NAS no coincide con su configuración aprobada.')
+        user = get_user_model().objects.filter(pk=config.get('autor_id'), is_active=True).first()
+        if user is None:
+            raise ValidationError('El responsable del cierre ya no está activo.')
+        _permisos(user)
+        referencia = ReferenciaPresupuestoRentabilidad.objects.get(pk=config['referencia_id'])
+        if referencia.ejercicio != periodo.year:
+            return {'status': 'baseline_year_mismatch', 'periodo': periodo.isoformat()}
+        plan = planificar(config['fuentes_nas'])
+        resultado = aplicar(actor=user, config=config['fuentes_nas'], plan_digest=plan['plan_digest'])
+        _guardar_corte_nas(rule, config, periodo, resultado)
+        return _procesar_cierre_programado(periodo, config_digest=digest(config))
+    return _procesar_cierre_programado(periodo)
+
+
+@transaction.atomic
+def _guardar_corte_nas(rule, config, periodo, resultado):
+    from rentabilidad.services_historial import digest, documento
+    actual = OrchestrationRule.objects.select_for_update().get(pk=rule.pk)
+    if not actual.is_active or digest(actual.condition_json) != digest(config):
+        raise ValidationError('SOURCE_CHANGED: cambió la autorización durante la recepción NAS.')
+    ids = {d['task_id'] for d in resultado['documentos'] if d.get('task_id')}
+    estados = dict(AgentTask.objects.filter(pk__in=ids).values_list('pk', 'status'))
+    documentos = [{k: d.get(k) for k in ('run_id', 'task_id', 'sha256_archivo', 'accion')}
+        for d in resultado['documentos']]
+    pendientes = len(resultado['faltantes']) + sum(
+        d.get('accion') in {'fallido', 'rechazado', 'pendiente_sat', 'candidato_pendiente'}
+        or estados.get(d.get('task_id')) != 'resolved' for d in resultado['documentos'])
+    if not documentos:
+        pendientes += 1  # Un directorio vacío no acredita cobertura documental del mes.
+    contexto = {'periodo': periodo.isoformat(), 'autor_id': config['autor_id'],
+        'version': ReferenciaPresupuestoRentabilidad.objects.get(pk=config['referencia_id']).version,
+        'config_digest': digest(config['fuentes_nas']), 'config_revision': config['fuentes_nas_revision']}
+    cuerpo = documento({'contrato': 'corte-nas-v1', 'documentos': documentos,
+        'faltantes': len(resultado['faltantes']), 'pendientes': pendientes})
+    ultimo = OrchestrationRun.objects.filter(rule=actual, trigger_source='financial_nas_read',
+        context_json__periodo=periodo.isoformat(), context_json__version=contexto['version']).order_by('-pk').first()
+    if ultimo and ultimo.context_json == contexto and ultimo.result_summary_json == cuerpo:
+        return ultimo
+    # Un retorno A→B→A es una recepción nueva, no la resurrección del recibo A anterior.
+    return OrchestrationRun.objects.create(run_key='nas-financiero:'+digest([contexto, cuerpo, ultimo.pk if ultimo else None]),
+        rule=actual, created_by_id=config['autor_id'], trigger_source='financial_nas_read',
+        status='partial' if pendientes else 'success', finished_at=timezone.now(),
+        context_json=contexto, result_summary_json=cuerpo)
+
+
+def leer_corte_nas(periodo, version):
+    """Coteja el último recibo persistido; la consulta financiera no recorre el NAS."""
+    from rentabilidad.services_historial import digest
+    rule = OrchestrationRule.objects.filter(code=RULE).first()
+    if not rule or not rule.condition_json.get('fuentes_nas'):
+        return None
+    config = rule.condition_json
+    firma = digest(config['fuentes_nas'])
+    generacion = config.get('fuentes_nas_revision')
+    if firma != config.get('fuentes_nas_digest') or not generacion:
+        return {'pendientes': 1, 'estado': 'configuracion_no_verificada'}
+    corte = OrchestrationRun.objects.filter(rule=rule, trigger_source='financial_nas_read',
+        context_json__periodo=periodo.isoformat(), context_json__version=version).order_by('-pk').first()
+    if (corte is None or corte.context_json.get('config_digest') != firma
+            or corte.context_json.get('config_revision') != generacion
+            or corte.created_by_id != config.get('autor_id')):
+        return {'pendientes': 1, 'estado': 'recepcion_no_comprobada', 'config_digest': firma,
+            'config_revision': generacion}
+    return {'run_id': corte.pk, 'config_digest': firma,
+        'config_revision': generacion,
+        'recibo_digest': digest(corte.result_summary_json),
+        'pendientes': corte.result_summary_json['pendientes']}
+
+
+@transaction.atomic
+def _procesar_cierre_programado(periodo, config_digest=None):
     rule = OrchestrationRule.objects.select_for_update().filter(code=RULE, is_active=True).first()
     if not rule:
         return {'status': 'not_configured'}
     config = rule.condition_json
+    if config_digest is not None:
+        from rentabilidad.services_historial import digest
+        if digest(config) != config_digest:
+            raise ValidationError('SOURCE_CHANGED: la configuración cambió durante la lectura NAS.')
     user = get_user_model().objects.filter(pk=config.get('autor_id'), is_active=True).first()
     if user is None:
         raise ValidationError('El responsable configurado ya no está activo.')
