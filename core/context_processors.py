@@ -36,11 +36,18 @@ from core.navigation import build_nav_groups
 def ui_access(request):
     user = getattr(request, "user", None)
     current_path = request.get_full_path() if hasattr(request, "get_full_path") else getattr(request, "path", "")
+    contexto_financiero = getattr(request, 'contexto_rentabilidad', None)
+    if contexto_financiero:
+        from urllib.parse import parse_qs, urlencode, urlsplit
+        parsed = urlsplit(current_path)
+        current_path = parsed.path+'?'+urlencode({
+            **{key: values[-1] for key, values in parse_qs(parsed.query).items()}, **contexto_financiero})
     can_view_fallas = can_view_module(user, "fallas")
     can_view_mermas = can_view_module(user, "mermas")
     preview_actor = getattr(request, "preview_actor", None)
     preview_target = getattr(request, "preview_target", None)
     real_actor = preview_actor or user
+    nav_groups = build_nav_groups(user, current_path)
     return {
         "ui_access": {
             "can_view_maestros": can_view_maestros(user),
@@ -75,7 +82,8 @@ def ui_access(request):
             "repartidor_only": is_repartidor_only(user),
             "role_label": _get_role_label(user),
         },
-        "ui_nav_groups": build_nav_groups(user, current_path),
+        "ui_nav_groups": nav_groups,
+        "ui_financial_navigation": any(group.get('active_sections') for group in nav_groups),
         "ui_preview": {
             "active": bool(getattr(request, "preview_active", False)),
             "can_start": bool(

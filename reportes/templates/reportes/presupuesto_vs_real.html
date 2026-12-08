@@ -31,7 +31,7 @@
 
 {% block content %}
 
-{% include "reportes/_module_tabs.html" with module_tabs=module_tabs report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True only %}
+{% include "reportes/_module_tabs.html" with module_tabs=module_tabs report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True ui_financial_navigation=ui_financial_navigation only %}
 
 <section class="card">
   <div class="card-header">{% if resumen_limitado %}Resumen de mis áreas{% else %}Presupuesto vs Real{% endif %}</div>
@@ -71,8 +71,8 @@
     </div>
     <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap;">
       <button class="btn btn-primary" type="submit">Actualizar</button>
-      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=xlsx">Exportar Excel</a>
-      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=csv">Exportar CSV</a>
+      {% if not parcial_nativo %}<a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=xlsx">Exportar Excel</a>
+      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=csv">Exportar CSV</a>{% endif %}
       {% if not resumen_limitado %}<a class="btn btn-secondary" href="{% url 'reportes:estado_resultados' %}?year={{ selected_year }}">Estado de resultados</a>{% endif %}
       {% if puede_capturar %}
       <a class="btn btn-secondary" href="{% url 'reportes:presupuesto_real_captura' %}?year={{ selected_year }}&month={{ selected_month }}">Ir a captura</a>
@@ -82,6 +82,7 @@
   </form>
 </section>
 
+{% if parcial_nativo %}<p role="status">Parcial · subtotal documentado. Faltan reales del mes; las cifras disponibles no acreditan un cierre completo y la descarga permanece deshabilitada.</p>{% endif %}
 <section class="kpi-grid pvr-kpi-grid">
   {% if resumen_limitado %}
   <div class="kpi-card">
@@ -108,7 +109,7 @@
     <div class="kpi-label">Egresos operativos reales (ppto ${{ kpis.ppto_egresos|floatformat:0|intcomma }})</div>
   </div>
   <div class="kpi-card">
-    {% if kpis.real_ingresos is not None and kpis.real_egresos is not None %}
+    {% if kpis.real_ingresos is not None and kpis.real_egresos is not None and kpis.dif_real is not None %}
     <div class="kpi-number {% if kpis.dif_real < 0 %}is-danger{% else %}is-success{% endif %}">${{ kpis.dif_real|floatformat:0|intcomma }}</div>
     {% else %}<div class="kpi-number">Sin datos</div>{% endif %}
     <div class="kpi-label">Diferencia operativa ingresos − egresos (ppto ${{ kpis.dif_ppto|floatformat:0|intcomma }})</div>
@@ -128,6 +129,12 @@
 <div class="alert alert-info">Esta vista está limitada a tus áreas asignadas. No incluye resultados generales, CAPEX ni información de otras áreas.</div>
 {% elif not selected_area %}
 <div class="alert alert-info">Las áreas <strong>Nómina</strong> y <strong>Resultados (P&amp;L)</strong> se muestran como vistas de control y no se suman a los KPI: los sueldos ya están dentro de cada área, y la venta y costos totales de la empresa ya viven en Ventas y Producción. El <strong>CAPEX</strong> se muestra aparte porque es inversión, no gasto del periodo — no entra a los egresos ni a la diferencia operativa.</div>
+{% endif %}
+{% if estado_integral %}
+<p>El presupuesto integral separa operación, inversión, intereses, provisión ISR y principal. Los reales disponibles son subtotales documentados; los pendientes no equivalen a cero.</p>
+<table><caption>Componentes fuera del resultado operativo · MXN</caption><thead><tr><th scope="col">Concepto</th><th scope="col">Presupuesto</th><th scope="col">Real documentado</th></tr></thead><tbody>
+{% for item in naturalezas_separadas %}<tr><th scope="row">{{ item.nombre }}</th><td>${{ item.presupuesto|floatformat:2|intcomma }}</td><td>{% if item.real is not None %}${{ item.real|floatformat:2|intcomma }}{% else %}Sin datos{% endif %}</td></tr>{% endfor %}
+</tbody></table>
 {% endif %}
 {% if kpis.retenidos %}
 <div class="alert alert-info">{{ kpis.retenidos }} concepto(s) muestran el último valor consolidado porque su fuente no tiene datos este mes (marcados "Fuente sin datos"); pueden estar desactualizados.</div>
@@ -154,9 +161,9 @@
         <tr>
           <td><a href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ fila.codigo }}">{{ fila.area }}</a></td>
           <td>${{ fila.anual_presupuesto|floatformat:2|intcomma }}</td>
-          <td>{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:2|intcomma }}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
+          <td>{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:2|intcomma }}{% if fila.anual_parcial %}<small>Parcial · subtotal documentado</small>{% endif %}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
           <td>${{ fila.mes_presupuesto|floatformat:2|intcomma }}</td>
-          <td>{% if fila.mes_real is not None %}${{ fila.mes_real|floatformat:2|intcomma }}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
+          <td>{% if fila.mes_real is not None %}${{ fila.mes_real|floatformat:2|intcomma }}{% if fila.mes_parcial %}<small>Parcial · subtotal documentado</small>{% endif %}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
           <td>{% if fila.mes_varianza is not None %}${{ fila.mes_varianza|floatformat:2|intcomma }}{% else %}-{% endif %}</td>
           <td>{% if fila.mes_varianza_pct is not None %}{{ fila.mes_varianza_pct|floatformat:2 }}%{% else %}-{% endif %}</td>
         </tr>
@@ -208,6 +215,7 @@
           <td>${{ row.presupuesto|floatformat:2|intcomma }}</td>
           <td>
             {% if row.real is not None %}${{ row.real|floatformat:2|intcomma }}
+              {% if row.parcial %}<span class="badge bg-warning">Parcial · subtotal documentado</span>{% endif %}
               {% if row.sin_datos_fuente %}<span class="badge bg-warning">Fuente sin datos</span>{% endif %}
             {% else %}<span class="muted">—</span>{% endif %}
           </td>

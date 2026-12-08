@@ -187,6 +187,15 @@ def cerrar_mes_anterior():
         _run_command_step("calcular_consumo_insumos", "calcular_consumo_insumos", period=period),
         _run_command_step("generar_proyeccion", "generar_proyeccion", semana=current_week.isoformat()),
     ]
+    # Mismo cierre/agenda: el expediente financiero no genera otro lector ni cron.
+    financial_close = {"status": "sources_incomplete"}
+    if all(step.ok for step in steps):
+        try:
+            from orquestacion.services.cierre_financiero import procesar_cierre_programado
+            financial_close = procesar_cierre_programado(month)
+        except Exception:  # el cierre operativo conserva sus resultados si falla la preparación analítica
+            logger.exception("No se pudo preparar el expediente financiero mensual.")
+            financial_close = {"status": "review_required"}
     summary = _monthly_closure_summary(month, steps)
     subject = f"Cierre automático {month:%B %Y} — Pollyana's Dolce"
     body = _summary_email_body(month, steps, summary)
@@ -199,6 +208,7 @@ def cerrar_mes_anterior():
     return {
         "period": period,
         "steps": [step.as_dict() for step in steps],
+        "financial_close": financial_close,
         "summary": summary,
         "email_sent": email_sent,
     }

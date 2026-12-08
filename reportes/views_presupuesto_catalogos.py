@@ -25,6 +25,7 @@ from reportes.services_presupuesto_catalogos import (
     PresupuestoCatalogoService,
 )
 from reportes.services_presupuesto_maestro import MONTH_COLUMNS, ensure_master_budget_areas, normalize_version
+from reportes.services_estado_resultados import NATURALEZAS_FINANCIERAS
 
 
 CATALOG_MANAGER_AREAS = {"administracion", "compras"}
@@ -166,6 +167,7 @@ def presupuesto_catalogos(request: HttpRequest) -> HttpResponse:
                     sucursal_id=_as_int(request.POST.get("sucursal_id")) or None,
                     categoria_id=_as_int(request.POST.get("categoria_id")) or None,
                     fuente_mode=request.POST.get("fuente_mode") or SOURCE_MANUAL,
+                    naturaleza=request.POST.get('naturaleza') or '',
                 )
                 return _action_response(
                     request,
@@ -221,6 +223,7 @@ def presupuesto_catalogos(request: HttpRequest) -> HttpResponse:
         "active_categories": active_categories,
         "branches": Sucursal.objects.filter(activa=True).order_by("nombre"),
         "rubro_types": RubroPresupuesto.TIPO_CHOICES,
+        "naturalezas_financieras": [(key, value[1]) for key, value in NATURALEZAS_FINANCIERAS.items()],
         "category_layers": CategoriaGasto.CAPA_CHOICES,
         "category_buckets": CategoriaGasto.BUCKET_CHOICES,
         "source_states": SOURCE_STATE_LABELS.items(),

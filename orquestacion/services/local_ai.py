@@ -149,6 +149,10 @@ def _save(task, status, payload):
                        "blocked": "failed", "pending": "pending"}[status]
     task.run.finished_at = timezone.now() if status in {"resolved", "cancelled", "blocked"} else None
     task.run.save(update_fields=["status", "finished_at"])
+    if (task.task_type == 'local_ai_request' and task.agent.code in ('fpa_analista', 'fpa_auditor')
+            and status in ('resolved', 'cancelled', 'blocked')):
+        from .cierre_financiero import sincronizar_recibo
+        sincronizar_recibo(task)
 
 
 @transaction.atomic

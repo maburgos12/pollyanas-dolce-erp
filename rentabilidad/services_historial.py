@@ -158,6 +158,9 @@ def validar_base(base):
 
 def reproducir(escenario):
     """Contrato v1: sólo convierte los números necesarios; nunca consulta fuentes vivas."""
+    from .services_planeacion_integral import CONTRATO as INTEGRAL, reproducir_planeacion
+    if escenario.contrato == INTEGRAL:
+        return reproducir_planeacion(escenario)
     validar_base(escenario.base)
     h = escenario.hipotesis
     _campos(h, 'filas precio_pct volumen_pct')
@@ -175,6 +178,15 @@ def validar_escenario(e):
     _hash(e.digest_intento)
     _hash(e.huella_base)
     _campos(e.filtros, 'periodo sucursal_id version')
+    from .services_planeacion_integral import CONTRATO as INTEGRAL
+    if e.contrato == INTEGRAL:
+        if e.anterior_id:
+            anterior = EscenarioRentabilidad.objects.filter(pk=e.anterior_id, contrato=INTEGRAL).first()
+            if not anterior or anterior.filtros != e.filtros:
+                raise ValidationError('La revisión anterior debe conservar contrato, periodo y alcance.')
+        if documento(reproducir(e)) != e.resultado:
+            raise ValidationError('El resultado no reproduce el corte e hipótesis guardadas.')
+        return
     if e.contrato != CONTRATO or e.huella_base != e.base.get('fingerprint'):
         raise ValidationError('Contrato o huella no corresponde a la base.')
     if any(e.filtros[k] != e.base.get(k) for k in e.filtros) or e.ejercicio != _fecha(e.filtros['periodo']).year:
@@ -256,6 +268,18 @@ def registrar_acto(autor, escenario, entrada):
 
 def seguimiento(escenario):
     """Compara sólo mismo periodo/alcance y presentaciones con cantidad homogénea."""
+    from .services_planeacion_integral import CONTRATO as INTEGRAL, revision_guardada
+    if escenario.contrato == INTEGRAL:
+        from .services_cierre_nativo import _capturar
+        revision = revision_guardada(escenario)
+        manifiesto, actual = _capturar(revision.periodo, revision.referencia_presupuesto)
+        simulado = reproducir(escenario)
+        operativo = actual['resultado_operativo_real']
+        return dict(integral=True, real=actual, simulado=simulado,
+            diferencia_operativa=None if operativo is None else Decimal(operativo)-simulado['resultado_operativo'],
+            huella_actual=digest([manifiesto, actual]),
+            bloqueo='Comparación del mismo mes y empresa; una desviación favorable no acredita ahorro ejecutado. '
+                    'Los importes pendientes conservan el carácter parcial del resultado.')
     f = escenario.filtros
     actual = leer_base(_fecha(f['periodo']), sucursal_id=f['sucursal_id'], version=f['version'])
     guardado = reproducir(escenario)

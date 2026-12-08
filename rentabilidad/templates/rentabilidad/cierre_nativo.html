@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}{% if es_planeacion %}Precios y escenarios{% else %}Cierre y auditoría{% endif %}{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
+{% block content %}
+<div class="gestion-precios module-shell gp-cierre">
+  <header><h1>{% if es_planeacion %}Precios y escenarios{% else %}Cierre y auditoría{% endif %}</h1>
+    <p>Presupuesto, resultados y evidencia del mismo mes. Cada revisión conserva sus cifras; una fuente posterior requiere otro corte.</p>
+    <p><a href="{{ presupuesto_url }}">Editar partidas del presupuesto</a></p>
+    {% if es_planeacion %}<p><a href="{{ productos_url }}">Consultar margen y sensibilidad por producto</a></p>{% endif %}
+  </header>
+  {% if can_manage %}<section aria-labelledby="preparar-titulo"><h2 id="preparar-titulo">Preparar el mes</h2>
+    <form method="post" action="{{ accion_url }}" data-async-action aria-labelledby="preparar-titulo">
+      {% csrf_token %}<input type="hidden" name="accion" value="preparar">
+      {{ preparar_form.as_p }}<button type="submit">Preparar cierre</button>
+    </form>
+  </section>{% endif %}
+  {% include 'rentabilidad/_cierre_nativo_resultado.html' %}
+  <section aria-labelledby="cortes-titulo"><h2 id="cortes-titulo">Revisiones conservadas</h2>
+    <form method="get"><label for="corte-seleccionado">Consultar revisión</label>
+      <select id="corte-seleccionado" name="revision" required><option value="">Selecciona un mes y su revisión</option>{% for r in revisiones %}<option value="{{ r.pk }}"{% if r.pk == revision.pk %} selected{% endif %}>{{ r.periodo|date:'F Y' }} · {{ r.version_presupuesto }} · {{ r.creado_en|date:'d/m/Y H:i' }}</option>{% endfor %}</select><button type="submit">Consultar</button>
+    </form>
+    {% if not revisiones %}<p>Prepara un mes para conservar su primera revisión.</p>{% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block extra_js %}<script src="{% static 'js/cierre_nativo.js' %}" defer></script>{% endblock %}
