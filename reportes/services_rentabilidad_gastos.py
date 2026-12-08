@@ -17,6 +17,7 @@ FAMILIAS = {"renta", "electricidad", "telefono", "sistemas", "alarmas", "manteni
 # Códigos existentes en el catálogo ERP; no se clasifica por fragmentos de texto.
 FAMILIA_CODIGO = {"RENTA": "renta", "RENTA_SUC": "renta", "LUZ_SUC": "electricidad",
                   "TELEFONO_SUC": "telefono", "SISTEMAS_CORP": "sistemas",
+                  "SISTEMAS_SUC": "sistemas", "ALARMAS_SUC": "alarmas",
                   "MANTENIMIENTO": "mantenimiento", "AGUA_SUC": "otros",
                   "INDIRECTO_SUC": "otros", "SEGUROS_ESTABLECIMIENTO": "otros",
                   "ADMIN_CORP": "otros", "INDIRECTO_PROD": "otros"}

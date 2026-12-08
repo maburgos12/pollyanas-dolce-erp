@@ -154,7 +154,7 @@ def _rubro_duplicate_key(*, area_id: int, concepto: str, codigo_cuenta: str, suc
 
 def source_state_for(rubro: RubroPresupuesto, line: LineaPresupuestoMensual | None, reglas_nativas=None) -> str:
     rules = [rule for rule in rubro.reglas_fuente.all() if rule.activa]
-    if line and (line.metadata or {}).get('source_rule_ids'):
+    if line and ((line.metadata or {}).get('source_rule_ids') or (line.metadata or {}).get('fuente_nativa')):
         if line.fuente_real.startswith('MANUAL:'):
             return SOURCE_MANUAL
         from .services_presupuesto_nativo import reglas_reales_nativas, real_nativo_vigente
@@ -487,8 +487,8 @@ class PresupuestoCatalogoService:
         for rubro in rubros:
             rules = [rule for rule in rubro.reglas_fuente.all() if rule.activa]
             line = rubro.catalog_period_lines[0] if rubro.catalog_period_lines else None
-            if line and (line.metadata or {}).get('source_rule_ids'):
-                rules = [fuentes[pk] for pk in line.metadata['source_rule_ids'] if pk in fuentes]
+            if line and ((line.metadata or {}).get('source_rule_ids') or (line.metadata or {}).get('fuente_nativa')):
+                rules = [fuentes[pk] for pk in line.metadata.get('source_rule_ids', []) if pk in fuentes]
             rule_categories = []
             seen_category_ids = set()
             for rule in rules:

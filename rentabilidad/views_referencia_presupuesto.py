@@ -91,7 +91,8 @@ def referencia_presupuesto(request):
                       sucursal=data['sucursal'].pk if data['sucursal'] else '')
         consulta = urlencode(ambito)
         base_url = reverse('rentabilidad_referencia_presupuesto')+'?'+consulta
-        referencias = ReferenciaPresupuestoRentabilidad.objects.filter(ejercicio=data['ejercicio'], version=data['version']).select_related('autor').defer('contenido')
+        from .services_referencia_presupuesto import CONTRATO
+        referencias = ReferenciaPresupuestoRentabilidad.objects.filter(ejercicio=data['ejercicio'], version=data['version'], contrato=CONTRATO).select_related('autor').defer('contenido')
         contexto.update(ambito=ambito, accion_url=base_url+'#referencia-resultado',
             volver=reverse('rentabilidad_gestion_precios')+'?'+consulta,
             referencias=referencias, periodo=date(data['ejercicio'],data['mes'],1),

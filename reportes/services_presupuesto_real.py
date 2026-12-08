@@ -377,6 +377,7 @@ class PresupuestoRealConsolidacionService:
             indices["gastos_documentados_reparto"] = list(
                 GastoOperativoMensual.objects.filter(periodo=periodo, tipo_dato="REAL")
                 .exclude(obligacion_gasto__rubro_id__in=exactos)
+                .exclude(obligacion_gasto__rubro_id__in=indices.get('rubros_obligaciones_nativas', []))
                 .select_related("centro_costo").order_by("pk")
             )
             indices["reglas_reparto"] = list(ReglaFuenteRubro.objects.filter(
@@ -400,7 +401,7 @@ class PresupuestoRealConsolidacionService:
         return total, hubo_datos
 
     @staticmethod
-    def _build_gasto_index(periodo: date) -> list[dict]:
+    def _build_gasto_index(periodo: date, *, excluir_rubros=()) -> list[dict]:
         """Gasto REAL del mes agrupado por categoría × centro (con su sucursal/tipo)."""
         rubros_con_fuente_exacta = ReglaFuenteRubro.objects.filter(
             tipo_fuente=ReglaFuenteRubro.FUENTE_OBLIGACION_GASTO,
@@ -411,6 +412,7 @@ class PresupuestoRealConsolidacionService:
                 periodo=periodo, tipo_dato=GastoOperativoMensual.TIPO_DATO_REAL
             )
             .exclude(obligacion_gasto__rubro_id__in=rubros_con_fuente_exacta)
+            .exclude(obligacion_gasto__rubro_id__in=excluir_rubros)
             .values(
                 "categoria_gasto_id",
                 "centro_costo_id",
@@ -455,11 +457,14 @@ class PresupuestoRealConsolidacionService:
         return (total, hubo_datos)
 
     @staticmethod
+    def _obligaciones_del_mes(periodo):
+        return ObligacionGasto.objects.filter(periodo=periodo).exclude(estado=ObligacionGasto.ESTADO_CANCELADO)
+
+    @staticmethod
     def _build_obligacion_gasto_index(periodo: date) -> dict[int, Decimal]:
         return {
             fila["rubro_id"]: fila["monto"] or Decimal("0")
-            for fila in ObligacionGasto.objects.filter(periodo=periodo)
-            .exclude(estado=ObligacionGasto.ESTADO_CANCELADO)
+            for fila in PresupuestoRealConsolidacionService._obligaciones_del_mes(periodo)
             .values("rubro_id")
             .annotate(monto=Sum("monto_reconocido"))
         }
@@ -793,7 +798,7 @@ class PresupuestoRealConsolidacionService:
 
 
     @staticmethod
-    def _build_merma_producto_total(periodo: date) -> tuple[Decimal, bool]:
+    def _build_merma_producto_total(periodo: date, *, exigir_costos=False) -> tuple[Decimal, bool]:
         """Valor de la merma del mes según el registro madre de Point
         (control.MermaPOS, sync /Mermas/get_mermas): cubre todas las
         sucursales, CEDIS y almacén. Se valúa a costo vigente de la receta
@@ -809,6 +814,8 @@ class PresupuestoRealConsolidacionService:
         for linea in lineas:
             hubo_datos = True
             if not linea.receta_id:
+                if exigir_costos:
+                    raise ValueError('La merma tiene productos sin receta; su costo no equivale a cero.')
                 continue
             # Recetas de lote traen rendimiento (costo/pieza = total/rendimiento);
             # en recetas de producto terminado el costo total YA es por pieza.
@@ -816,6 +823,8 @@ class PresupuestoRealConsolidacionService:
             if not costo_unitario or costo_unitario <= 0:
                 costo_unitario = linea.receta.costo_total_estimado_decimal
             if not costo_unitario or costo_unitario <= 0:
+                if exigir_costos:
+                    raise ValueError('La merma tiene recetas sin costo documentado; su costo no equivale a cero.')
                 continue
             total += Decimal(str(linea.cantidad)) * costo_unitario
         return (total.quantize(Decimal("0.01")), hubo_datos)
@@ -1009,7 +1018,7 @@ class PresupuestoRealConsolidacionService:
         return (total, hubo_datos)
 
 
-    def _build_costo_reventa_index(self, periodo: date) -> dict:
+    def _build_costo_reventa_index(self, periodo: date, *, fact_ids=None) -> dict:
         """Costo de los complementos vendidos en el mes: unidades vendidas de
         cada producto del catálogo curado × su costo de reventa (histórico
         mensual si existe; si no, la vigencia más reciente)."""
@@ -1020,22 +1029,22 @@ class PresupuestoRealConsolidacionService:
             normalize_header_text(n)
             for n in PointProductCategory.objects.values_list("nombre", flat=True)
         }
+        detalle = PointSalesDailyProductFact.objects.filter(
+            sale_date__year=periodo.year, sale_date__month=periodo.month)
+        detalle = detalle.filter(point_product__isnull=False) if fact_ids is None else detalle.filter(pk__in=fact_ids)
         ventas = (
-            PointSalesDailyProductFact.objects.filter(
-                sale_date__year=periodo.year,
-                sale_date__month=periodo.month,
-                point_product__isnull=False,
-            )
+            detalle
             .values("point_product_id", "point_product__name")
-            .annotate(unidades=Sum("total_cantidad"))
+            .annotate(unidades=Sum("total_cantidad"), venta=Sum("total_venta"))
         )
         total = Decimal("0")
-        con_datos = False
+        con_datos = fact_ids is not None and not fact_ids
         sin_costo = 0
+        fuentes = []
         ids = [
             v["point_product_id"]
             for v in ventas
-            if normalize_header_text(v["point_product__name"]) in clasificados
+            if fact_ids is not None or normalize_header_text(v["point_product__name"]) in clasificados
         ]
         productos = {
             p.id: p
@@ -1044,9 +1053,17 @@ class PresupuestoRealConsolidacionService:
             )
         }
         corte = periodo.replace(day=28)
+        if fact_ids is not None:
+            from calendar import monthrange
+            corte = periodo.replace(day=monthrange(periodo.year, periodo.month)[1])
         for v in ventas:
             producto = productos.get(v["point_product_id"])
             if producto is None:
+                if fact_ids is not None:
+                    sin_costo += 1
+                continue
+            if fact_ids is not None and not v['unidades'] and v['venta']:
+                sin_costo += 1
                 continue
             historico = next(
                 (h for h in producto.costos_reventa_historicos_mensuales.all() if h.periodo == periodo),
@@ -1054,6 +1071,7 @@ class PresupuestoRealConsolidacionService:
             )
             if historico is not None and historico.costo_promedio:
                 costo = Decimal(historico.costo_promedio)
+                origen_costo = ('mensual', historico.pk)
             else:
                 vigencias = [
                     c for c in producto.costos_reventa.all() if c.fecha_vigencia <= corte
@@ -1061,10 +1079,21 @@ class PresupuestoRealConsolidacionService:
                 if not vigencias:
                     sin_costo += 1
                     continue
-                costo = Decimal(max(vigencias, key=lambda c: c.fecha_vigencia).costo_unitario)
+                vigente = max(vigencias, key=lambda c: c.fecha_vigencia)
+                costo = Decimal(vigente.costo_unitario)
+                origen_costo = ('vigencia', vigente.pk)
+            if fact_ids is not None and (not costo.is_finite() or costo <= 0):
+                sin_costo += 1
+                continue
             total += (v["unidades"] or Decimal("0")) * costo
             con_datos = True
-        return {"total": total.quantize(Decimal("0.01")), "con_datos": con_datos, "sin_costo": sin_costo}
+            if fact_ids is not None:
+                fuentes.append({'producto_id':producto.pk, 'origen':origen_costo,
+                    'costo':str(costo), 'unidades':str(v['unidades'])})
+        resultado = {"total": total.quantize(Decimal("0.01")), "con_datos": con_datos, "sin_costo": sin_costo}
+        if fact_ids is not None:
+            resultado['fuentes'] = fuentes
+        return resultado
 
     def _monto_costo_reventa(
         self, regla: ReglaFuenteRubro, index: dict, periodo: date

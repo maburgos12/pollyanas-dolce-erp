@@ -444,6 +444,46 @@ class PresupuestoNativoTests(TestCase):
         fila = next(f for f in leer_conciliacion(periodo,'ORIGINAL')['lineas'] if f['id']==linea.pk)
         self.assertEqual(fila['pendientes_fuentes'],0)
 
+    def test_enlazar_fuentes_en_otro_ejercicio_y_partida_nueva_por_rubro_id(self):
+        """Generalización: ni el ejercicio ni la identidad quedan atados a 2027/P27:Bxx.
+
+        Una partida creada para 2028 (fuera del adaptador legado) se enlaza por
+        ``rubro_id`` canónico, con los mismos permisos/locks/aislamiento de cierre
+        que el camino legado por ``codigo_cuenta``.
+        """
+        from reportes.models import ReglaFuenteRubro
+        from reportes.services_presupuesto_catalogos import PresupuestoCatalogoService
+        from reportes.services_presupuesto_nativo import aplicar_fuentes, planificar_fuentes
+        from orquestacion.services.cierre_financiero import configurar_cierre
+        legado = self.aplicar()
+        self.assertTrue(legado['created'])  # el adaptador legado 2027 sigue intacto
+        area_fuente = AreaPresupuesto.objects.create(codigo='fixture_fuente_2028', nombre='Fuente 2028')
+        rubro_fuente = RubroPresupuesto.objects.create(area=area_fuente, concepto='Combustible 2028', tipo='EGRESO')
+        regla = ReglaFuenteRubro.objects.create(rubro=rubro_fuente, tipo_fuente='COMBUSTIBLE_UNIDAD',
+            filtros={'unidades': ['FIXTURE-2028']})
+        nuevo = PresupuestoCatalogoService().create_rubro(
+            user=self.user, area_code='presupuesto-integral', concepto='Gasto nativo 2028',
+            tipo='EGRESO', year=2028, version='REVISADO', naturaleza='OPERACION').rubro
+        self.assertEqual(LineaPresupuestoMensual.objects.filter(rubro=nuevo).count(), 12)
+        enlaces = [{'rubro_id': nuevo.pk, 'source_rule_ids': [regla.pk],
+            'evidencia': 'Fixture revisado para ejercicio 2028, identidad por rubro_id (no 2027/P27).'}]
+        args = dict(ejercicio=2028, version='REVISADO', enlaces=enlaces)
+        plan = planificar_fuentes(**args)
+        self.assertIn(nuevo.pk, [linea.rubro_id for linea in LineaPresupuestoMensual.objects.filter(
+            periodo__year=2028, version='REVISADO', rubro=nuevo)])
+        with self.assertRaisesMessage(ValidationError, 'configuración del cierre'):
+            aplicar_fuentes(self.user, **args, plan_digest=digest(plan))
+        configurar_cierre(self.user, referencia_id=self.ref.pk, enabled=False)
+        resultado = aplicar_fuentes(self.user, **args, plan_digest=digest(plan))
+        self.assertTrue(resultado['created'])
+        self.assertEqual(resultado['lineas'], 12)
+        linea = LineaPresupuestoMensual.objects.get(rubro=nuevo, periodo=date(2028, 2, 1), version='REVISADO')
+        self.assertEqual(linea.metadata['source_rule_ids'], [regla.pk])
+        # Idempotente: una segunda aplicación con el mismo plan no vuelve a escribir.
+        self.assertFalse(aplicar_fuentes(self.user, **args, plan_digest=digest(plan))['created'])
+        # El adaptador legado 2027 no se vio afectado por enlazar un ejercicio distinto.
+        self.assertFalse(self.aplicar()['created'])
+
     def test_plan_rechaza_reglas_duplicadas_y_su_cambio_invalida_delta(self):
         from reportes.models import ReglaFuenteRubro
         area=AreaPresupuesto.objects.create(codigo='fixture_fuente',nombre='Fuente')
