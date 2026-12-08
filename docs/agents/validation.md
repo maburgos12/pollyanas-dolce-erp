@@ -58,3 +58,20 @@ sólo con evidencia y revisión. No atribuir ahorro a la instrumentación por s�
 Los artefactos de tarea guardan comandos, SHA, resultados, tiempos comparables y
 recursos temporales. El cierre y respaldo local siguen el procedimiento obligatorio;
 los servicios efímeros de GitHub no son los de producción.
+
+## Pruebas de esquema histórico
+
+Las pruebas de migraciones de Compras, Activos, Inventario, Logística y Empleado
+del mes usan `scripts.migration_test_executor.MigrationTestExecutor`. Delega la
+reversa real en Django y, sólo tras completarla, descarta la caché de modelos
+renderizados del estado histórico. Django recompone así el estado final sin
+renderizar repetidamente modelos de aplicaciones ajenas; los modelos se renderizan
+de nuevo al acceder a `state.apps`. Conserva estados, SQL, transacciones,
+historial, errores y restauración de las hojas actuales. No se usa en producción
+ni sustituye la preparación completa de la base de pruebas.
+
+`test_migration_test_executor.py` comprueba regeneración equivalente de modelos y
+propagación del error original sin invalidar el estado fallido. Las pruebas de
+migración existentes conservan sus casos, aserciones y ejecutan las operaciones
+reales en PostgreSQL 16. La optimización depende de la caché interna de
+`ProjectState` en Django 5.0.1; revisar y medir de nuevo al actualizar Django.

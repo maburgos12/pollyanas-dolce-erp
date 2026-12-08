@@ -6,7 +6,7 @@ from django.apps import apps
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
+from scripts.migration_test_executor import MigrationTestExecutor as MigrationExecutor
 from django.test import TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone

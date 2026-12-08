@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
+from scripts.migration_test_executor import MigrationTestExecutor as MigrationExecutor
 from django.test import TransactionTestCase
 
 from maestros.models import Insumo, UnidadMedida
