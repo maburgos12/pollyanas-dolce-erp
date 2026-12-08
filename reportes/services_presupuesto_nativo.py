@@ -423,6 +423,11 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
             contratos[rubro_id] = contrato
     _validar_particion_contratos(contratos)
     for destino, contrato in contratos.items():
+        if contrato['lector'] == 'NO_ADITIVO':
+            ids = set(contrato['filtros']['contabilizado_en'])
+            if (destino in ids or not ids <= set(por_rubro) or any(
+                    contratos.get(pk, {}).get('lector') == 'NO_ADITIVO' for pk in ids)):
+                raise ValidationError('El tratamiento no aditivo requiere partidas directas del mismo presupuesto, sin ciclos.')
         if contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
             origenes=set(contrato['filtros']['rubro_ids'])
             if origenes & set(por_rubro) or set(RubroPresupuesto.objects.filter(pk__in=origenes,activo=True).values_list('pk',flat=True)) != origenes:
@@ -539,6 +544,8 @@ def _validar_particion_contratos(contratos):
                     raise ValidationError('Dos partidas comparten rubros primarios; se duplicaría el gasto.')
                 continue
             if lector != previo['lector']:
+                continue
+            if lector == 'NO_ADITIVO':
                 continue
             if lector == 'VENTAS_POS_PARTICION':
                 otro=previo['filtros']

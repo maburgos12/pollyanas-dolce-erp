@@ -73,7 +73,8 @@ LECTOR_CONTROL = "CONTROL_ERP"
 LECTOR_OBLIGACIONES = "OBLIGACIONES_RUBROS"
 LECTOR_GASTOS = "GASTOS_DOCUMENTADOS"
 LECTOR_VENTAS = "VENTAS_POS_PARTICION"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS}
+LECTOR_NO_ADITIVO = "NO_ADITIVO"
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -140,6 +141,14 @@ def validar_contrato_fuente_erp(contrato) -> dict:
                 or filtros['regla_id'] < 1 or not isinstance(filtros['firma'],str) or len(filtros['firma']) != 64):
             raise ContratoInvalido('El control requiere regla_id y firma exactos del lector revisado.')
         _control_erp(filtros)
+    elif lector == LECTOR_NO_ADITIVO:
+        ids = filtros.get('contabilizado_en')
+        if (set(filtros) != {'tratamiento','contabilizado_en'}
+                or not isinstance(filtros['tratamiento'],str)
+                or filtros['tratamiento'] not in {'RESERVA','LEGADO_DUPLICADO'}
+                or not isinstance(ids,list) or not 1 <= len(ids) <= 20
+                or any(type(pk) is not int or pk < 1 for pk in ids) or len(ids) != len(set(ids))):
+            raise ContratoInvalido('El tratamiento no aditivo requiere motivo y partidas de destino explícitas.')
     elif lector in {LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_LINEAS}:
         if lector == LECTOR_LINEAS and filtros.get('version') not in {'ORIGINAL','REVISADO'}:
             raise ContratoInvalido('El lector de líneas requiere versión de origen explícita.')
@@ -418,7 +427,24 @@ def _corte_ventas_pos(linea, contrato):
     return totales[contrato['filtros']['grupo']].quantize(CENT),referencias
 
 
+def _corte_no_aditivo(linea, contrato):
+    ids = set(contrato['filtros']['contabilizado_en'])
+    fuentes = list(LineaPresupuestoMensual.objects.filter(rubro_id__in=ids,
+        rubro__activo=True, periodo=linea.periodo, version=linea.version).select_related('rubro'))
+    if (linea.rubro_id in ids or len(fuentes) != len(ids)
+            or {f.rubro_id for f in fuentes} != ids
+            or any(((f.metadata or {}).get('fuente_nativa') or {}).get('lector') == LECTOR_NO_ADITIVO for f in fuentes)):
+        raise ContratoInvalido('El tratamiento no aditivo requiere destinos existentes y directos, sin ciclos.')
+    return Decimal('0.00'), {
+        'no_aditivo': True, 'tratamiento': contrato['filtros']['tratamiento'],
+        'contabilizado_en': sorted(ids),
+        'motivo': 'No genera otro gasto real: se conserva el presupuesto y el gasto se reconoce en las partidas indicadas.',
+        'origen_sha256': digest([{'id':f.pk,'rubro_id':f.rubro_id,'metadata':f.rubro.metadata} for f in fuentes]),
+    }
+
+
 _LECTORES_CONTRATO = {
+    LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[0],
     LECTOR_LINEAS: leer_lineas_reales,
     LECTOR_CONTROL: leer_control_erp,
@@ -429,6 +455,7 @@ _LECTORES_CONTRATO = {
     LECTOR_RCV_PATRONAL: leer_rcv_patronal_contrato,
 }
 _REFERENCIAS_CONTRATO = {
+    LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[1],
     LECTOR_LINEAS: lambda linea, contrato: _lineas_reales_origen(linea,contrato)[1],
     LECTOR_CONTROL: lambda linea, contrato: _corte_control_erp(linea,contrato)[1],
@@ -443,6 +470,8 @@ _REFERENCIAS_CONTRATO = {
 def leer_corte_contrato(linea, contrato):
     """Importe y referencias del mismo corte SQL, sin firmar una segunda lectura."""
     contrato=validar_contrato_fuente_erp(contrato)
+    if contrato['lector'] == LECTOR_NO_ADITIVO:
+        return _corte_no_aditivo(linea,contrato)
     if contrato['lector'] == LECTOR_VENTAS:
         return _corte_ventas_pos(linea,contrato)
     if contrato['lector'] == LECTOR_CONTROL:
@@ -605,6 +634,7 @@ def estado_conexiones(periodo, version):
         meta = linea.metadata or {}
         ids = meta.get('source_rule_ids', [])
         fuente, configurada, motivo = '', False, ''
+        contrato = None
         try:
             contrato = contrato_fuente_erp_de_linea(linea)
             if contrato and ids:
@@ -613,7 +643,7 @@ def estado_conexiones(periodo, version):
                 fuente, configurada = {'NOMINA_CONCEPTOS':'Nómina por conceptos',
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
-                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP'}[contrato['lector']], True
+                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
         except FuenteNativaError as exc:
@@ -625,6 +655,8 @@ def estado_conexiones(periodo, version):
             else 'Fuente conectada · falta real del mes' if configurada else 'Falta conectar la fuente')
         if documentada and (meta.get('real_nativo') or {}).get('pendientes'):
             estado='Parcial · subtotal documentado'
+        if contrato and contrato['lector'] == LECTOR_NO_ADITIVO and configurada and not manual:
+            estado, documentada = 'Sin gasto adicional · contabilizado en otras partidas', False
         if not motivo:
             motivo = (meta.get('real_nativo') or {}).get('motivo','')
         filas.append(dict(concepto=linea.rubro.concepto, fuente=fuente or 'Sin conexión automática',
