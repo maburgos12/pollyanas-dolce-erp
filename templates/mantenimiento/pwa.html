@@ -72,6 +72,7 @@
         proveedorNuevo: "",
         busquedaEquipo: "",
         sucursalFiltro: "",
+        areaFiltro: "",
         equipoDraft: emptyEquipoDraft(),
         servicioDraft: null,
         planExecutionDrafts: new Map(),
@@ -1741,9 +1742,10 @@
         await ensureActivos();
         const q = state.busquedaEquipo.toLowerCase().trim();
         const filtrados = state.activos.filter((activo) => {
-          const matchesUbicacion = !state.sucursalFiltro || activo.ubicacion === state.sucursalFiltro;
+          const matchesSucursal = !state.sucursalFiltro || String(activo.sucursal ?? "SIN_SUCURSAL") === state.sucursalFiltro;
+          const matchesUbicacion = !state.areaFiltro || activo.ubicacion === state.areaFiltro;
           const text = `${activo.nombre} ${activo.codigo} ${activo.categoria || ""}`.toLowerCase();
-          return matchesUbicacion && (!q || text.includes(q));
+          return matchesSucursal && matchesUbicacion && (!q || text.includes(q));
         });
         const LIMITE = 20;
         const visibles = q ? filtrados : filtrados.slice(0, LIMITE);
@@ -1751,21 +1753,27 @@
           ? `<p class="muted search-note">Mostrando ${LIMITE} de ${filtrados.length}. Escribe para buscar.</p>`
           : "";
         const ubicaciones = ubicacionesDesdeActivos();
+        const sucursales = Array.from(new Map(state.activos.filter(a => a.sucursal).map(a => [String(a.sucursal), a.sucursal_nombre]))).sort((a, b) => a[1].localeCompare(b[1], "es"));
         render(shell(`
           <button class="secondary-btn" onclick="showScreen('dashboard')">Volver</button>
           <h1 class="screen-title screen-title-spaced">Buscar equipo</h1>
           <div class="search-row">
             <input id="buscar-equipo-main" type="search" placeholder="Nombre, código o categoría" value="${esc(state.busquedaEquipo)}" oninput="debounceBuscar(this.value)">
-            <select onchange="state.sucursalFiltro=this.value; renderBuscarEquipo()">
+            <select aria-label="Sucursal" onchange="state.sucursalFiltro=this.value; renderBuscarEquipo()">
+              <option value="">Todas las sucursales</option>
+              <option value="SIN_SUCURSAL" ${state.sucursalFiltro === "SIN_SUCURSAL" ? "selected" : ""}>Sin sucursal asignada</option>
+              ${sucursales.map(([id, nombre]) => `<option value="${id}" ${state.sucursalFiltro === id ? "selected" : ""}>${esc(nombre)}</option>`).join("")}
+            </select>
+            <select aria-label="Área/ubicación interna" onchange="state.areaFiltro=this.value; renderBuscarEquipo()">
               <option value="">Todas las áreas</option>
-              ${ubicaciones.map((u) => `<option value="${esc(u)}" ${state.sucursalFiltro === u ? "selected" : ""}>${esc(u)}</option>`).join("")}
+              ${ubicaciones.map((u) => `<option value="${esc(u)}" ${state.areaFiltro === u ? "selected" : ""}>${esc(u)}</option>`).join("")}
             </select>
           </div>
           ${notaBuscar}
           ${visibles.map((activo) => `
             <article class="card report-card">
               <p class="card-title">${esc(activo.nombre)}</p>
-              <p class="muted">${esc(activo.codigo)} · ${esc(activo.sucursal_nombre || "Sin sucursal")}</p>
+              <p>${esc(activo.codigo)} · Sucursal: ${esc(activo.sucursal_nombre || "Sin sucursal asignada")}</p>
               <p class="muted">${esc(activo.categoria || "Sin categoría")} · ${esc(activo.ubicacion || "Sin ubicación")}</p>
               <div class="card-actions">
                 <button onclick="iniciarEquipoDesdeActivo(${activo.id})">Registrar mantenimiento</button>
@@ -1956,7 +1964,7 @@
         if (state.equipoDraft.intento && !state.equipoDraft.guardado) { showScreen("equipo"); return; }
         await Promise.all([ensureActivos(), ensureSucursales()]);
         state.puntoDraft = emptyPuntoDraft();
-        if (state.sucursalFiltro) state.puntoDraft.sucursal = state.sucursalFiltro;
+        if (state.sucursalFiltro && state.sucursalFiltro !== "SIN_SUCURSAL") state.puntoDraft.sucursal = state.sucursalFiltro;
         showScreen("punto");
       }
 
