@@ -395,6 +395,10 @@ def request_release(number, api, ledger, config, telegram, production=production
                     or git_transition.ledger.directory != ledger.directory
                     or git_transition.validate_evidence() != pr['base']['sha']):
                 raise ValueError('explicit_git_transition_required')
+    if git_transition is not None and 'hours_exception' in git_transition.evidence:
+        check()
+        # Direct signed issuance: the installed scheduler cannot reconstruct this one-off proof.
+        return _request_release(number, api, ledger, config, telegram, production, head, git_transition=git_transition)
     # A deferred native intent cannot reconstruct a private operator certificate.
     if git_transition is not None and not approval_window()[0]:
         raise ValueError('outside_approval_hours')
@@ -418,11 +422,14 @@ def _request_release(number, api, ledger, config, telegram, production=productio
                 or git_transition.ledger.directory != ledger.directory
                 or git_transition.validate_evidence() != base):
             raise ValueError('explicit_git_transition_required')
-    if not approval_window()[0]:
+    window = approval_window if git_transition is None else git_transition.request_window
+    if not window()[0]:
         raise ValueError('outside_approval_hours')
     row = dict(repo=REPO, pr=number, head_sha=head, base_sha=runtime, production_sha=runtime,
                nonce=secrets.token_hex(12), expires=int(time.time()) + APPROVAL_TTL_SECONDS, message_id=None,
                chat_id=config['chat_id'], state='notifying', decision=None, decision_at=None, release_sha=None, notification_id=None)
+    if git_transition is not None:
+        row['expires'] = git_transition.request_deadline(row['expires'])
     with ledger.lock():
         # One live request per PR: a new request must not leave older buttons usable.
         for path in ledger.directory.glob('*.json'):
@@ -441,10 +448,11 @@ def _request_release(number, api, ledger, config, telegram, production=productio
         text = (f'Aprobar y desplegar ERP · PR #{number}\nhttps://github.com/{REPO}/pull/{number}\n'
                 f'Commit: {head}\nBase y producción: {runtime}\n'
                 + (f'Base Git: {base}\nTransición CI sin publicación intermedia: {git_transition.certificate_sha256}\n' if git_transition is not None else '')
-                + 'Vence en 12 horas. '
-                f'Vencimiento: {deadline}, hora de Mazatlán. '
+                + (f'Excepción horaria única hasta hoy; fuente: {git_transition.evidence["hours_exception"]["source_sha256"]}\n' if git_transition is not None and 'hours_exception' in git_transition.evidence else '')
+                + ('Vigencia máxima de 12 horas. ' if git_transition is not None and 'hours_exception' in git_transition.evidence else 'Vence en 12 horas. ')
+                + f'Vencimiento: {deadline}, hora de Mazatlán. '
                 'Solo este commit; cualquier cambio exige nueva solicitud. Rechazar revoca hasta iniciar publicación.')
-        if not approval_window()[0]:
+        if not window()[0]:
             row['state'] = 'blocked'
             ledger.write(row)
             raise ValueError('outside_approval_hours')

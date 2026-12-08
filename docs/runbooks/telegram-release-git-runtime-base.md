@@ -81,3 +81,25 @@ el módulo candidato ni una reimplementación. El job `checks` obtiene solamente
 ese objeto Git con fetch acotado; checkout superficial no garantiza que exista.
 Esto no aumenta la profundidad general ni ejecuta código de una fuente remota
 mutable. Los demás jobs, inventarios y gates se conservan.
+
+## Excepción horaria única autenticada para #1886
+
+La fuente humana privada `doctor-hours-exception1886-human.json` (SHA256
+`62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476`)
+autoriza sólo #1886/b034, runtime7bd/baseGitdfd, el 7 de diciembre de2026 en
+America/Mazatlan. El operador verifica bytes y procedencia reales antes de fijar
+`hours_exception` en la evidencia; la aprobación horaria NO aprueba el commit.
+No cambia reloj, `approval_window`, configuración global, receptor ni agendas.
+
+Esta evidencia emite por `_request_release` canónico directamente; no crea un
+intent que el drainer instalado no podría reconstruir. Se conservan elegibilidad,
+contexto API/ledger, HMAC, revisión, CI y botón exacto. Telegram declara la excepción
+con su fuente; la expiración real firmada es como máximo medianocheMazatlán.
+La fecha se revalida antes del envío y de merge. El certificado enlaza la excepción
+a la misma fila y a un claim O_EXCLdurable `hours-SOURCE_SHA.json`; una segunda
+emisión con otro nonce falla incluso si la primera quedó bloqueada sin decisión.
+Escritura parcial o envío ambiguo conserva claim/ledger/incidencia: no borrar ni
+liberar automáticamente. No autoriza replay ni ampliación a otros días/releases.
+
+La carga externa del candidato sigue requiriendo CI verde del nuevo SHA y revisión
+del paquete. El CIverde45e previo se conserva pero no acredita este delta.

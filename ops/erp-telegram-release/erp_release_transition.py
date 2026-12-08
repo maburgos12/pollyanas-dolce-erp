@@ -1,5 +1,7 @@
 """Explicit CI-only Git advance; never certifies an unpublished runtime."""
 import hashlib
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import os
 import subprocess
 import time
@@ -54,7 +56,7 @@ class GitBaseTransition:
 
     def validate_evidence(self):
         e = self.evidence
-        require(set(e) == {'schema', 'pr', 'head', 'runtime', 'git_base', 'anchor_nonce',
+        require(set(e) - {'hours_exception'} == {'schema', 'pr', 'head', 'runtime', 'git_base', 'anchor_nonce',
                            'anchor_binding', 'delta', 'authorization'} and type(e['schema']) is int and e['schema'] == 1,
                 'transition_schema')
         require(type(e['pr']) is int and e['pr'] > 0 and
@@ -85,7 +87,36 @@ class GitBaseTransition:
                 and len(auth['source_sha256']) == 64
                 and set(auth['source_sha256']) <= set('0123456789abcdef'),
                 'transition_authorization_source')
+        self.hours_deadline()
         return e['git_base']
+
+    def hours_deadline(self, now=None):
+        if 'hours_exception' not in self.evidence:
+            return None
+        e = self.evidence
+        # One authenticated event only; another release/day requires reviewed code.
+        require({k: e[k] for k in ('pr', 'head', 'runtime', 'git_base')} == {
+            'pr': 1886, 'head': 'b03400c6800bfc2f28c695fc6dfae8d40ee89399',
+            'runtime': '7bd05e19f5167e4b4231964a280d39204f0bd30c',
+            'git_base': 'dfd25c530159f7f39f7eb4964bbac597a6b8e5eb'}, 'hours_exception_scope')
+        require(e['hours_exception'] == {
+            'local_date': '2026-12-07',
+            'source_sha256': '62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476',
+            'reference': '01a24dd6-b53c-7bf3-80b9-04b440092746/01a253ba-2aa9-7570-a885-7c02439d1a82'},
+            'hours_exception_authority')
+        local = datetime.fromtimestamp(canonical.approval_time() if now is None else now,
+                                       ZoneInfo('America/Mazatlan'))
+        require(local.date().isoformat() == e['hours_exception']['local_date'], 'hours_exception_date')
+        return int((local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp())
+
+    def request_window(self, now=None):
+        if self.hours_deadline(now) is not None:
+            return True, self.evidence['hours_exception']['local_date']
+        return canonical.approval_window(now)
+
+    def request_deadline(self, proposed):
+        deadline = self.hours_deadline()
+        return proposed if deadline is None else min(proposed, deadline)
 
     @staticmethod
     def row_binding(row):
@@ -98,6 +129,14 @@ class GitBaseTransition:
         value = {'schema': 1, 'row': self.row_binding(row), 'evidence': self.evidence}
         raw = resolution.encoded(value)
         with resolution.certificate_directory(self.ledger, create=True) as directory:
+            if 'hours_exception' in self.evidence:
+                claim = resolution.encoded({'row': self.row_binding(row), 'authority': self.evidence['hours_exception']})
+                fd = os.open('hours-' + self.evidence['hours_exception']['source_sha256'] + '.json',
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+                with os.fdopen(fd, 'wb') as stream:
+                    os.fsync(directory)  # A partial claim remains a durable HOLD, never a free retry.
+                    stream.write(claim); stream.flush(); os.fsync(stream.fileno())
+                os.fsync(directory)
             fd = os.open('git-base-' + row['nonce'] + '.json',
                          os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=directory)
@@ -114,6 +153,7 @@ class GitBaseTransition:
                 row['base_sha'] == row['production_sha'] == e['runtime'],
                 'transition_row_identity')
         require(time.time() < row['expires'], 'transition_expired')
+        require(row['expires'] == self.request_deadline(row['expires']), 'hours_exception_expiry')
 
     def validate_row(self, row):
         self.validate_identity(row)
@@ -130,6 +170,16 @@ class GitBaseTransition:
         value = resolution.strict_json(raw)
         require(value == {'schema': 1, 'row': self.row_binding(row), 'evidence': self.evidence},
                 'transition_certificate_binding')
+        if 'hours_exception' in self.evidence:
+            with resolution.certificate_directory(self.ledger) as directory:
+                fd = os.open('hours-' + self.evidence['hours_exception']['source_sha256'] + '.json',
+                             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as stream:
+                    resolution.private(os.fstat(stream.fileno()))
+                    raw = stream.read(resolution.LIMIT + 1)
+                    require(len(raw) <= resolution.LIMIT, 'hours_claim_cap')
+            require(resolution.strict_json(raw) == {'row': self.row_binding(row),
+                    'authority': self.evidence['hours_exception']}, 'hours_claim_changed')
         return self.validate_evidence()
 
 

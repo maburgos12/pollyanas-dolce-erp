@@ -353,4 +353,95 @@ class TransitionTests(unittest.TestCase):
         with self.assertRaises(FileExistsError): self.transition.prepare(row)
 
 
+class HoursExceptionTests(unittest.TestCase):
+    """Clock controlled only in tests; no operational clock/window override."""
+    make=TransitionTests.make
+    git=TransitionTests.git
+    api=TransitionTests.api
+    telegram=TransitionTests.telegram
+    request=TransitionTests.request
+    legacy_module=TransitionTests.legacy_module
+    approve_legacy=TransitionTests.approve_legacy
+    def setUp(self):
+        values=dict(P='7bd05e19f5167e4b4231964a280d39204f0bd30c',G='dfd25c530159f7f39f7eb4964bbac597a6b8e5eb',H='b03400c6800bfc2f28c695fc6dfae8d40ee89399')
+        revisions=patch.multiple(sys.modules[__name__],**values);revisions.start();self.addCleanup(revisions.stop)
+        TransitionTests.setUp(self)
+        self.window.stop()
+        self.now=1796701038
+        clock=patch.object(c,'approval_time',side_effect=lambda:self.now);clock.start();self.addCleanup(clock.stop)
+        self.evidence['hours_exception']={'local_date':'2026-12-07','source_sha256':'62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476','reference':'01a24dd6-b53c-7bf3-80b9-04b440092746/01a253ba-2aa9-7570-a885-7c02439d1a82'}
+        self.transition=self.make()
+
+    def test_exact_one_off_request_uses_real_date_caps_expiry_and_legacy_receiver(self):
+        self.assertFalse(c.approval_window()[0])
+        row=c.request_release(1886,self.api,self.ledger,self.config,self.telegram,lambda:self.production,H,git_transition=self.transition)
+        self.assertEqual(row['state'],'pending');self.assertLessEqual(row['expires'],1796713200)
+        self.assertIn('Excepción horaria',self.sent[0][1]['text'])
+        approved=self.approve_legacy(row);self.assertEqual(approved['decision'],'approved')
+        self.assertFalse((self.ledger.directory/'scheduled').exists())
+        result=c.publish(row['nonce'],self.api,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
+        self.assertEqual(result['state'],'published')
+
+    def test_no_authority_or_wrong_release_date_source_never_sends(self):
+        for field,value in [('pr',1885),('head','f'*40),('runtime','f'*40),('git_base','f'*40)]:
+            e=copy.deepcopy(self.evidence);e[field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):self.make(e).request_window()
+        for field,value in [('source_sha256','0'*64),('local_date','2026-12-08'),('reference','OTHER')]:
+            e=copy.deepcopy(self.evidence);e['hours_exception'][field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):self.make(e).request_window()
+        e=copy.deepcopy(self.evidence);del e['hours_exception'];self.assertFalse(self.make(e).request_window()[0])
+        self.now=1796713200
+        with self.assertRaises(ValueError):self.transition.request_window()
+        self.assertEqual(self.sent,[])
+
+    def test_second_nonce_cannot_reuse_single_use_authority_even_after_blocked_send(self):
+        row=self.request();row['state']='blocked';self.ledger.write(row)
+        with self.assertRaises(FileExistsError):self.request()
+        self.assertEqual(len(self.sent),1)
+        claim=self.ledger.directory/'supervision/resolutions'/('hours-'+self.evidence['hours_exception']['source_sha256']+'.json')
+        self.assertEqual(json.loads(claim.read_text())['row']['nonce'],row['nonce'])
+        self.assertEqual(claim.stat().st_mode&0o777,0o600)
+
+    def test_day_expiry_after_prepare_or_before_merge_keeps_uncertain_no_put(self):
+        row=self.approve_legacy(self.request());self.now=1796713200
+        with self.assertRaisesRegex(ValueError,'hours_exception_date'):
+            c.publish(row['nonce'],self.api,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
+        self.assertEqual(self.ledger.read(row['nonce'])['state'],'approved')
+        self.now=1796701038
+        original=self.api
+        def crossing(method,endpoint,data=None):
+            if endpoint.endswith('/pulls/1886') and self.ledger.read(row['nonce'])['state']=='executing':self.now=1796713200
+            return original(method,endpoint,data)
+        self.transition.api=crossing
+        result=c.publish(row['nonce'],crossing,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
+        self.assertEqual(result['state'],'uncertain');self.assertFalse(any(m=='PUT' for m,_,_ in self.calls))
+
+    def test_missing_partial_or_changed_claim_never_authorizes_second_nonce(self):
+        row=self.request()
+        claim=self.ledger.directory/'supervision/resolutions'/('hours-'+self.evidence['hours_exception']['source_sha256']+'.json')
+        for raw in [b'',b'{}']:
+            claim.write_bytes(raw)
+            with self.assertRaises(ValueError):self.transition.validate_row(row)
+        self.assertEqual(len(self.sent),1)
+
+    def test_midnight_between_prepare_and_send_keeps_no_decision_or_message(self):
+        window=self.transition.request_window;calls=[]
+        def crossing(now=None):
+            calls.append(1)
+            if len(calls)==2:self.now=1796713200
+            return window(now)
+        with patch.object(self.transition,'request_window',side_effect=crossing):
+            with self.assertRaisesRegex(ValueError,'hours_exception_date'):self.request()
+        rows=[self.ledger.read(p.stem) for p in self.ledger.directory.glob('*.json') if p.stem!=ANCHOR]
+        self.assertEqual(len(rows),1);self.assertIsNone(rows[0]['decision']);self.assertIsNone(rows[0]['message_id'])
+        self.assertEqual(self.sent,[])
+
+    def test_send_failure_keeps_single_use_claim_and_notifying_history(self):
+        with patch.object(self,'telegram',side_effect=RuntimeError('SYNTHETIC transport failure')):
+            with self.assertRaises(RuntimeError):self.request()
+        rows=[self.ledger.read(p.stem) for p in self.ledger.directory.glob('*.json') if p.stem!=ANCHOR]
+        self.assertEqual(len(rows),1);self.assertEqual(rows[0]['state'],'notifying');self.assertIsNone(rows[0]['decision'])
+        self.assertEqual(len(list((self.ledger.directory/'supervision/resolutions').glob('hours-*.json'))),1)
+        with self.assertRaisesRegex(ValueError,'existing_request_requires_resolution'):self.request()
+
 if __name__ == '__main__': unittest.main()
