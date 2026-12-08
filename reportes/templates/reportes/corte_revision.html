@@ -30,7 +30,7 @@
 </tbody></table></div>
 {% if not corte_es_er %}<div class="table-responsive" role="region" tabindex="0" aria-label="Partidas de la revisión">
 <table class="table"><caption>Partidas incluidas en este corte · MXN</caption><thead><tr><th scope="col">Área / concepto</th><th scope="col">Centro</th><th scope="col">Presupuesto</th><th scope="col">Real documentado</th><th scope="col">Estado y fuente</th></tr></thead><tbody>
-{% for linea in corte_lineas %}<tr><th scope="row">{{ linea.area }} · {{ linea.concepto }}</th><td>{{ linea.centro }}</td><td>${{ linea.presupuesto|floatformat:2|intcomma }}</td><td>{% if linea.real_documentado is not None %}${{ linea.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td><td>{{ linea.estado_real }} · {{ linea.fuente_real|default:'Sin fuente' }}</td></tr>{% empty %}<tr><td colspan="5">Sin partidas en el alcance autorizado.</td></tr>{% endfor %}
+{% for linea in corte_lineas %}<tr><th scope="row">{{ linea.area }} · {{ linea.concepto }}</th><td>{% if linea.sucursal_id %}Sucursal #{{ linea.sucursal_id }}{% else %}Corporativo{% endif %}</td><td>${{ linea.presupuesto|floatformat:2|intcomma }}</td><td>{% if linea.real_documentado is not None %}${{ linea.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td><td>{{ linea.estado_real }} · {{ linea.fuente_real|default:'Sin fuente' }}</td></tr>{% empty %}<tr><td colspan="5">Sin partidas en el alcance autorizado.</td></tr>{% endfor %}
 </tbody></table></div>
 {% if corte_excluidas %}<details><summary>Partidas excluidas del resultado</summary><ul>{% for linea in corte_excluidas %}<li>{{ linea.area }} · {{ linea.concepto }}: {{ linea.motivo }}</li>{% endfor %}</ul></details>{% endif %}
 {% endif %}
