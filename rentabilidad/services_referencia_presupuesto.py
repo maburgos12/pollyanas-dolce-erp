@@ -72,6 +72,11 @@ ETIQUETAS = {'GENERAL': {'B1': 'Presupuesto general 2027 · MXN', 'C3': 'TOTAL A
         'A49': 'Patrocinio · límite $2,000 mensual',
         **{c+'6': m for c,m in zip(COL_MES[:12], ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'])}},
     'COTEJO GENERAL': {}}
+# Los títulos de presentación aprobados conservan las mismas celdas y controles.
+ROTULOS_COMPATIBLES = {
+    ('GENERAL', 'B128'): 'RESULTADO FINAL · después de efectivo y créditos',
+    ('GENERAL', 'B129'): 'Referencia · antes de capital (no es cierre final)',
+}
 for hoja, filas in [('REPARTO CENTRAL', [5] + [32+5*i for i in range(11)]),
                     ('RESULTADOS SUCURSALES', [5,20] + [40+18*i for i in range(11)])]:
     for fila in filas:
@@ -244,7 +249,8 @@ def leer_referencia(datos, *, ejercicio):
                         if getattr(celda, 'coordinate', None) in seleccion:
                             valores[celda.coordinate] = celda
                 for celda, etiqueta in ETIQUETAS[nombre].items():
-                    if celda not in valores or valores[celda].value != etiqueta:
+                    if celda not in valores or valores[celda].value not in (
+                            etiqueta, ROTULOS_COMPATIBLES.get((nombre, celda), etiqueta)):
                         raise ValidationError(f'{nombre}!{celda}: encabezado, mes o centro distinto al diseño 2027.')
                 hojas[nombre] = {}
                 for celda in celdas:

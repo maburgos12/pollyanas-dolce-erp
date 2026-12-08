@@ -92,6 +92,17 @@ class LectorReferenciaTests(SimpleTestCase):
             with self.subTest(valor=valor), self.assertRaises(ValidationError):
                 self.leer(libro_sintetico({'GENERAL': {'F5': valor}}))
 
+    def test_rotulos_actuales_de_presentacion_conservan_el_contrato_financiero(self):
+        rotulos = {'B128': 'RESULTADO FINAL · después de efectivo y créditos',
+                   'B129': 'Referencia · antes de capital (no es cierre final)'}
+        documento = self.leer(libro_sintetico({'GENERAL': rotulos}))
+        self.assertEqual(documento['contenido'], self.leer()['contenido'])
+        for celda in rotulos:
+            with self.subTest(celda=celda), self.assertRaises(ValidationError):
+                self.leer(libro_sintetico({'GENERAL': {**rotulos, celda: 'Resultado sin identificar'}}))
+        with self.assertRaises(ValidationError):
+            self.leer(libro_sintetico({'GENERAL': {**rotulos, 'F128': 1}}))
+
     def test_controles_mensual_anual_y_asignacion_bloquean_inconsistencia(self):
         for hoja, celda in [('GENERAL', 'F129'), ('GENERAL', 'C156'),
                 ('REPARTO CENTRAL', 'B20'), ('REPARTO CENTRAL', 'N27'),

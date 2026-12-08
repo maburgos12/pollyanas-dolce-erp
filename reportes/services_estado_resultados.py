@@ -3,12 +3,19 @@ from decimal import Decimal
 from .models import LineaPresupuestoMensual, ReglaFuenteRubro, RubroPresupuesto
 
 ZERO = Decimal("0")
+NATURALEZAS_FINANCIERAS = {
+    'INGRESO': ('ingresos', 'Ingresos'), 'CONSUMO': ('costos', 'Consumo y merma'),
+    'OPERACION': ('operacion', 'Operación'), 'INTERESES': ('intereses', 'Intereses'),
+    'ISR': ('isr', 'Provisión ISR'), 'INVERSION': ('capex_equipo', 'Inversión'),
+    'CAPITAL': ('capital', 'Principal de créditos'),
+}
 
 _ER_AREAS_EGRESO = [
     ("gastos-venta", "Gastos de venta"),
     ("administracion", "Administración"),
     ("produccion", "Producción (sin materia prima)"),
     ("logistica", "Logística"),
+    ("operacion", "Operación empresa · sin reparto"),
 ]
 
 
@@ -49,6 +56,15 @@ def clasificar_lineas_estado_resultados(lineas):
 
     egreso_keys = {clave for clave, _ in _ER_AREAS_EGRESO}
     for linea in lineas:
+        if (linea.metadata or {}).get("control_presupuesto_nativo"):
+            continue
+        nativo = (linea.rubro.metadata or {}).get("presupuesto_nativo", {})
+        naturaleza = (linea.rubro.metadata or {}).get('naturaleza_financiera') or nativo.get('naturaleza')
+        if nativo or naturaleza:
+            clave = NATURALEZAS_FINANCIERAS.get(naturaleza, (None, ''))[0]
+            if clave:
+                yield linea, clave
+            continue
         area = linea.rubro.area.codigo
         if area == "resultados":
             clave = "ingresos" if linea.rubro.tipo == RubroPresupuesto.TIPO_INGRESO else "costos"
@@ -75,6 +91,7 @@ def leer_estado_resultados(selected_year, selected_version):
     buckets.update(
         ingresos=_er_bucket(), costos=_er_bucket(),
         capex_proyectos=_er_bucket(), capex_equipo=_er_bucket(),
+        intereses=_er_bucket(), isr=_er_bucket(), capital=_er_bucket(),
     )
     # Desglose por concepto (pestaña GENERAL del Excel): cada concepto sumado
     # entre sucursales, agrupado por bloque del P&L, para auditar renglón a
@@ -84,15 +101,22 @@ def leer_estado_resultados(selected_year, selected_version):
     lineas = LineaPresupuestoMensual.objects.filter(
         periodo__year=selected_year, version=selected_version, rubro__activo=True
     ).select_related("rubro", "rubro__area")
+    from .services_presupuesto_nativo import reglas_reales_nativas, real_nativo_vigente
+    reglas_nativas = reglas_reales_nativas(lineas)
     for linea, clave in clasificar_lineas_estado_resultados(lineas):
         celda_det = detalle.setdefault((clave, linea.rubro.concepto), _er_bucket())[linea.periodo.month]
         for celda in (buckets[clave][linea.periodo.month], celda_det):
             celda["ppto"] += linea.monto_presupuesto or ZERO
             if not str(linea.fuente_real or "").strip():
                 celda["sin_fuente"] += 1
+            elif (linea.fuente_real == 'AUTO:NATIVO' and
+                  ((linea.metadata or {}).get('sin_datos_fuente') or not real_nativo_vigente(linea, reglas_nativas))):
+                celda['pendientes'] += 1
             elif linea.monto_real is not None:
                 celda["real"] += linea.monto_real
                 celda["con_real"] = True
+                if linea.fuente_real == 'AUTO:NATIVO':
+                    celda["pendientes"] += len(((linea.metadata or {}).get("real_nativo") or {}).get("pendientes", []))
             else:
                 celda["pendientes"] += 1
 

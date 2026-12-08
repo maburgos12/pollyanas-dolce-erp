@@ -316,6 +316,9 @@ def _render_cierre_dashboard(request, cierre, periodo, sucursal_id=None):
 @login_required
 def dashboard_rentabilidad(request):
     _require_view_rentabilidad(request.user)
+    if request.GET.get('revision'):
+        from reportes.views_presupuesto_real import _respuesta_corte_revision
+        return _respuesta_corte_revision(request, estado_resultados=True, resumen=True)
     periodo = _get_periodo(request)
     if request.GET.get("tab") == "reparto" or request.GET.get("export") == "reparto":
         from reportes.services_estado_resultados import leer_estado_resultados

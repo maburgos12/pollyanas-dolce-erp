@@ -1,0 +1,47 @@
+{% load humanize %}
+<div id="cierre-resultado"{% if revision %} data-revision="{{ revision.pk }}" data-digest="{{ revision.digest }}" data-periodo="{{ revision.periodo|date:'Y-m' }}" data-version="{{ revision.version_presupuesto }}"{% endif %}>
+{% if revision %}
+<section aria-labelledby="cierre-titulo">
+<h2 id="cierre-titulo">Cierre #{{ revision.pk }} · {{ revision.periodo|date:'m/Y' }} · {{ revision.version_presupuesto }}</h2>
+<p>Referencia #{{ revision.referencia_presupuesto_id }} · autor {{ revision.autor.get_username }} · {{ revision.creado_en|date:'d/m/Y H:i' }}.</p>
+<p class="gp-huella">Huella {{ revision.digest }}</p>
+<p><strong>{% if not vigente %}Fuentes posteriores: prepara una nueva revisión.{% elif revision.contenido.completo %}Cobertura completa para revisión.{% else %}Corte parcial: tiene pendientes.{% endif %}</strong> Guardar el corte no equivale a aprobarlo.</p>
+{% if revision.contenido.pendientes %}<details><summary>{{ revision.contenido.pendientes|length }} pendientes de cobertura y conciliación</summary><ul>{% for p in revision.contenido.pendientes %}<li>{{ p }}</li>{% endfor %}</ul></details>{% endif %}
+<p>{{ revision.contenido.alcance }}</p>
+<details><summary>Ver conciliación y fondos del mes</summary>
+<ul>{% for c in revision.contenido.controles %}<li>{{ c.nombre }} · {{ c.referencia }}: {% if c.aprobado %}Conciliado{% elif c.comparacion_base %}Presupuesto nativo distinto de la base inicial{% else %}Pendiente{% endif %} · origen {{ c.esperado }} · ERP {{ c.nativo|default_if_none:'Sin partidas' }}.</li>{% endfor %}</ul>
+<div class="gp-scroll table-responsive" role="region" tabindex="0" aria-label="Fondos del cierre">
+<table><caption>Presupuesto y real documentado · MXN</caption><thead><tr><th scope="col">Concepto</th><th scope="col">Presupuesto</th><th scope="col">Real documentado</th><th scope="col">Pendientes</th></tr></thead>
+<tbody>{% for f in revision.contenido.fondos %}<tr><th scope="row">{{ f.nombre }}</th><td>{% if f.origen is not None %}${{ f.origen|floatformat:2|intcomma }}{% else %}Sin partidas{% endif %}</td><td>{% if f.real_documentado is not None %}${{ f.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td><td>{{ f.reales_pendientes }}{% if not f.lineas %} · falta fuente{% endif %}</td></tr>{% endfor %}</tbody></table>
+</div>
+</details>
+<p>Resultado operativo presupuestado: {% if revision.contenido.resultado_operativo_presupuesto is not None %}${{ revision.contenido.resultado_operativo_presupuesto|floatformat:2|intcomma }}{% else %}No calculable{% endif %}.</p>
+<p>Resultado operativo real{% if not revision.contenido.completo %} · Parcial · subtotal documentado{% endif %}: {% if revision.contenido.resultado_operativo_real is not None %}${{ revision.contenido.resultado_operativo_real|floatformat:2|intcomma }}{% else %}Faltan fuentes para calcularlo{% endif %}.</p>
+<p>{{ revision.contenido.ahorro_estado }}.</p>
+{% if can_manage and not es_planeacion %}<form method="post" action="{{ accion_url }}" data-async-action aria-label="Dictamen y publicación del cierre">
+{% csrf_token %}<input type="hidden" name="accion" value="acto">{{ acto_form.as_p }}
+<button type="submit">Registrar revisión</button>
+</form>{% endif %}
+{% if not es_planeacion %}<h3>Dictámenes y actos</h3><ul>{% for a in revision.actos.all %}<li>{{ a.get_tipo_display }} · {{ a.resultado }} · {{ a.autor.get_username }} · {{ a.creado_en|date:'d/m/Y H:i' }}: {{ a.motivo }}</li>{% empty %}<li>Pendiente de auditoría independiente.</li>{% endfor %}</ul>{% endif %}
+</section>
+{% endif %}
+{% if revision and planeacion_form and es_planeacion %}
+<section id="planeacion-integral" aria-labelledby="planeacion-titulo">
+<h2 id="planeacion-titulo">Precio, volumen y gasto sobre este presupuesto</h2>
+<p>Incluye consumo, toda la operación, intereses, provisión ISR, inversión y principal. Los ajustes son hipótesis: no cambian precios ni personal. La clasificación variable/fijo y el mercado requieren evidencia.</p>
+<form method="post" action="{{ accion_url }}" data-async-action aria-labelledby="planeacion-titulo">
+{% csrf_token %}<input type="hidden" name="accion" value="planear">
+{% for field in planeacion_form %}{% if field.is_hidden %}{{ field }}{% elif field.name == 'precio_pct' or field.name == 'volumen_pct' or field.name == 'variable_base' or field.name == 'meta_resultado' or field.name == 'nombre' %}<p>{{ field.label_tag }} {{ field }} {{ field.errors }}<small>{{ field.help_text }}</small></p>{% endif %}{% endfor %}
+<details><summary>Ajustar gastos identificados y su costo de transición</summary>
+{{ planeacion_form.gastos }}{{ planeacion_form.gastos.errors }}
+{% for field in planeacion_form %}{% if 'reduccion_' in field.name or 'transicion_' in field.name %}<p>{{ field.label_tag }}{{ field }}{{ field.errors }}</p>{% endif %}{% endfor %}
+</details>
+{{ planeacion_form.non_field_errors }}<button type="submit">Comparar alternativa</button> <button type="submit" name="accion" value="guardar_plan">Guardar alternativa</button>
+</form>
+{% if planeacion_resultado %}<div role="status"><h3>Alternativa calculada</h3>
+{% include 'rentabilidad/_resultado_planeacion.html' with resultado=planeacion_resultado %}
+{% if escenario_guardado %}<p role="status">Alternativa guardada: <a href="{% url 'rentabilidad_escenario' escenario_guardado.pk %}">{{ escenario_guardado.nombre }}</a>.</p>{% endif %}</div>{% endif %}
+</section>
+{% endif %}
+
+</div>

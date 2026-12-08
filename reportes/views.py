@@ -4531,7 +4531,7 @@ def presupuesto_maestro(request: HttpRequest) -> HttpResponse:
     selected_month = max(1, min(selected_month, 12))
     selected_version = normalize_version(request.GET.get("version"))
     selected_area = normalize_area_code(request.GET.get("area") or "")
-    if selected_area and selected_area not in {code for code, _, _ in AREA_DEFINITIONS}:
+    if selected_area and selected_area not in {code for code, _, _ in AREA_DEFINITIONS} | {'presupuesto-integral'}:
         selected_area = ""
 
     if request.method == "POST":
@@ -4556,6 +4556,7 @@ def presupuesto_maestro(request: HttpRequest) -> HttpResponse:
                     codigo_cuenta=request.POST.get("codigo_cuenta") or "",
                     sucursal_id=_parse_int(request.POST.get("sucursal_id"), 0) or None,
                     user=request.user,
+                    naturaleza=request.POST.get('naturaleza') or '',
                 )
                 messages.success(request, "Concepto agregado al presupuesto maestro.")
             elif action == "import_file":
@@ -4601,7 +4602,14 @@ def presupuesto_maestro(request: HttpRequest) -> HttpResponse:
         version=selected_version,
         area=selected_area or None,
     )
+    vista_anual = request.GET.get('vista') == 'anual'
+    if not vista_anual:
+        matrix['months'] = [item for item in matrix['months'] if item[1] == selected_month]
+        for row in matrix['rows']:
+            row['months'] = [row['months'][selected_month - 1]]
     context = {
+        "vista_anual": vista_anual,
+        "matrix_colspan": len(matrix['months']) + 2,
         "module_tabs": _reportes_module_tabs("presupuesto_maestro"),
         "matrix": matrix,
         "consolidado": consolidado,
