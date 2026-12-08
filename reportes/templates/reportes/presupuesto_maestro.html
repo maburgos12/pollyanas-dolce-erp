@@ -191,11 +191,18 @@
         </tr>
         {% if forloop.last %}
         <tr class="budget-master-total-row">
-          <td>Total {{ group.grouper.nombre }}</td>
+          <td>Resumen anual · {{ group.grouper.nombre }}</td>
           <td colspan="{{ matrix.months|length }}"></td>
           <td>
             {% for area_total in matrix.area_totals %}
-              {% if area_total.area.id == group.grouper.id %}${{ area_total.total|floatformat:2|intcomma }}{% endif %}
+              {% if area_total.area.id == group.grouper.id %}
+                {% if area_total.nativo %}
+                  Ingresos: ${{ area_total.ingresos|floatformat:2|intcomma }}<br>
+                  Salidas: ${{ area_total.salidas|floatformat:2|intcomma }}<br>
+                  <strong>Saldo presupuestado: ${{ area_total.signed_total|floatformat:2|intcomma }}</strong><br>
+                  <small>Ingresos menos salidas; incluye inversión y capital. No es utilidad neta.</small>
+                {% else %}${{ area_total.total|floatformat:2|intcomma }}{% endif %}
+              {% endif %}
             {% endfor %}
           </td>
         </tr>
@@ -215,8 +222,8 @@
   </section>
 
   <section class="budget-master-consolidado">
-    <h2>Consolidado {{ selected_month_name }} {{ selected_year }}</h2>
-    <div class="budget-master-table-wrap">
+    <h2 id="consolidado-presupuesto">Consolidado {{ selected_month_name }} {{ selected_year }}</h2>
+    <div class="budget-master-table-wrap" tabindex="0" role="region" aria-labelledby="consolidado-presupuesto">
       <table class="budget-master-table">
         <thead>
           <tr>
@@ -230,15 +237,16 @@
         <tbody>
           {% for area in consolidado.areas %}
           <tr class="budget-master-area-row">
-            <td>{{ area.nombre }}</td>
-            <td>${{ area.total_presupuesto|floatformat:2|intcomma }}</td>
-            <td>${{ area.total_real|floatformat:2|intcomma }}</td>
-            <td>${{ area.total_varianza|floatformat:2|intcomma }}</td>
-            <td>{{ area.varianza_pct|floatformat:2|intcomma }}%</td>
+            <th scope="row">{{ area.nombre }}{% if area.nativo %}<br><small>Saldo de ingresos menos salidas, incluido capital</small>{% endif %}
+              {% if area.con_real == 0 %}<br><small>Sin datos reales</small>{% elif area.parcial %}<br><small>Parcial · Subtotal documentado</small>{% endif %}</th>
+            <td>${% if area.nativo %}{{ area.total_presupuesto_signed|floatformat:2|intcomma }}{% else %}{{ area.total_presupuesto|floatformat:2|intcomma }}{% endif %}</td>
+            <td>{% if area.total_real is None %}Sin datos{% elif area.nativo %}${{ area.saldo_real|floatformat:2|intcomma }}{% else %}${{ area.total_real|floatformat:2|intcomma }}{% endif %}</td>
+            <td>{% if area.total_varianza is None %}—{% elif area.nativo %}${{ area.saldo_varianza|floatformat:2|intcomma }}{% else %}${{ area.total_varianza|floatformat:2|intcomma }}{% endif %}</td>
+            <td>{% if area.varianza_pct is None or area.nativo %}—{% else %}{{ area.varianza_pct|floatformat:2|intcomma }}%{% endif %}</td>
           </tr>
           {% for row in area.rubros %}
           <tr class="budget-master-row {{ row.type_class }}">
-            <td>{{ row.concepto }}</td>
+            <td>{{ row.concepto }}{% if row.parcial %}<br><small>Parcial · Subtotal documentado</small>{% endif %}</td>
             <td>${{ row.presupuesto|floatformat:2|intcomma }}</td>
             <td>{% if row.real is not None %}${{ row.real|floatformat:2|intcomma }}{% else %}-{% endif %}</td>
             <td class="budget-master-var {{ row.tone }}">{% if row.varianza is not None %}${{ row.varianza|floatformat:2|intcomma }}{% else %}-{% endif %}</td>

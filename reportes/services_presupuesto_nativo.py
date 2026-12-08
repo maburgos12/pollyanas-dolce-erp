@@ -171,6 +171,7 @@ def actualizar_reales_nativos(user, *, periodo, version):
     from django.utils import timezone
     from reportes.models import ReglaFuenteRubro
     from reportes.services_presupuesto_real import PresupuestoRealConsolidacionService, es_escribible
+    from reportes.services_rentabilidad_gastos import _vigente
     _require_manage_rentabilidad(user)
     if not can_manage_module(user, 'reportes'):
         raise PermissionDenied('Se requiere gestionar Reportes para actualizar las fuentes del presupuesto.')
@@ -192,6 +193,9 @@ def actualizar_reales_nativos(user, *, periodo, version):
                 tipo_fuente=ReglaFuenteRubro.FUENTE_MANUAL).order_by('pk'))
         pendientes, partes = [], []
         for regla in reglas:
+            if not _vigente(regla, periodo):
+                pendientes.append(regla.pk)
+                continue
             try:
                 importe, disponible = motor._monto_regla(regla, periodo, indices)
                 aporte = (importe * regla.signo).quantize(Decimal('0.01'))
@@ -229,7 +233,8 @@ def actualizar_reales_nativos(user, *, periodo, version):
 
 
 CAMPOS_REGLA = ('id','rubro_id','tipo_fuente','categoria_gasto_id','modo_asignacion',
-                'clave_fuente','activa','rubro__activo','filtros','signo')
+                'clave_fuente','activa','rubro__activo','filtros','signo',
+                'centro_costo_id','sucursal_id','rubro__sucursal_id','rubro__area__codigo')
 
 
 def reglas_reales_nativas(lineas):
@@ -252,3 +257,94 @@ def real_nativo_vigente(linea, reglas):
             and sum((Decimal(p['monto']) for p in partes), Decimal('0')) == linea.monto_real)
     except (KeyError, TypeError, ArithmeticError):
         return False
+
+
+def planificar_fuentes(*, ejercicio, version, enlaces):
+    """Plan exacto de enlaces posteriores a la carga; no cambia importes ni reglas."""
+    if version != 'REVISADO' or type(ejercicio) is not int or ejercicio != 2027:
+        raise ValidationError('Los enlaces requieren ejercicio válido y versión REVISADO.')
+    if not isinstance(enlaces, list) or not enlaces or len(enlaces) > len(FILAS):
+        raise ValidationError('Se requiere una lista acotada de partidas y fuentes revisadas.')
+    claves = []
+    for enlace in enlaces:
+        if not isinstance(enlace, dict):
+            raise ValidationError('Un enlace debe contener partida, reglas y evidencia.')
+        clave = enlace.get('codigo_cuenta')
+        if clave not in {f'P27:GENERAL:B{fila}' for fila in FILAS}:
+            raise ValidationError('La partida no pertenece al presupuesto nativo.')
+        claves.append(clave)
+        evidencia = enlace.get('evidencia')
+        if (not isinstance(evidencia, str) or not evidencia.strip() or len(evidencia) > 1000
+                or not enlace.get('source_rule_ids')):
+            raise ValidationError('Cada enlace requiere IDs de reglas y referencia de evidencia revisada.')
+    if len(claves) != len(set(claves)):
+        raise ValidationError('Una partida aparece más de una vez en el plan.')
+    lineas = list(LineaPresupuestoMensual.objects.filter(periodo__year=ejercicio, version=version,
+        metadata__has_key='presupuesto_nativo').select_related('rubro').order_by('pk'))
+    por_clave = {}
+    for linea in lineas:
+        por_clave.setdefault(linea.rubro.codigo_cuenta, []).append(linea)
+    if any(len(por_clave.get(clave, [])) != 12 for clave in claves):
+        raise ValidationError('Faltan las doce mensualidades de alguna partida.')
+    propuestas = {e['codigo_cuenta']: e for e in enlaces}
+    if any(clave not in propuestas and any((l.metadata or {}).get('source_rule_ids', []) !=
+            (filas[0].metadata or {}).get('source_rule_ids', []) for l in filas)
+            for clave, filas in por_clave.items()):
+        raise ValidationError('Una partida conserva enlaces distintos por mes; revisa su alcance antes de enlazar.')
+    registros = [{'source_rule_ids': propuestas[clave]['source_rule_ids'] if clave in propuestas
+        else filas[0].metadata.get('source_rule_ids', [])} for clave, filas in por_clave.items()]
+    _reglas_fuente({'records': registros})
+    ids = [pk for registro in registros for pk in registro['source_rule_ids']]
+    from reportes.models import ReglaFuenteRubro
+    reglas = list(ReglaFuenteRubro.objects.filter(pk__in=ids).order_by('pk').values(*CAMPOS_REGLA))
+    estado = [{'id':l.pk, 'rubro_id':l.rubro_id, 'periodo':l.periodo,
+        'metadata':l.metadata, 'monto_presupuesto':l.monto_presupuesto,
+        'monto_real':l.monto_real, 'fuente_real':l.fuente_real} for l in lineas]
+    return documento({'contrato':'enlaces-presupuesto-nativo-v1', 'ejercicio':ejercicio,
+        'version':version, 'enlaces':enlaces, 'estado_sha256':digest(estado),
+        'reglas':reglas, 'lineas_afectadas':[l.pk for l in lineas if l.rubro.codigo_cuenta in propuestas],
+        'efecto':'Sólo metadata de enlaces; no cambia presupuesto, reales, reglas, ORIGINAL ni cierres guardados.'})
+
+
+@transaction.atomic
+def aplicar_fuentes(user, *, ejercicio, version, enlaces, plan_digest):
+    from django.core.exceptions import PermissionDenied
+    from reportes.models import ReglaFuenteRubro
+    from orquestacion.models import OrchestrationRule
+    from rentabilidad.services_cierre_nativo import _bloquear
+    _require_manage_rentabilidad(user)
+    if not can_manage_module(user, 'reportes'):
+        raise PermissionDenied('Se requiere gestionar Reportes para enlazar fuentes.')
+    planificar_fuentes(ejercicio=ejercicio,version=version,enlaces=enlaces)
+    # El cierre mantiene esta fila antes de escribir líneas y tomar el advisory.
+    if OrchestrationRule.objects.select_for_update().filter(code='financial_month_close').first() is None:
+        raise ValidationError('Prepara la configuración del cierre deshabilitada antes de enlazar fuentes.')
+    for mes in range(1,13):
+        _bloquear(date(ejercicio,mes,1),version)
+    rubros = RubroPresupuesto.objects.filter(
+        lineas_mensuales__periodo__year=ejercicio,
+        lineas_mensuales__version=version).values('pk')
+    list(RubroPresupuesto.objects.select_for_update().filter(pk__in=rubros).order_by('pk'))
+    lineas = list(LineaPresupuestoMensual.objects.select_for_update().filter(
+        periodo__year=ejercicio,version=version,metadata__has_key='presupuesto_nativo').select_related('rubro').order_by('pk'))
+    ids = {pk for l in lineas for pk in l.metadata.get('source_rule_ids', [])}
+    ids.update(pk for e in enlaces for pk in e.get('source_rule_ids', []))
+    list(ReglaFuenteRubro.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+    plan = planificar_fuentes(ejercicio=ejercicio,version=version,enlaces=enlaces)
+    firma = digest(enlaces)
+    por_clave = {e['codigo_cuenta']:e for e in enlaces}
+    afectadas = [l for l in lineas if l.rubro.codigo_cuenta in por_clave]
+    if afectadas and all(l.metadata.get('enlace_fuentes_digest') == firma and
+            l.metadata.get('source_rule_ids') == por_clave[l.rubro.codigo_cuenta]['source_rule_ids'] for l in afectadas):
+        return {'created':False,'lineas':len(afectadas),'enlaces_digest':firma}
+    if digest(plan) != plan_digest:
+        raise ValidationError('Cambió el presupuesto o sus reglas; prepara y revisa el plan de nuevo.')
+    for linea in afectadas:
+        enlace = por_clave[linea.rubro.codigo_cuenta]
+        linea.metadata = {**linea.metadata, 'source_rule_ids':enlace['source_rule_ids'],
+            'enlace_fuentes_digest':firma,'enlace_fuentes_evidencia':enlace['evidencia']}
+        linea.save(update_fields=['metadata','actualizado_en'])
+    log_event(user,'presupuesto_fuentes_enlazadas','reportes.LineaPresupuestoMensual','',
+        {'plan_digest':plan_digest,'enlaces_digest':firma,'lineas':plan['lineas_afectadas'],
+         'enlaces':enlaces,'reglas':plan['reglas']})
+    return {'created':True,'lineas':len(afectadas),'enlaces_digest':firma}

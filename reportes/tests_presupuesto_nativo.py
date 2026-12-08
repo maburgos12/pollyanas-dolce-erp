@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from reportes.models import AreaPresupuesto, RubroPresupuesto, LineaPresupuestoMensual
 from reportes.services_presupuesto_nativo import FILAS, naturaleza, planificar_semilla, aplicar_semilla
@@ -81,6 +81,142 @@ class PresupuestoNativoTests(TestCase):
         with self.assertRaises(ValidationError):planificar_semilla(s,self.ref.pk)
         s=self.semilla();s['records'].append(s['records'][0])
         with self.assertRaises(ValidationError):planificar_semilla(s,self.ref.pk)
+
+    def test_editor_agregados_sin_datos_parciales_y_ceros_confirmados(self):
+        from reportes.services_presupuesto_maestro import PresupuestoMaestroService
+        self.aplicar()
+        service = PresupuestoMaestroService()
+        def agregado():
+            return service.build_consolidado(periodo='2027-02')['areas'][0]
+        self.assertIsNone(agregado()['total_real'])
+        self.assertIsNone(agregado()['total_varianza'])
+        linea = LineaPresupuestoMensual.objects.filter(periodo=date(2027,2,1)).first()
+        linea.monto_real = D('0'); linea.fuente_real = 'MANUAL:fixture'; linea.save()
+        parcial = agregado()
+        self.assertEqual(parcial['total_real'], D('0'))
+        self.assertTrue(parcial['parcial'])
+        self.assertIsNone(parcial['varianza_pct'])
+        self.assertIsNone(parcial['total_varianza'])
+        LineaPresupuestoMensual.objects.filter(periodo=date(2027,2,1)).update(
+            monto_real=D('0'), fuente_real='MANUAL:fixture')
+        completo = agregado()
+        self.assertFalse(completo['parcial'])
+        self.assertEqual(completo['total_real'], D('0'))
+        self.assertEqual(completo['total_varianza'], D('0'))
+
+    def test_editor_separa_ingresos_salidas_y_saldo_sin_sumarlos_como_resultado(self):
+        from reportes.services_presupuesto_maestro import PresupuestoMaestroService
+        self.aplicar()
+        for naturaleza, importe in [('INGRESO','1000'),('CONSUMO','200'),('CAPITAL','50')]:
+            linea = LineaPresupuestoMensual.objects.filter(periodo=date(2027,2,1),
+                rubro__metadata__presupuesto_nativo__naturaleza=naturaleza).first()
+            linea.monto_presupuesto = D(importe); linea.monto_real = D(importe)
+            linea.fuente_real = 'MANUAL:fixture'; linea.save()
+        service = PresupuestoMaestroService()
+        matriz = service.annual_matrix(year=2027, version='ORIGINAL')
+        total = matriz['area_totals'][0]
+        self.assertEqual(total['ingresos'], D('1000'))
+        self.assertEqual(total['salidas'], D('250'))
+        self.assertEqual(total['signed_total'], D('750'))
+        resumen = service.build_consolidado(periodo='2027-02')
+        consolidado = resumen['areas'][0]
+        self.assertEqual(consolidado['saldo_real'], D('750'))
+        self.assertEqual(resumen['totales']['presupuesto'], D('750'))
+        self.assertEqual(resumen['totales']['real'], D('750'))
+        self.assertTrue(consolidado['parcial'])
+        self.client.force_login(self.user)
+        from django.urls import reverse
+        respuesta = self.client.get(reverse('reportes:presupuesto_maestro'), {'year':2027,'month':2})
+        self.assertContains(respuesta, 'Saldo presupuestado')
+        self.assertContains(respuesta, 'Subtotal documentado')
+        respuesta = self.client.get(reverse('api_presupuesto_consolidado'), {'periodo':'2027-02'})
+        self.assertEqual(respuesta.status_code,200)
+        self.assertEqual(D(respuesta.json()['totales']['real']),D('750'))
+        self.assertIsNone(respuesta.json()['totales']['varianza'])
+        self.assertTrue(respuesta.json()['areas'][0]['parcial'])
+
+        area = AreaPresupuesto.objects.create(codigo='extra_fixture',nombre='Área adicional')
+        rubro = RubroPresupuesto.objects.create(area=area,concepto='Gasto adicional',tipo='EGRESO')
+        LineaPresupuestoMensual.objects.create(rubro=rubro,periodo=date(2027,2,1),
+            monto_presupuesto=D('100'),monto_real=D('100'),fuente_real='MANUAL:fixture')
+        mixto = service.build_consolidado(periodo='2027-02')
+        self.assertEqual(mixto['totales']['presupuesto'],D('650'))
+        self.assertEqual(mixto['totales']['real'],D('650'))
+
+    def test_enlazar_fuentes_despues_de_cargar_preserva_importes_y_exige_plan_vigente(self):
+        from reportes.models import ReglaFuenteRubro
+        from reportes.services_presupuesto_nativo import planificar_fuentes, aplicar_fuentes
+        self.ref = guardar_referencia(self.user, ejercicio=2027, version='REVISADO',
+            documento=leer_referencia(libro_sintetico(), ejercicio=2027))
+        self.aplicar()
+        area = AreaPresupuesto.objects.create(codigo='fixture_fuente',nombre='Fuente')
+        rubro = RubroPresupuesto.objects.create(area=area,concepto='Combustible',tipo='EGRESO')
+        regla = ReglaFuenteRubro.objects.create(rubro=rubro,tipo_fuente='COMBUSTIBLE_UNIDAD',
+            filtros={'unidades':['FIXTURE-A']})
+        enlaces = [{'codigo_cuenta':'P27:GENERAL:B69','source_rule_ids':[regla.pk],
+            'evidencia':'recibo revisado fixture, no inferencia por nombre'}]
+        args = dict(ejercicio=2027,version='REVISADO',enlaces=enlaces)
+        plan = planificar_fuentes(**args)
+        import json
+        from io import StringIO
+        from tempfile import NamedTemporaryFile
+        from django.core.management import call_command
+        with NamedTemporaryFile(mode='w+',suffix='.json') as archivo:
+            json.dump(args,archivo); archivo.flush()
+            salida = StringIO()
+            call_command('presupuesto_fuentes_nativas',enlaces=archivo.name,
+                actor=self.user.username,stdout=salida)
+        self.assertEqual(json.loads(salida.getvalue())['plan_digest'],digest(plan))
+        with self.assertRaisesMessage(ValidationError,'configuración del cierre'):
+            aplicar_fuentes(self.user,**args,plan_digest=digest(plan))
+        from orquestacion.services.cierre_financiero import configurar_cierre
+        cierre = configurar_cierre(self.user,referencia_id=self.ref.pk,enabled=False)
+        linea = LineaPresupuestoMensual.objects.filter(rubro__codigo_cuenta='P27:GENERAL:B69',
+            periodo=date(2027,2,1),version='REVISADO').get()
+        linea.monto_real = D('123.45'); linea.fuente_real = 'MANUAL:fixture'; linea.save()
+        with self.assertRaises(ValidationError):
+            aplicar_fuentes(self.user,**args,plan_digest=digest(plan))
+        plan = planificar_fuentes(**args)
+        importe_anterior = linea.monto_presupuesto
+        resultado = aplicar_fuentes(self.user,**args,plan_digest=digest(plan))
+        self.assertTrue(resultado['created'])
+        self.assertEqual(resultado['lineas'],12)
+        linea.refresh_from_db()
+        self.assertEqual(linea.monto_real,D('123.45'))
+        self.assertEqual(linea.fuente_real,'MANUAL:fixture')
+        self.assertEqual(linea.monto_presupuesto,importe_anterior)
+        self.assertEqual(linea.metadata['source_rule_ids'],[regla.pk])
+        self.assertFalse(aplicar_fuentes(self.user,**args,plan_digest=digest(plan))['created'])
+        cierre.refresh_from_db()
+        self.assertFalse(cierre.is_active)
+        repetido = {**enlaces[0],'codigo_cuenta':'P27:GENERAL:B68'}
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(ejercicio=2027,version='REVISADO',enlaces=enlaces+[repetido])
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(ejercicio=2027,version='ORIGINAL',enlaces=enlaces)
+        otro = LineaPresupuestoMensual.objects.get(rubro__codigo_cuenta='P27:GENERAL:B68',
+            periodo=date(2027,2,1),version='REVISADO')
+        otro.metadata['source_rule_ids'] = [regla.pk]; otro.save()
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(**args)
+
+    def test_fuente_fuera_de_vigencia_no_publica_real_ni_cero(self):
+        from unittest.mock import patch
+        from reportes.models import ReglaFuenteRubro
+        from reportes.services_presupuesto_nativo import actualizar_reales_nativos
+        self.aplicar()
+        origen = RubroPresupuesto.objects.create(area=AreaPresupuesto.objects.get(codigo='presupuesto-integral'),
+            concepto='Fuente limitada',tipo='EGRESO')
+        regla = ReglaFuenteRubro.objects.create(rubro=origen,tipo_fuente='OBLIGACION_GASTO',
+            filtros={'hasta':'2026-12'})
+        linea = LineaPresupuestoMensual.objects.get(rubro__codigo_cuenta='P27:GENERAL:B98',periodo=date(2027,2,1))
+        linea.metadata['source_rule_ids'] = [regla.pk]; linea.save()
+        with patch('reportes.services_presupuesto_real.PresupuestoRealConsolidacionService._monto_regla') as motor:
+            actualizar_reales_nativos(self.user,periodo=date(2027,2,1),version='ORIGINAL')
+        motor.assert_not_called()
+        linea.refresh_from_db()
+        self.assertIsNone(linea.monto_real)
+        self.assertEqual(linea.metadata['real_nativo']['pendientes'],[regla.pk])
 
     def test_cierre_completo_con_ceros_confirmados_dictamen_y_reintento(self):
         from rentabilidad.services_cierre_nativo import preparar_cierre,registrar_acto
@@ -323,3 +459,46 @@ class PresupuestoNativoTests(TestCase):
         with self.assertRaises(ValidationError):
             aplicar_semilla(self.user,semilla=semilla,referencia_id=self.ref.pk,plan_digest=digest(plan))
         self.assertFalse(LineaPresupuestoMensual.objects.exists())
+
+class EnlacesFuentesConcurrenciaTests(TransactionTestCase):
+    def test_espera_al_cierre_antes_de_tomar_lineas_o_advisory(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connection, connections, transaction, OperationalError
+        from orquestacion.models import AgentDefinition, OrchestrationRule
+        from reportes.models import ReglaFuenteRubro
+        from reportes.services_presupuesto_nativo import planificar_fuentes, aplicar_fuentes
+        from rentabilidad.services_cierre_nativo import _bloquear
+        user = get_user_model().objects.create_superuser('enlace_concurrente',password='fixture')
+        area = AreaPresupuesto.objects.create(codigo='fuente_fixture',nombre='Fuente fixture')
+        rubro = RubroPresupuesto.objects.create(area=area,concepto='Combustible',tipo='EGRESO',
+            codigo_cuenta='P27:GENERAL:B88')
+        regla = ReglaFuenteRubro.objects.create(rubro=rubro,tipo_fuente='COMBUSTIBLE_UNIDAD',
+            filtros={'unidades':['FIXTURE-A']})
+        for mes in range(1,13):
+            LineaPresupuestoMensual.objects.create(rubro=rubro,periodo=date(2027,mes,1),version='REVISADO',
+                monto_presupuesto=D('10'),metadata={'presupuesto_nativo':{'naturaleza':'OPERACION'}})
+        agente = AgentDefinition.objects.create(code='fpa_coordinador',name='Coordinación fixture')
+        cierre = OrchestrationRule.objects.create(code='financial_month_close',name='Cierre fixture',
+            primary_agent=agente,trigger_type='event',is_active=False)
+        args = dict(ejercicio=2027,version='REVISADO',enlaces=[{'codigo_cuenta':rubro.codigo_cuenta,
+            'source_rule_ids':[regla.pk],'evidencia':'Fuente sintética revisada'}])
+        firma = digest(planificar_fuentes(**args))
+
+        def enlazar():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '250ms'")
+                    cursor.execute("SET statement_timeout = '2s'")
+                aplicar_fuentes(user,**args,plan_digest=firma)
+            except OperationalError as exc:
+                return getattr(exc.__cause__,'sqlstate',None) or getattr(exc.__cause__,'pgcode',None)
+            finally:
+                connections.close_all()
+
+        with transaction.atomic():
+            OrchestrationRule.objects.select_for_update().get(pk=cierre.pk)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(enlazar).result(timeout=4),'55P03')
+            _bloquear(date(2027,1,1),'REVISADO')
+            self.assertFalse(LineaPresupuestoMensual.objects.filter(metadata__has_key='source_rule_ids').exists())
+        self.assertTrue(aplicar_fuentes(user,**args,plan_digest=firma)['created'])

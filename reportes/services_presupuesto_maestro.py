@@ -1147,9 +1147,18 @@ class PresupuestoMaestroService:
                     "total_presupuesto_signed": Decimal("0"),
                     "total_real": Decimal("0"),
                     "total_varianza": Decimal("0"),
+                    "saldo_real": Decimal("0"),
+                    "con_real": 0,
+                    "parcial": False,
+                    "nativo": False,
                 },
             )
             actual, fuente_real = self._line_actual(line, actuals, consumed_actuals, reglas_nativas)
+            nativo = bool((line.metadata or {}).get('presupuesto_nativo'))
+            parcial = fuente_real == 'AUTO:NATIVO' and bool(
+                (line.metadata or {}).get('real_nativo', {}).get('pendientes'))
+            area_payload['nativo'] |= nativo
+            area_payload['parcial'] |= parcial
             budget = money(line.monto_presupuesto)
             signed_budget = self._signed_budget(budget, rubro.tipo)
             actual_value = money(actual) if actual is not None else Decimal("0")
@@ -1169,8 +1178,9 @@ class PresupuestoMaestroService:
                 "presupuesto_signed": signed_budget,
                 "real": actual_value if actual is not None else None,
                 "fuente_real": fuente_real,
-                "varianza": variance if actual is not None else None,
-                "varianza_pct": pct if actual is not None else None,
+                "varianza": variance if actual is not None and not parcial else None,
+                "varianza_pct": pct if actual is not None and not parcial else None,
+                "parcial": parcial,
                 "tone": tone,
             }
             area_payload["rubros"].append(row)
@@ -1178,6 +1188,8 @@ class PresupuestoMaestroService:
             area_payload["total_presupuesto_signed"] += signed_budget
             total_budget += budget
             if actual is not None:
+                area_payload['con_real'] += 1
+                area_payload['saldo_real'] += self._signed_budget(actual_value, rubro.tipo)
                 area_payload["total_real"] += actual_value
                 area_payload["total_varianza"] += variance
                 total_actual += actual_value
@@ -1186,7 +1198,7 @@ class PresupuestoMaestroService:
         areas = list(area_map.values())
         for area_payload in areas:
             actual_key = self.AREA_ACTUAL_KEYS.get(str(area_payload["codigo"]))
-            if actual_key and actual_key in actuals:
+            if not area_payload['nativo'] and actual_key and actual_key in actuals:
                 previous_actual = money(area_payload["total_real"])
                 canonical_actual = money(actuals[actual_key])
                 previous_variance = money(area_payload["total_varianza"])
@@ -1196,9 +1208,34 @@ class PresupuestoMaestroService:
                 total_actual += canonical_actual - previous_actual
                 total_variance += canonical_variance - previous_variance
                 area_payload["fuente_real"] = "reportes.EmpresaResultadoMensual"
-            area_payload["varianza_pct"] = variance_pct(area_payload["total_varianza"], area_payload["total_presupuesto"])
+                area_payload['saldo_real'] = canonical_actual if actual_key == 'ventas' else -canonical_actual
+                area_payload['con_real'] = len(area_payload['rubros'])
+            area_payload['parcial'] |= area_payload['con_real'] < len(area_payload['rubros'])
+            if area_payload['nativo']:
+                total_budget += area_payload['total_presupuesto_signed'] - area_payload['total_presupuesto']
+                total_actual += area_payload['saldo_real'] - area_payload['total_real']
+                diferencia = area_payload['saldo_real'] - area_payload['total_presupuesto_signed']
+                total_variance += diferencia - area_payload['total_varianza']
+                area_payload['total_presupuesto'] = area_payload['total_presupuesto_signed']
+                area_payload['total_real'] = area_payload['saldo_real']
+                area_payload['total_varianza'] = diferencia
+            if not area_payload['con_real']:
+                area_payload['total_real'] = area_payload['saldo_real'] = None
+            if area_payload['parcial']:
+                area_payload['total_varianza'] = None
+            area_payload['saldo_varianza'] = (
+                area_payload['saldo_real'] - area_payload['total_presupuesto_signed']
+                if area_payload['nativo'] and not area_payload['parcial'] else None)
+            area_payload["varianza_pct"] = (variance_pct(area_payload["total_varianza"], area_payload["total_presupuesto"])
+                if area_payload['total_varianza'] is not None else None)
             area_payload["tone"] = "neutral"
             area_payload["tipo_mix"] = self._area_type_mix(area_payload["rubros"])
+
+        if any(a['nativo'] for a in areas):
+            # Una partida adicional de otra área también conserva su signo en el saldo.
+            total_budget = sum((a['total_presupuesto_signed'] for a in areas), Decimal('0'))
+            total_actual = sum((a['saldo_real'] for a in areas if a['saldo_real'] is not None), Decimal('0'))
+            total_variance = total_actual - total_budget
 
         return {
             "periodo": period,
@@ -1206,11 +1243,13 @@ class PresupuestoMaestroService:
             "areas": areas,
             "totales": {
                 "presupuesto": total_budget,
-                "real": total_actual,
-                "varianza": total_variance,
-                "varianza_pct": variance_pct(total_variance, total_budget),
+                "real": total_actual if any(a['con_real'] for a in areas) else None,
+                "varianza": total_variance if areas and not any(a['parcial'] for a in areas) else None,
+                "varianza_pct": variance_pct(total_variance, total_budget) if areas and not any(a['parcial'] for a in areas) else None,
             },
-            "actual_source": "reportes.EmpresaResultadoMensual",
+            "parcial": any(a['parcial'] for a in areas),
+            "actual_source": ("reportes.LineaPresupuestoMensual" if any(a['nativo'] for a in areas)
+                else "reportes.EmpresaResultadoMensual"),
             "actuals": {key: value for key, value in actuals.items()},
             "actual_labels": ACTUAL_LABELS,
         }
@@ -1266,10 +1305,15 @@ class PresupuestoMaestroService:
                     "total": Decimal("0"),
                     "signed_total": Decimal("0"),
                     "row_count": 0,
+                    "ingresos": Decimal("0"),
+                    "salidas": Decimal("0"),
+                    "nativo": False,
                 },
             )
             area_total["total"] += total
             area_total["signed_total"] += signed_total
+            area_total['ingresos' if rubro.tipo == RubroPresupuesto.TIPO_INGRESO else 'salidas'] += total
+            area_total['nativo'] |= bool((rubro.metadata or {}).get('presupuesto_nativo'))
             area_total["row_count"] += 1
             rows.append(
                 {
