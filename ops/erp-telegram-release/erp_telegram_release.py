@@ -378,7 +378,7 @@ def schedule_request(kind, binding, ledger, matching, issue, revalidate):
         return result
 
 
-def request_release(number, api, ledger, config, telegram, production=production_sha, expected_head=None):
+def request_release(number, api, ledger, config, telegram, production=production_sha, expected_head=None, *, git_transition=None):
     if type(number) is not int or number <= 0:
         raise ValueError('invalid_pr')
     head = expected_head or api('GET', PREFIX + f'/pulls/{number}')['head']['sha']
@@ -386,23 +386,41 @@ def request_release(number, api, ledger, config, telegram, production=production
         raise ValueError('invalid_sha')
     def check():
         pr = eligible(api, number, head)
-        if production() != pr['base']['sha']:
-            raise ValueError('production_not_at_base')
+        if git_transition is None:
+            if production() != pr['base']['sha']:
+                raise ValueError('production_not_at_base')
+        else:
+            from erp_release_transition import GitBaseTransition
+            if (not isinstance(git_transition, GitBaseTransition) or git_transition.api != api
+                    or git_transition.ledger.directory != ledger.directory
+                    or git_transition.validate_evidence() != pr['base']['sha']):
+                raise ValueError('explicit_git_transition_required')
+    # A deferred native intent cannot reconstruct a private operator certificate.
+    if git_transition is not None and not approval_window()[0]:
+        raise ValueError('outside_approval_hours')
     return schedule_request('release', {'pr': number, 'head': head}, ledger,
         lambda row: row['pr'] == number and row['head_sha'] == head,
-        lambda: _request_release(number, api, ledger, config, telegram, production, head), check)
+        lambda: _request_release(number, api, ledger, config, telegram, production, head, git_transition=git_transition), check)
 
 
-def _request_release(number, api, ledger, config, telegram, production=production_sha, expected_head=None):
+def _request_release(number, api, ledger, config, telegram, production=production_sha, expected_head=None, *, git_transition=None):
     if type(number) is not int or number <= 0:
         raise ValueError('invalid_pr')
     pr = eligible(api, number, expected_head)
     base, head = pr['base']['sha'], pr['head']['sha']
-    if production() != base:
-        raise ValueError('production_not_at_base')
+    runtime = production()
+    if git_transition is None:
+        if runtime != base:
+            raise ValueError('production_not_at_base')
+    else:
+        from erp_release_transition import GitBaseTransition
+        if (not isinstance(git_transition, GitBaseTransition) or git_transition.api != api
+                or git_transition.ledger.directory != ledger.directory
+                or git_transition.validate_evidence() != base):
+            raise ValueError('explicit_git_transition_required')
     if not approval_window()[0]:
         raise ValueError('outside_approval_hours')
-    row = dict(repo=REPO, pr=number, head_sha=head, base_sha=base, production_sha=base,
+    row = dict(repo=REPO, pr=number, head_sha=head, base_sha=runtime, production_sha=runtime,
                nonce=secrets.token_hex(12), expires=int(time.time()) + APPROVAL_TTL_SECONDS, message_id=None,
                chat_id=config['chat_id'], state='notifying', decision=None, decision_at=None, release_sha=None, notification_id=None)
     with ledger.lock():
@@ -416,10 +434,14 @@ def _request_release(number, api, ledger, config, telegram, production=productio
                 ledger.write(previous)
             if previous['pr'] == number and previous['state'] in {'notifying', 'pending', 'approved', 'executing', 'uncertain'}:
                 raise ValueError('existing_request_requires_resolution')
+        if git_transition is not None:
+            git_transition.prepare(row)
         ledger.write(row)
         deadline = datetime.fromtimestamp(row['expires'], ZoneInfo('America/Mazatlan')).strftime('%d/%m %H:%M')
         text = (f'Aprobar y desplegar ERP · PR #{number}\nhttps://github.com/{REPO}/pull/{number}\n'
-                f'Commit: {head}\nBase y producción: {base}\nVence en 12 horas. '
+                f'Commit: {head}\nBase y producción: {runtime}\n'
+                + (f'Base Git: {base}\nTransición CI sin publicación intermedia: {git_transition.certificate_sha256}\n' if git_transition is not None else '')
+                + 'Vence en 12 horas. '
                 f'Vencimiento: {deadline}, hora de Mazatlán. '
                 'Solo este commit; cualquier cambio exige nueva solicitud. Rechazar revoca hasta iniciar publicación.')
         if not approval_window()[0]:
@@ -443,13 +465,17 @@ def deploy(release, base):
         raise ValueError('production_sha_mismatch')
 
 
-def publish(nonce, api, ledger, deployer=None, production=production_sha):
+def publish(nonce, api, ledger, deployer=None, production=production_sha, *, git_transition=None):
     with ledger.lock():
         row = ledger.read(nonce)
         if row['state'] not in {'approved', 'rejected'}:
             return row
         expired = int(time.time()) >= row['expires']
         decision = row['state']
+        git_base = row['base_sha']
+        if git_transition is not None and decision == 'approved' and not expired:
+            from erp_release_transition import checked
+            git_base = checked(git_transition, row, api, ledger)
         if decision == 'approved' and not expired and deployer is None:
             raise ValueError('supervised_deployer_required')
         row['state'] = 'executing'  # Persist before the first external mutation; never auto-repeat.
@@ -465,12 +491,14 @@ def publish(nonce, api, ledger, deployer=None, production=production_sha):
         else:
             if production() != row['production_sha']:
                 raise ValueError('production_changed')
-            pr = eligible(api, row['pr'], row['head_sha'], row['base_sha'])
+            pr = eligible(api, row['pr'], row['head_sha'], git_base)
             if pr['draft']:
                 response = api('POST', '/graphql', {'query': 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}', 'variables': {'id': pr['node_id']}})
                 if response.get('errors') or response['data']['markPullRequestReadyForReview']['pullRequest']['isDraft']:
                     raise ValueError('draft_transition_failed')
-            eligible(api, row['pr'], row['head_sha'], row['base_sha'])
+            if git_transition is not None:
+                checked(git_transition, row, api, ledger)
+            eligible(api, row['pr'], row['head_sha'], git_base)
             if int(time.time()) >= row['expires']:
                 raise ValueError('approval_expired_before_merge')
             merged = api('PUT', PREFIX + f"/pulls/{row['pr']}/merge", {'sha': row['head_sha'], 'merge_method': 'merge'})
@@ -479,7 +507,7 @@ def publish(nonce, api, ledger, deployer=None, production=production_sha):
             release = merged['sha']
             commit = api('GET', PREFIX + '/git/commits/' + release)
             candidate = api('GET', PREFIX + '/git/commits/' + row['head_sha'])
-            if ([p['sha'] for p in commit['parents']] != [row['base_sha'], row['head_sha']]
+            if ([p['sha'] for p in commit['parents']] != [git_base, row['head_sha']]
                     or commit['tree']['sha'] != candidate['tree']['sha']
                     or api('GET', PREFIX + '/git/ref/heads/main')['object']['sha'] != release):
                 raise ValueError('merged_revision_mismatch')
