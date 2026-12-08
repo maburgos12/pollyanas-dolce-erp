@@ -130,7 +130,8 @@ def aplicar_semilla(user, *, semilla, referencia_id, plan_digest):
                 raise ValidationError('Existe una mensualidad inicial; no se sobrescribe ORIGINAL.')
             LineaPresupuestoMensual.objects.create(rubro=rubro,periodo=periodo,version=referencia.version,
                 monto_presupuesto=validate_budget_amount(m['amount']),metadata={
-                    'presupuesto_nativo':{'semilla_digest':firma,'naturaleza':r['nature'],'referencia_id':referencia.pk},
+                    'presupuesto_nativo':{'semilla_digest':firma,'naturaleza':r['nature'],'referencia_id':referencia.pk,
+                        'origen_importe':str(validate_budget_amount(m['amount'])),'origen_sha256':referencia.sha256},
                     'source_rule_ids':r.get('source_rule_ids', []),
                     'source':f'GENERAL!{m["cell"]}','source_file':referencia.propietario,
                     'equivalencia_presupuesto':{'referencia_id':referencia.pk,'sha256':referencia.sha256,'revisado_por':user.pk}})
