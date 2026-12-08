@@ -74,6 +74,7 @@ class PlaneacionCierreForm(forms.Form):
 
 
 def _contexto(request, revision=None):
+    from orquestacion.services.presupuesto_sincronizacion import estado
     hoy = timezone.localdate().replace(day=1)
     try:
         hoy = date.fromisoformat(request.GET.get('periodo', hoy.strftime('%Y-%m'))+'-01')
@@ -86,6 +87,7 @@ def _contexto(request, revision=None):
     planeacion = request.resolver_match.url_name == 'rentabilidad_planeacion_integral'
     return dict(preparar_form=PrepararCierreForm(initial={'periodo': hoy.strftime('%Y-%m')}),
         es_planeacion=planeacion,
+        sincronizacion_presupuesto=estado(),
         productos_url=reverse('rentabilidad_gestion_precios')+'?'+urlencode({
             'ejercicio':hoy.year, 'mes':hoy.month, 'version':revision.version_presupuesto if revision else request.GET.get('version','ORIGINAL')}),
         presupuesto_url=reverse('reportes:presupuesto_maestro')+'?'+urlencode({

@@ -9,6 +9,12 @@
     <p><a href="{{ presupuesto_url }}">Editar partidas del presupuesto</a></p>
     {% if es_planeacion %}<p><a href="{{ productos_url }}">Consultar margen y sensibilidad por producto</a></p>{% endif %}
   </header>
+  <section aria-labelledby="conexion-presupuesto-titulo">
+    <h2 id="conexion-presupuesto-titulo">Presupuesto 2027 · OneDrive</h2>
+    <p><strong>{{ sincronizacion_presupuesto.nombre }}</strong>{% if sincronizacion_presupuesto.fecha %} · Última revisión: {{ sincronizacion_presupuesto.fecha|date:'d/m/Y H:i' }}{% endif %}</p>
+    {% if sincronizacion_presupuesto.error %}<p>{{ sincronizacion_presupuesto.error }} Se conserva la última versión válida.</p>{% endif %}
+    <p>Los ajustes del origen alimentan el presupuesto REVISADO. Una revisión de cierre conserva las cifras con las que fue preparada.</p>
+  </section>
   {% if can_manage %}<section aria-labelledby="preparar-titulo"><h2 id="preparar-titulo">Preparar el mes</h2>
     <form method="post" action="{{ accion_url }}" data-async-action aria-labelledby="preparar-titulo">
       {% csrf_token %}<input type="hidden" name="accion" value="preparar">
