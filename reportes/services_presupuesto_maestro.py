@@ -11,10 +11,12 @@ from typing import Iterable
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils.text import slugify
+from django.utils.dateparse import parse_datetime
 from openpyxl import load_workbook
 
 from core.branch_catalog import indice_sucursales_por_texto, resolver_sucursal_por_texto
 from core.models import Sucursal
+from core.audit import log_event
 from reportes.models import (
     AreaPresupuesto,
     EmpresaResultadoMensual,
@@ -228,6 +230,62 @@ def normalize_actual_key(*values: str) -> str:
 
 def money(value) -> Decimal:
     return money_decimal(value)
+
+
+class PresupuestoEditConflict(ValueError):
+    pass
+
+
+_EXPECTED_UNSET = object()
+
+
+def validate_budget_amount(value) -> Decimal:
+    """El escritor nunca interpreta datos ausentes o inválidos como cero."""
+    if value is None or isinstance(value, bool):
+        raise ValueError("Indica un importe válido con hasta dos decimales.")
+    try:
+        amount = Decimal(str(value))
+        if not amount.is_finite() or abs(amount) > Decimal("999999999999.99"):
+            raise ValueError("El importe excede el límite permitido o no es finito.")
+        rounded = amount.quantize(Decimal("0.01"))
+        if amount != rounded:
+            raise ValueError("El importe admite como máximo dos decimales.")
+        return rounded
+    except (InvalidOperation, TypeError):
+        raise ValueError("Indica un importe válido con hasta dos decimales.") from None
+
+
+def _check_budget_token(line, expected):
+    if expected is _EXPECTED_UNSET:
+        return
+    try:
+        token = parse_datetime(expected) if isinstance(expected, str) else None
+    except ValueError:
+        token = None
+    if expected is not None and token is None:
+        raise ValueError("Versión esperada inválida.")
+    if (line.actualizado_en if line else None) != token:
+        raise PresupuestoEditConflict("El presupuesto cambió. Recarga antes de guardar.")
+
+
+def _budget_line_snapshot(line):
+    return {
+        "monto_presupuesto": str(line.monto_presupuesto),
+        "monto_real": None if line.monto_real is None else str(line.monto_real),
+        "fuente_real": line.fuente_real,
+        "metadata": line.metadata,
+        "actualizado_en": line.actualizado_en.isoformat(),
+    }
+
+
+def _save_budget_amount(line, amount, *, user, motivo, before):
+    line.monto_presupuesto = amount
+    line.save(update_fields=["monto_presupuesto", "actualizado_en"] if line.pk else None)
+    log_event(user, "presupuesto_importe_actualizado", "reportes.LineaPresupuestoMensual", str(line.pk), {
+        "before": before, "after": _budget_line_snapshot(line), "motivo": motivo,
+        "rubro_id": line.rubro_id, "periodo": line.periodo.isoformat(), "version": line.version,
+    })
+    return line
 
 
 def normalize_concept_text(value: object) -> str:
@@ -936,9 +994,11 @@ class PresupuestoMaestroService:
 
     def _budget_lines_for_kpi(self, *, year: int, version: str, area: str | None = None):
         area_code = normalize_area_code(area or "")
-        qs = LineaPresupuestoMensual.objects.filter(periodo__year=year, version=version).select_related(
+        qs = LineaPresupuestoMensual.objects.filter(periodo__year=year, version=version).exclude(metadata__has_key="control_presupuesto_nativo").select_related(
             "rubro", "rubro__area"
         )
+        if not area_code and qs.filter(metadata__has_key="presupuesto_nativo").exists():
+            return qs.filter(rubro__tipo=RubroPresupuesto.TIPO_INGRESO, rubro__activo=True)
         if area_code:
             return qs.filter(rubro__area__codigo=area_code, rubro__activo=True)
         return qs.filter(
@@ -987,6 +1047,19 @@ class PresupuestoMaestroService:
         else:
             real_month = real_month if real_month is not None else Decimal("0")
         variance = real_month - monthly_budget
+        fuentes_nativas = self._budget_lines_for_kpi(year=year, version=version, area=area_code or None)
+        if fuentes_nativas.filter(metadata__has_key='presupuesto_nativo').exists():
+            from .services_presupuesto_nativo import reglas_reales_nativas
+            mes = list(fuentes_nativas.filter(periodo=period))
+            reglas = reglas_reales_nativas(mes)
+            valores = [self._line_actual(l, {}, set(), reglas)[0] for l in mes]
+            conocidos = [v for v in valores if v is not None]
+            real_month = sum(conocidos, Decimal('0')) if conocidos else None
+            if real_month is not None and area_code:
+                real_month = sum((self._signed_budget(v, l.rubro.tipo)
+                    for l, v in zip(mes, valores) if v is not None), Decimal('0'))
+            sin_dato = not conocidos
+            variance = real_month - monthly_budget if real_month is not None else None
         return {
             "year": year,
             "month": month,
@@ -1002,13 +1075,20 @@ class PresupuestoMaestroService:
             "budget_scope": "area_signed" if area_code else "ventas_ingreso",
         }
 
-    def _line_actual(self, line: LineaPresupuestoMensual, actuals: dict[str, Decimal], consumed: set[str]) -> tuple[Decimal | None, str]:
+    def _line_actual(self, line: LineaPresupuestoMensual, actuals: dict[str, Decimal], consumed: set[str], reglas_nativas=None) -> tuple[Decimal | None, str]:
         rubro = line.rubro
         # El real consolidado (AUTO:*) o capturado (MANUAL:*) tiene precedencia
         # sobre el fallback heurístico de EmpresaResultadoMensual.
         fuente = str(line.fuente_real or "")
+        if fuente == 'AUTO:NATIVO':
+            from .services_presupuesto_nativo import reglas_reales_nativas, real_nativo_vigente
+            reglas = reglas_nativas if reglas_nativas is not None else reglas_reales_nativas([line])
+            if (line.metadata or {}).get('sin_datos_fuente') or not real_nativo_vigente(line, reglas):
+                return None, fuente
         if line.monto_real is not None and (fuente.startswith("AUTO:") or fuente.startswith("MANUAL:")):
             return line.monto_real, line.fuente_real
+        if (line.metadata or {}).get("presupuesto_nativo"):
+            return None, ""
         actual_key = str((rubro.metadata or {}).get("actual_key") or "")
         if not actual_key:
             actual_key = normalize_actual_key(rubro.codigo_cuenta, rubro.concepto, rubro.area.codigo)
@@ -1034,11 +1114,13 @@ class PresupuestoMaestroService:
         if area:
             areas_qs = areas_qs.filter(codigo=normalize_area_code(area))
         lines = (
-            LineaPresupuestoMensual.objects.filter(periodo=period, version=version, rubro__area__in=areas_qs)
+            LineaPresupuestoMensual.objects.filter(periodo=period, version=version, rubro__area__in=areas_qs).exclude(metadata__has_key="control_presupuesto_nativo")
             .select_related("rubro", "rubro__area", "rubro__sucursal")
             .order_by("rubro__area__orden", "rubro__concepto", "rubro__sucursal__codigo")
         )
 
+        from .services_presupuesto_nativo import reglas_reales_nativas
+        reglas_nativas = reglas_reales_nativas(lines)
         consumed_actuals: set[str] = set()
         area_map: dict[int, dict[str, object]] = {}
         total_budget = Decimal("0")
@@ -1061,7 +1143,7 @@ class PresupuestoMaestroService:
                     "total_varianza": Decimal("0"),
                 },
             )
-            actual, fuente_real = self._line_actual(line, actuals, consumed_actuals)
+            actual, fuente_real = self._line_actual(line, actuals, consumed_actuals, reglas_nativas)
             budget = money(line.monto_presupuesto)
             signed_budget = self._signed_budget(budget, rubro.tipo)
             actual_value = money(actual) if actual is not None else Decimal("0")
@@ -1146,7 +1228,7 @@ class PresupuestoMaestroService:
             rubros = rubros.filter(tipo=RubroPresupuesto.TIPO_INGRESO)
         lines_by_rubro_period = {
             (line.rubro_id, line.periodo.month): line
-            for line in LineaPresupuestoMensual.objects.filter(periodo__year=year, version=version, rubro__in=rubros)
+            for line in LineaPresupuestoMensual.objects.filter(periodo__year=year, version=version, rubro__in=rubros).exclude(metadata__has_key="control_presupuesto_nativo")
         }
         rows = []
         area_totals: dict[int, dict[str, object]] = {}
@@ -1168,7 +1250,7 @@ class PresupuestoMaestroService:
                         "amount": amount,
                     }
                 )
-            if total == 0:
+            if not any(c["linea_id"] is not None for c in month_cells):
                 continue
             total_anual += total
             area_total = area_totals.setdefault(
@@ -1212,11 +1294,47 @@ class PresupuestoMaestroService:
             RubroPresupuesto.TIPO_CAPEX: "is-capex",
         }.get(rubro_type, "is-mixed")
 
-    def update_line_amount(self, *, line_id: int, amount: Decimal) -> LineaPresupuestoMensual:
-        line = LineaPresupuestoMensual.objects.select_related("rubro").get(pk=line_id)
-        line.monto_presupuesto = money(amount)
-        line.save(update_fields=["monto_presupuesto", "actualizado_en"])
-        return line
+    @transaction.atomic
+    def update_line_amount(self, *, line_id: int, amount, user=None, motivo="", expected_updated_at=_EXPECTED_UNSET) -> LineaPresupuestoMensual:
+        amount = validate_budget_amount(amount)
+        rubro_id = LineaPresupuestoMensual.objects.values_list("rubro_id", flat=True).get(pk=line_id)
+        # El mismo orden de locks serializa PUT y el año completo, incluso meses nuevos.
+        RubroPresupuesto.objects.select_for_update().get(pk=rubro_id)
+        line = LineaPresupuestoMensual.objects.select_for_update().get(pk=line_id)
+        _check_budget_token(line, expected_updated_at)
+        return _save_budget_amount(line, amount, user=user, motivo=motivo, before=_budget_line_snapshot(line))
+
+    @transaction.atomic
+    def update_year_amounts(self, *, rubro_id, year, version, amounts, user=None, motivo="", expected_updated_at=None):
+        try:
+            year = int(str(year))
+            date(year, 1, 1)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Año inválido.") from None
+        validated = {}
+        for month in range(1, 13):
+            key = f"{month:02d}"
+            raw = amounts[key] if key in amounts else amounts.get(str(month))
+            validated[month] = validate_budget_amount(raw)
+        if expected_updated_at is not None and not isinstance(expected_updated_at, dict):
+            raise ValueError("Las versiones esperadas deben indicarse por mes.")
+        RubroPresupuesto.objects.select_for_update().get(pk=rubro_id)
+        lines = {line.periodo.month: line for line in LineaPresupuestoMensual.objects.select_for_update().filter(
+            rubro_id=rubro_id, periodo__year=year, version=version,
+        )}
+        created = 0
+        for month, amount in validated.items():
+            line = lines.get(month)
+            tokens = expected_updated_at or {}
+            expected = tokens.get(f"{month:02d}", tokens.get(str(month), _EXPECTED_UNSET))
+            _check_budget_token(line, expected)
+            before = _budget_line_snapshot(line) if line else None
+            if line is None:
+                line = LineaPresupuestoMensual(rubro_id=rubro_id, periodo=date(year, month, 1), version=version,
+                                              metadata={"source": "api"})
+                created += 1
+            _save_budget_amount(line, amount, user=user, motivo=motivo, before=before)
+        return {"created": created, "updated": 12 - created}
 
     @transaction.atomic
     def create_rubro_with_empty_year(
@@ -1230,6 +1348,7 @@ class PresupuestoMaestroService:
         codigo_cuenta: str = "",
         sucursal_id: int | None = None,
         user=None,
+        naturaleza: str = "",
     ) -> RubroPresupuesto:
         # Mantiene el contrato histórico, pero toda alta interactiva pasa por
         # la misma normalización y protección anti-duplicados del catálogo.
@@ -1248,6 +1367,7 @@ class PresupuestoMaestroService:
             codigo_cuenta=codigo_cuenta,
             sucursal_id=sucursal_id,
             fuente_mode=SOURCE_UNCONFIGURED,
+            naturaleza=naturaleza,
         ).rubro
         rubro.metadata = {
             **(rubro.metadata or {}),

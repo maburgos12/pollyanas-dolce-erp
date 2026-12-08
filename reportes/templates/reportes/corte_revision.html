@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% block title %}{% if corte_resumen %}Resumen de rentabilidad{% else %}Revisión de cierre{% endif %}{% endblock %}
+{% block page_title %}Reportes · {% if corte_es_er %}Estado de resultados{% else %}Presupuesto vs Real{% endif %}{% endblock %}
+{% block content %}
+<div class="module-shell">
+{% include "reportes/_module_tabs.html" with module_tabs=module_tabs ui_financial_navigation=ui_financial_navigation only %}
+<section aria-labelledby="corte-titulo">
+<h2 id="corte-titulo">{% if corte_revision_id %}Cierre #{{ corte_revision_id }} · {{ corte_periodo|date:'m/Y' }} · {{ corte_version }}{% else %}Seleccionar revisión de cierre{% endif %}</h2>
+{% if corte_error %}<p role="alert">{{ corte_error }}</p>{% endif %}
+<p><a href="{% url 'rentabilidad_cierre_nativo' %}">Elegir otro mes o revisión</a></p>
+{% if corte_revision_id %}
+<p>Datos conservados el {{ corte_creado_en|date:'d/m/Y H:i' }}. Esta vista no recalcula ni sustituye el cierre con fuentes posteriores.</p>
+<details><summary>Evidencia de la revisión</summary><p style="overflow-wrap:anywhere">Huella verificada: {{ corte_digest }}</p></details>
+{% if corte_limitado %}<p>Alcance: únicamente tus áreas autorizadas; no se muestran resultados de toda la empresa.</p>{% else %}<p>{% if corte_completo %}Corte con cobertura completa para revisión.{% else %}Corte parcial: los importes reales documentados son subtotales y no acreditan un resultado completo.{% endif %} Conservar una revisión no equivale a aprobarla ni publicarla.</p>{% endif %}
+<nav aria-label="Consultar el mismo corte"><a href="{{ corte_pvr_url }}">Presupuesto vs Real de este corte</a>{% if not corte_limitado %} · <a href="{{ corte_er_url }}">Estado de resultados de este corte</a>{% endif %} · <a href="{{ corte_cierre_url }}">Revisión y dictámenes del cierre</a></nav>
+{% if corte_pendientes %}<h3>Pendientes del corte</h3><ul>{% for pendiente in corte_pendientes %}<li>{{ pendiente }}</li>{% endfor %}</ul>{% endif %}
+{% if corte_es_er and corte_resultados %}
+<h3>Resultados del mismo corte · MXN</h3>
+<dl>
+<dt>Resultado operativo presupuestado</dt><dd>{% if corte_resultados.resultado_operativo_presupuesto is not None %}${{ corte_resultados.resultado_operativo_presupuesto|floatformat:2|intcomma }}{% else %}No calculable{% endif %}</dd>
+<dt>Resultado operativo real{% if not corte_completo %} · Parcial · subtotal documentado{% endif %}</dt><dd>{% if corte_resultados.resultado_operativo_real is not None %}${{ corte_resultados.resultado_operativo_real|floatformat:2|intcomma }}{% else %}Faltan fuentes para calcularlo{% endif %}</dd>
+<dt>Resultado real después de ISR</dt><dd>{% if corte_resultados.resultado_despues_isr_real is not None %}${{ corte_resultados.resultado_despues_isr_real|floatformat:2|intcomma }}{% else %}No calculable con este corte{% endif %}</dd>
+<dt>Saldo analítico después de inversión y deuda</dt><dd>{% if corte_resultados.flujo_despues_deuda_real is not None %}${{ corte_resultados.flujo_despues_deuda_real|floatformat:2|intcomma }}{% else %}No calculable con este corte{% endif %}</dd>
+</dl>
+{% endif %}
+<div class="table-responsive" role="region" tabindex="0" aria-label="Fondos de la revisión">
+<table class="table"><caption>Presupuesto y real documentado del corte · MXN</caption><thead><tr><th scope="col">Fondo</th><th scope="col">Presupuesto</th><th scope="col">Real documentado</th><th scope="col">Partidas con real pendiente</th></tr></thead><tbody>
+{% for fondo in corte_fondos %}<tr><th scope="row">{{ fondo.nombre }}</th><td>{% if fondo.presupuesto is not None %}${{ fondo.presupuesto|floatformat:2|intcomma }}{% else %}Sin partidas{% endif %}</td><td>{% if fondo.real_documentado is not None %}${{ fondo.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td><td>{{ fondo.pendientes }}</td></tr>{% empty %}<tr><td colspan="4">Sin partidas en el alcance autorizado.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if not corte_es_er %}<div class="table-responsive" role="region" tabindex="0" aria-label="Partidas de la revisión">
+<table class="table"><caption>Partidas incluidas en este corte · MXN</caption><thead><tr><th scope="col">Área / concepto</th><th scope="col">Centro</th><th scope="col">Presupuesto</th><th scope="col">Real documentado</th><th scope="col">Estado y fuente</th></tr></thead><tbody>
+{% for linea in corte_lineas %}<tr><th scope="row">{{ linea.area }} · {{ linea.concepto }}</th><td>{{ linea.centro }}</td><td>${{ linea.presupuesto|floatformat:2|intcomma }}</td><td>{% if linea.real_documentado is not None %}${{ linea.real_documentado|floatformat:2|intcomma }}{% else %}Desconocido{% endif %}</td><td>{{ linea.estado_real }} · {{ linea.fuente_real|default:'Sin fuente' }}</td></tr>{% empty %}<tr><td colspan="5">Sin partidas en el alcance autorizado.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if corte_excluidas %}<details><summary>Partidas excluidas del resultado</summary><ul>{% for linea in corte_excluidas %}<li>{{ linea.area }} · {{ linea.concepto }}: {{ linea.motivo }}</li>{% endfor %}</ul></details>{% endif %}
+{% endif %}
+<p><a href="{% if corte_es_er %}{% url 'reportes:estado_resultados' %}{% else %}{% url 'reportes:presupuesto_vs_real' %}{% endif %}">Consultar vista actual sin revisión fijada</a></p>
+{% endif %}
+</section></div>
+{% endblock %}

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal, InvalidOperation
-
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -14,7 +11,7 @@ from reportes.models import AreaPresupuesto, LineaPresupuestoMensual, RubroPresu
 from reportes.services_presupuesto_maestro import (
     PresupuestoMaestroService,
     ensure_master_budget_areas,
-    money,
+    PresupuestoEditConflict,
     normalize_area_code,
     normalize_version,
 )
@@ -149,24 +146,17 @@ class PresupuestoRubroLineasView(APIView):
             return Response({"detail": "No tienes permisos para editar presupuesto."}, status=status.HTTP_403_FORBIDDEN)
         rubro = get_object_or_404(RubroPresupuesto, pk=rubro_id)
         version = normalize_version(request.data.get("version"))
-        year = int(request.data.get("year") or 2026)
-        created = 0
-        updated = 0
-        for month in range(1, 13):
-            raw_amount = request.data.get(f"{month:02d}") or request.data.get(str(month)) or 0
-            try:
-                amount = Decimal(str(raw_amount or "0"))
-            except (InvalidOperation, TypeError, ValueError):
-                amount = Decimal("0")
-            _, was_created = LineaPresupuestoMensual.objects.update_or_create(
-                rubro=rubro,
-                periodo=date(year, month, 1),
-                version=version,
-                defaults={"monto_presupuesto": amount, "metadata": {"source": "api"}},
+        try:
+            result = PresupuestoMaestroService().update_year_amounts(
+                rubro_id=rubro.pk, year=request.data.get("year", 2026), version=version,
+                amounts=request.data, user=request.user, motivo=request.data.get("motivo", ""),
+                expected_updated_at=request.data.get("expected_updated_at"),
             )
-            created += int(was_created)
-            updated += int(not was_created)
-        return Response({"rubro_id": rubro.id, "created": created, "updated": updated}, status=status.HTTP_200_OK)
+        except PresupuestoEditConflict as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"rubro_id": rubro.id, **result}, status=status.HTTP_200_OK)
 
 
 class PresupuestoLineaView(APIView):
@@ -175,8 +165,18 @@ class PresupuestoLineaView(APIView):
     def put(self, request, line_id: int):
         if not can_manage_module(request.user, "reportes"):
             return Response({"detail": "No tienes permisos para editar presupuesto."}, status=status.HTTP_403_FORBIDDEN)
-        amount = money(request.data.get("monto_presupuesto", "0"))
-        line = PresupuestoMaestroService().update_line_amount(line_id=line_id, amount=amount)
+        expected = {"expected_updated_at": request.data["expected_updated_at"]} if "expected_updated_at" in request.data else {}
+        try:
+            line = PresupuestoMaestroService().update_line_amount(
+                line_id=line_id, amount=request.data.get("monto_presupuesto"), user=request.user,
+                motivo=request.data.get("motivo", ""), **expected,
+            )
+        except LineaPresupuestoMensual.DoesNotExist:
+            return Response({"detail": "Línea no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+        except PresupuestoEditConflict as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
             {
                 "id": line.id,
@@ -184,5 +184,32 @@ class PresupuestoLineaView(APIView):
                 "periodo": line.periodo.isoformat(),
                 "version": line.version,
                 "monto_presupuesto": str(line.monto_presupuesto),
+                "actualizado_en": line.actualizado_en.isoformat(),
             }
         )
+
+
+class PresupuestoLineaSupuestosView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, linea_id: int):
+        from reportes.services_presupuesto_calculos import autorizar_linea, supuestos_payload
+        line = get_object_or_404(LineaPresupuestoMensual.objects.select_related("rubro__area"), pk=linea_id)
+        autorizar_linea(line, request.user)
+        return Response(supuestos_payload(line))
+
+    def post(self, request, linea_id: int):
+        from reportes.services_presupuesto_calculos import guardar_supuestos, supuestos_payload
+        try:
+            line = guardar_supuestos(line_id=linea_id, user=request.user,
+                **{field: request.data.get(field) for field in
+                   ("cantidad", "unidad", "precio_base", "incremento_pct", "motivo", "expected_updated_at")})
+        except LineaPresupuestoMensual.DoesNotExist:
+            return Response({"ok": False, "toast": {"type": "error", "message": "Línea no encontrada."}}, status=404)
+        except (PresupuestoEditConflict, ValueError) as exc:
+            return Response({"ok": False, "detail": str(exc), "toast": {"type": "error", "message": str(exc)}},
+                            status=409 if isinstance(exc, PresupuestoEditConflict) else 400)
+        return Response({"ok": True, **supuestos_payload(line),
+                         "toast": {"type": "success", "message": "Supuestos e importe guardados."}})
+
+    put = post

@@ -1,23 +1,27 @@
 {% extends "base.html" %}{% load static humanize %}
 {% block title %}{{ escenario.nombre }} · Rentabilidad{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/gestion_precios.css' %}">{% endblock %}
-{% block content %}<div class="gestion-precios module-shell">
+{% block content %}<div class="gestion-precios module-shell{% if escenario_integral %} gp-cierre{% endif %}">
 <a href="{% url 'rentabilidad_historial' %}">← Historial de alternativas</a>
 <h1>{{ escenario.nombre }} · #{{ escenario.pk }}</h1>
 <p>Autor #{{ escenario.autor_id }} · {{ escenario.creado_en|date:"d/m/Y H:i" }} · contrato {{ escenario.contrato }}.</p>
-<p>Periodo {{ escenario.filtros.periodo }}–{{ escenario.base.hasta }} · {{ escenario.filtros.version }} · {% if escenario.filtros.sucursal_id %}Sucursal #{{ escenario.filtros.sucursal_id }}{% else %}Empresa{% endif %}. {{ escenario.base.alcance }}</p>
+<p>Periodo {{ escenario.filtros.periodo }}{% if not escenario_integral %}–{{ escenario.base.hasta }}{% endif %} · {{ escenario.filtros.version }} · {% if escenario.filtros.sucursal_id %}Sucursal #{{ escenario.filtros.sucursal_id }}{% else %}Empresa{% endif %}. {{ escenario.base.alcance }}</p>
 {% if escenario.anterior_id %}<p>Nueva revisión de <a href="{% url 'rentabilidad_escenario' escenario.anterior_id %}">#{{ escenario.anterior_id }}</a>; sus actos no validan esta revisión.</p>{% endif %}
 <section><h2>Resultado reproducido desde la evidencia guardada</h2>
 <p>Precio {{ escenario.hipotesis.precio_pct }}% · volumen {{ escenario.hipotesis.volumen_pct }}%. No consulta fuentes actuales.</p>
-<dl class="gp-resultados"><div><dt>Ingreso neto base</dt><dd>${{ resultado.presentacion.venta0|floatformat:2|intcomma }}</dd></div><div><dt>Ingreso neto simulado</dt><dd>${{ resultado.presentacion.venta1|floatformat:2|intcomma }}</dd></div><div><dt>Δ ingreso neto</dt><dd>${{ resultado.presentacion.delta_venta|floatformat:2|intcomma }}</dd></div><div><dt>Efecto precio</dt><dd>${{ resultado.presentacion.efecto_precio|floatformat:2|intcomma }}</dd></div><div><dt>Efecto volumen, incluida interacción</dt><dd>${{ resultado.presentacion.efecto_volumen|floatformat:2|intcomma }}</dd></div></dl>
+{% if escenario_integral %}{% include 'rentabilidad/_resultado_planeacion.html' %}
+<p><a href="{% url 'rentabilidad_cierre_nativo' %}?revision={{ escenario.base.revision_id }}">Ver la revisión presupuestaria de origen</a></p>
+{% else %}<dl class="gp-resultados"><div><dt>Ingreso neto base</dt><dd>${{ resultado.presentacion.venta0|floatformat:2|intcomma }}</dd></div><div><dt>Ingreso neto simulado</dt><dd>${{ resultado.presentacion.venta1|floatformat:2|intcomma }}</dd></div><div><dt>Δ ingreso neto</dt><dd>${{ resultado.presentacion.delta_venta|floatformat:2|intcomma }}</dd></div><div><dt>Efecto precio</dt><dd>${{ resultado.presentacion.efecto_precio|floatformat:2|intcomma }}</dd></div><div><dt>Efecto volumen, incluida interacción</dt><dd>${{ resultado.presentacion.efecto_volumen|floatformat:2|intcomma }}</dd></div></dl>
 <p>{{ escenario.base.bloqueo }}</p><p>Presupuesto parcial; residual desconocido. Guardar o registrar un acto no acredita cobertura completa.</p>
 <details><summary>Presentaciones, origen y corte guardados</summary><ul>{% for f in escenario.base.filas %}<li>{{ f.sucursal }} · {{ f.producto }} · {{ f.sku }} · clave {{ f.clave }} · cantidad {{ f.cantidad }} · venta neta ${{ f.venta_neta }} · {{ f.origen }} IDs {{ f.origen_ids|join:", " }} · corte {{ f.corte }}</li>{% endfor %}</ul>
 <p class="gp-huella">Huella de la base original {{ escenario.huella_base }}.</p>
 <p>Referencias de presupuesto: {{ escenario.base.referencias.lineas|join:", "|default:"Sin renglones" }}. Contribuciones: {{ escenario.base.referencias.contribuciones|join:", "|default:"Sin registros" }}. Costos operativos: {{ escenario.base.referencias.costos_operativos }} registros. Se conserva el estado original, sin atribución variable/fijo.</p>
 <ul>{% for c in escenario.base.cobertura %}<li>{{ c.area }} · centro #{{ c.sucursal_id|default_if_none:"corporativo sin asignación" }} · {{ c.lineas }} renglones / {{ c.reales }} reales documentados; completitud sin acreditar.</li>{% endfor %}</ul></details>
+{% endif %}
 </section>
 <p><a href="{% url 'rentabilidad_seguimiento_escenario' escenario.pk %}">Comparar con real actual del mismo periodo y alcance</a></p>
-{% if can_manage %}<p><a href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ escenario.ejercicio }}&amp;mes={{ escenario.filtros.periodo|slice:'5:7' }}&amp;version={{ escenario.filtros.version }}{% if escenario.filtros.sucursal_id %}&amp;sucursal={{ escenario.filtros.sucursal_id }}{% endif %}&amp;anterior={{ escenario.pk }}">Crear otra revisión con fuentes actuales</a></p>{% endif %}
+{% if can_manage and escenario_integral %}<p><a href="{% url 'rentabilidad_planeacion_integral' %}?periodo={{ escenario.filtros.periodo|slice:':7' }}">Comparar otra alternativa</a></p>{% endif %}
+{% if can_manage and not escenario_integral %}<p><a href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ escenario.ejercicio }}&amp;mes={{ escenario.filtros.periodo|slice:'5:7' }}&amp;version={{ escenario.filtros.version }}{% if escenario.filtros.sucursal_id %}&amp;sucursal={{ escenario.filtros.sucursal_id }}{% endif %}&amp;anterior={{ escenario.pk }}">Crear otra revisión con fuentes actuales</a></p>{% endif %}
 {% include 'rentabilidad/_actos_escenario.html' %}
 </div>{% endblock %}
 

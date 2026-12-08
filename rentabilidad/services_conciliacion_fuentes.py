@@ -8,10 +8,11 @@ from reportes.services_estado_resultados import (
 
 ZERO = Decimal('0')
 FONDOS = [('ingresos', 'Ingresos'), ('costos', 'Costos'), *_ER_AREAS_EGRESO,
-          ('capex_proyectos', 'CAPEX proyectos'), ('capex_equipo', 'CAPEX equipo')]
+          ('capex_proyectos', 'CAPEX proyectos'), ('capex_equipo', 'CAPEX equipo'),
+          ('intereses', 'Intereses'), ('isr', 'Provisión ISR'), ('capital', 'Principal de créditos')]
 
 
-def _estado_real(linea, reglas):
+def _estado_real(linea, reglas, reglas_nativas=None):
     meta = linea.metadata or {}
     if meta.get('sin_datos_fuente'):
         return 'SIN_DATOS_FUENTE'
@@ -19,6 +20,10 @@ def _estado_real(linea, reglas):
         return 'SIN_FUENTE'
     if linea.monto_real is None:
         return 'PENDIENTE_MONTO'
+    if linea.fuente_real == 'AUTO:NATIVO':
+        from reportes.services_presupuesto_nativo import real_nativo_vigente
+        if not real_nativo_vigente(linea, reglas_nativas or {}):
+            return 'DESGLOSE_NO_VIGENTE'
     if 'real_breakdown' in meta:
         partes = meta['real_breakdown']
         if not isinstance(partes, list) or not partes:
@@ -64,15 +69,18 @@ def leer_conciliacion(periodo, version, sucursal_id=None):
         if regla.clave_fuente and regla.modo_asignacion != 'CONTROL' and regla.rubro_id in rubros_sumables:
             por_clave.setdefault(regla.clave_fuente, set()).add(regla.modo_asignacion)
     conflictos = {r.rubro_id for r in reglas if por_clave.get(r.clave_fuente) == {'CANONICA', 'DISTRIBUCION'}}
+    from reportes.services_presupuesto_nativo import reglas_reales_nativas
+    reglas_nativas = reglas_reales_nativas(lineas)
     filas, excluidas = [], []
     for linea in lineas:
         clave = clasificacion.get(linea.pk)
         reglas_rubro = por_rubro.get(linea.rubro_id, [])
-        motivo = ('EXCLUIDO_ESTADO_RESULTADOS' if clave is None else
+        motivo = ('CONTROL_PRESUPUESTO_NATIVO' if (linea.metadata or {}).get('control_presupuesto_nativo') else
+                  'EXCLUIDO_ESTADO_RESULTADOS' if clave is None else
                   'CONTROL_NO_SUMABLE' if reglas_rubro and all(r.modo_asignacion == 'CONTROL' for r in reglas_rubro) else
                   'SOLAPAMIENTO_PENDIENTE' if linea.rubro_id in conflictos else '')
         meta = linea.metadata or {}
-        estado = _estado_real(linea, reglas_rubro)
+        estado = _estado_real(linea, reglas_rubro, reglas_nativas)
         fila = dict(id=linea.pk, rubro_id=linea.rubro_id, clave=clave, periodo=periodo, version=version,
             area=linea.rubro.area.codigo, concepto=linea.rubro.concepto,
             sucursal_id=linea.rubro.sucursal_id,
@@ -80,10 +88,13 @@ def leer_conciliacion(periodo, version, sucursal_id=None):
             presupuesto=linea.monto_presupuesto, real_observado=linea.monto_real,
             real_documentado=linea.monto_real if estado == 'REGISTRADO_CON_FUENTE' else None,
             estado_real=estado, motivo=motivo,
-            fuente_real=linea.fuente_real, fuente_presupuesto=meta.get('source_file', ''),
+            fuente_real=linea.fuente_real, enlaces_reales=meta.get('source_rule_ids', []),
+            pendientes_fuentes=len((meta.get('real_nativo') or {}).get('pendientes', [])),
+            fuente_presupuesto=meta.get('source_file', ''),
             referencia_presupuesto=meta.get('source', ''), actualizado=linea.actualizado_en,
             reglas=[{'id': r.pk, 'modo': r.modo_asignacion, 'clave_fuente': r.clave_fuente} for r in reglas_rubro])
         (excluidas if motivo else filas).append(fila)
+    metadatos_linea = {l.pk:l.metadata or {} for l in lineas}
     fondos = []
     for clave, nombre in FONDOS:
         grupo = [f for f in filas if f['clave'] == clave]
@@ -105,7 +116,9 @@ def leer_conciliacion(periodo, version, sucursal_id=None):
             presupuesto_erp=celda['ppto'] if presentes_erp else None,
             diferencia_erp=origen-celda['ppto'] if presentes_erp else None,
             real_documentado=subtotal_real if reales else None,
-            reales_documentados=len(reales), reales_pendientes=len(grupo)-len(reales),
+            reales_documentados=len(reales), reales_pendientes=len(grupo)-len(reales)+sum(
+                len((metadatos_linea.get(f['id'], {}).get('real_nativo') or {}).get('pendientes', []))
+                for f in grupo if f['real_documentado'] is not None),
             real_erp=celda['real'] if celda['con_real'] else None,
             diferencia_real_erp=subtotal_real-celda['real'] if reales and celda['con_real'] else None,
             diferencia_fuente_externa=None))

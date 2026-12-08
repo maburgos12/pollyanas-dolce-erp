@@ -197,21 +197,33 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         LineaPresupuestoMensual.objects.filter(
             periodo__year=selected_year, version=selected_version, rubro__activo=True
         )
+        .exclude(metadata__has_key="control_presupuesto_nativo")
         .select_related("rubro", "rubro__area", "rubro__sucursal")
         .order_by("rubro__area__orden", "rubro__concepto", "rubro__sucursal__codigo")
     )
     if area_codes is not None:
         lineas = lineas.filter(rubro__area__codigo__in=area_codes)
 
+    from .services_presupuesto_nativo import reglas_reales_nativas, real_nativo_vigente
+    from .services_estado_resultados import NATURALEZAS_FINANCIERAS
+    reglas_nativas = reglas_reales_nativas(lineas)
+    integral = lineas.filter(metadata__has_key='presupuesto_nativo').exists()
+
     # ---- matriz área × mes -------------------------------------------------
     matriz: dict[str, dict[str, object]] = {}
     detalle: list[dict[str, object]] = []
     for linea in lineas:
         area = linea.rubro.area
+        naturaleza = ((linea.rubro.metadata or {}).get('naturaleza_financiera') or
+            ((linea.rubro.metadata or {}).get('presupuesto_nativo') or {}).get('naturaleza'))
+        real = linea.monto_real
+        if linea.fuente_real == 'AUTO:NATIVO' and (
+                (linea.metadata or {}).get('sin_datos_fuente') or not real_nativo_vigente(linea, reglas_nativas)):
+            real = None
         fila = matriz.setdefault(
-            area.codigo,
+            (area.codigo,naturaleza) if naturaleza else area.codigo,
             {
-                "area": area.nombre,
+                "area": dict((k,v[1]) for k,v in NATURALEZAS_FINANCIERAS.items()).get(naturaleza,area.nombre),
                 "codigo": area.codigo,
                 "orden": area.orden,
                 "meses": {m: {"presupuesto": ZERO, "real": ZERO, "con_real": False} for _, m in MONTH_COLUMNS},
@@ -223,15 +235,14 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         celda = fila["meses"][mes]
         celda["presupuesto"] += linea.monto_presupuesto or ZERO
         fila["anual_presupuesto"] += linea.monto_presupuesto or ZERO
-        if linea.monto_real is not None:
-            celda["real"] += linea.monto_real
+        if real is not None:
+            celda["real"] += real
             celda["con_real"] = True
-            fila["anual_real"] = (fila["anual_real"] or ZERO) + linea.monto_real
+            fila["anual_real"] = (fila["anual_real"] or ZERO) + real
 
         # ---- detalle del mes seleccionado ---------------------------------
         if linea.periodo == periodo and (not selected_area or area.codigo == selected_area):
             presupuesto = linea.monto_presupuesto or ZERO
-            real = linea.monto_real
             varianza = (real - presupuesto) if real is not None else None
             metadata = linea.metadata or {}
             detalle.append(
@@ -241,6 +252,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
                     "concepto": linea.rubro.concepto,
                     "sucursal": linea.rubro.sucursal.codigo if linea.rubro.sucursal_id else "",
                     "tipo": linea.rubro.tipo,
+                    "naturaleza": naturaleza,
                     "presupuesto": presupuesto,
                     "real": real,
                     "varianza": varianza,
@@ -276,10 +288,18 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         "ppto_capex": ZERO, "real_capex": None,
         "capturado": 0, "pendiente": 0, "retenidos": 0,
     }
+    separados = {n:{'nombre':nombre, 'presupuesto':ZERO, 'real':None} for n,nombre in
+        [('INTERESES','Intereses'),('ISR','Provisión ISR'),('CAPITAL','Principal de créditos')]}
     for row in detalle:
+        if row['naturaleza'] in separados:
+            item = separados[row['naturaleza']]
+            item['presupuesto'] += row['presupuesto']
+            if row['real'] is not None:
+                item['real'] = (item['real'] or ZERO) + row['real']
+            continue
         if area_codes is None and not selected_area and row["area_codigo"] in AREAS_NO_SUMABLES:
             continue
-        if row["area_codigo"] == "capex":
+        if row["area_codigo"] == "capex" or row["naturaleza"] == "INVERSION":
             # CAPEX es inversión (se capitaliza y entra al resultado vía
             # depreciación), no gasto del periodo: se muestra aparte y no
             # entra a los egresos ni a la diferencia operativa. Mismo criterio
@@ -302,6 +322,12 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
     kpis["dif_real"] = (kpis["real_ingresos"] or ZERO) - (kpis["real_egresos"] or ZERO)
     kpis["dif_ppto"] = kpis["ppto_ingresos"] - kpis["ppto_egresos"]
     kpis["varianza_egresos"] = (kpis["real_egresos"] or ZERO) - kpis["ppto_egresos"]
+
+    if integral and not selected_area and area_codes is None:
+        from rentabilidad.services_conciliacion_fuentes import leer_conciliacion
+        fondos = {f['clave']:f for f in leer_conciliacion(periodo,selected_version)['fondos']}
+        if any(fondos[k]['real_documentado'] is None for k in ('ingresos','costos','operacion')):
+            kpis['dif_real'] = None
 
     # ---- ventas por unidades (regla de dirección: unidades × precio actual) --
     ventas_unidades = None
@@ -334,6 +360,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
     return {
         "module_tabs": module_tabs,
         "ventas_unidades": ventas_unidades,
+        "estado_integral": integral, "naturalezas_separadas": list(separados.values()) if integral else [],
         "areas": areas.order_by("orden", "nombre"),
         "versions": [v for v, _ in LineaPresupuestoMensual.VERSION_CHOICES],
         "month_options": MONTH_COLUMNS,
@@ -417,9 +444,27 @@ def _export_xlsx(context: dict[str, object]) -> HttpResponse:
     return response
 
 
+def _respuesta_corte_revision(request, *, estado_resultados=False, area_codes=None, resumen=False):
+    from .services_corte_reportes import leer_corte_reportes
+    from .views import _reportes_module_tabs
+
+    try:
+        if request.GET.get("export"):
+            raise ValidationError("La vista de revisión conserva el corte en pantalla; retira export para consultarlo.")
+        context = leer_corte_reportes(revision_id=request.GET.get("revision"),
+            digest_esperado=request.GET.get("digest"), area_codes=area_codes)
+    except ValidationError as exc:
+        return render(request, "reportes/corte_revision.html", {"corte_error": " ".join(exc.messages), "corte_es_er": estado_resultados}, status=400)
+    context.update(corte_es_er=estado_resultados, corte_resumen=resumen,
+        module_tabs=_reportes_module_tabs("estado_resultados" if estado_resultados else "presupuesto_vs_real"))
+    return render(request, "reportes/corte_revision.html", context)
+
+
 @login_required
 def presupuesto_vs_real(request: HttpRequest) -> HttpResponse:
     area_codes = _areas_resumen_permitidas(request.user)
+    if "revision" in request.GET or "digest" in request.GET:
+        return _respuesta_corte_revision(request, area_codes=area_codes)
     context = _build_context(request, area_codes)
     export = (request.GET.get("export") or "").strip().lower()
     if export == "csv":
@@ -458,7 +503,7 @@ def _linea_es_capturable(linea: LineaPresupuestoMensual) -> bool:
         r.activa and r.tipo_fuente != ReglaFuenteRubro.FUENTE_MANUAL
         for r in linea.rubro.reglas_fuente.all()
     )
-    return not tiene_regla_auto
+    return not (tiene_regla_auto or (linea.metadata or {}).get("source_rule_ids"))
 
 
 def _wants_json(request: HttpRequest) -> bool:
@@ -1326,6 +1371,9 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     if not can_view_reportes(request.user):
         raise PermissionDenied("No tienes permisos para ver Reportes.")
 
+    if "revision" in request.GET or "digest" in request.GET:
+        return _respuesta_corte_revision(request, estado_resultados=True)
+
     from .views import _reportes_module_tabs  # import tardío: views.py es pesado
 
     hoy = timezone.localdate()
@@ -1333,6 +1381,7 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     selected_version = normalize_version(request.GET.get("version"))
 
     buckets, detalle, lineas = leer_estado_resultados(selected_year, selected_version)
+    integral = any(grupo in ('operacion', 'intereses', 'isr', 'capital') for grupo, concepto in detalle)
     meses_con_ingresos = [m for m, celda in buckets["ingresos"].items() if celda["con_real"]]
     hasta_mes_real = max(meses_con_ingresos, default=0)
     egreso_keys = {clave for clave, _ in _ER_AREAS_EGRESO}
@@ -1340,8 +1389,23 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     utilidad_bruta = _er_resta(buckets["ingresos"], buckets["costos"])
     egresos_total = _er_suma(*(buckets[clave] for clave in egreso_keys))
     utilidad_operativa = _er_resta(utilidad_bruta, egresos_total)
+    if integral:
+        for mes in range(1, 13):
+            utilidad_operativa[mes]['con_real'] = all(buckets[clave][mes]['con_real']
+                for clave in ('ingresos', 'costos', 'operacion'))
     inversion_total = _er_suma(buckets["capex_proyectos"], buckets["capex_equipo"])
-    resultado_final = _er_resta(utilidad_operativa, inversion_total)
+    despues_isr = _er_resta(utilidad_operativa, _er_suma(buckets['intereses'], buckets['isr']))
+    if integral:
+        for mes in range(1, 13):
+            despues_isr[mes]['con_real'] = (utilidad_operativa[mes]['con_real']
+                and all(buckets[clave][mes]['con_real'] for clave in ('intereses', 'isr')))
+    resultado_final = (_er_resta(despues_isr, _er_suma(inversion_total, buckets['capital']))
+        if integral else _er_resta(utilidad_operativa, inversion_total))
+    resultado_final_label = 'Saldo analítico después de inversión y deuda' if integral else 'Resultado final'
+    if integral:
+        for mes in range(1, 13):
+            resultado_final[mes]['con_real'] = (despues_isr[mes]['con_real']
+                and all(buckets[clave][mes]['con_real'] for clave in ('capex_equipo', 'capital')))
 
     filas = [
         _er_fila("Ingresos", buckets["ingresos"], area="resultados", hasta_mes=hasta_mes_real),
@@ -1352,9 +1416,15 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         _er_fila(nombre, buckets[clave], area=clave, hasta_mes=hasta_mes_real) for clave, nombre in _ER_AREAS_EGRESO
     )
     filas.append(_er_fila("Utilidad operativa", utilidad_operativa, kind="total", hasta_mes=hasta_mes_real))
+    if integral:
+        filas.extend([_er_fila('Intereses', buckets['intereses'], hasta_mes=hasta_mes_real),
+            _er_fila('Provisión ISR', buckets['isr'], hasta_mes=hasta_mes_real),
+            _er_fila('Resultado después de provisión ISR', despues_isr, kind='total', hasta_mes=hasta_mes_real)])
     filas.append(_er_fila("Inversión en proyectos (aperturas)", buckets["capex_proyectos"], area="capex", hasta_mes=hasta_mes_real))
     filas.append(_er_fila("Compras de equipo", buckets["capex_equipo"], area="capex", hasta_mes=hasta_mes_real))
-    filas.append(_er_fila("Resultado final", resultado_final, kind="total", hasta_mes=hasta_mes_real))
+    if integral:
+        filas.append(_er_fila('Principal de créditos', buckets['capital'], hasta_mes=hasta_mes_real))
+    filas.append(_er_fila(resultado_final_label, resultado_final, kind="total", hasta_mes=hasta_mes_real))
 
     # ---- desglose por concepto (orden y nombres de los bloques del P&L) ----
     NOMBRES_GRUPO = {
@@ -1363,9 +1433,10 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         **dict(_ER_AREAS_EGRESO),
         "capex_proyectos": "Inversión en proyectos (aperturas)",
         "capex_equipo": "Compras de equipo",
+        'intereses': 'Intereses', 'isr': 'Provisión ISR', 'capital': 'Principal de créditos',
     }
     orden_grupos = ["ingresos", "costos"] + [c for c, _ in _ER_AREAS_EGRESO] + [
-        "capex_proyectos", "capex_equipo",
+        'intereses', 'isr', "capex_proyectos", "capex_equipo", 'capital',
     ]
     desglose = []
     for grupo in orden_grupos:
@@ -1384,7 +1455,7 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         "ingresos_real": por_label["Ingresos"]["anual_real"],
         "utilidad_bruta_real": por_label["Utilidad bruta"]["anual_real"],
         "utilidad_operativa_real": por_label["Utilidad operativa"]["anual_real"],
-        "resultado_final_real": por_label["Resultado final"]["anual_real"],
+        "resultado_final_real": por_label[resultado_final_label]["anual_real"],
     }
     if kpis["ingresos_real"] and kpis["utilidad_operativa_real"] is not None:
         kpis["margen_operativo_pct"] = (
@@ -1413,6 +1484,7 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
         "corte_real_label": dict((m, name) for name, m in MONTH_COLUMNS).get(hasta_mes_real),
         "month_options": MONTH_COLUMNS,
         "selected_year": selected_year,
+        'estado_integral': integral,
         "selected_version": selected_version,
         "versions": [v for v, _ in LineaPresupuestoMensual.VERSION_CHOICES],
     })

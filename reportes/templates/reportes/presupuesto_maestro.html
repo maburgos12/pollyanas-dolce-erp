@@ -7,11 +7,19 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/template_modules/reportes-templates-reportes-presupuesto-maestro.css?v=20260614-ui100-v1">
+<style>
+  #budget-editor { display: grid; gap: 1rem; min-width: 0; }
+  #budget-editor[hidden] { display: none; }
+  #budget-editor fieldset { min-width: 0; }
+  #budget-editor input, #budget-editor button, button.budget-master-cell { min-height: 44px; height: auto; font-size: 1rem; }
+  button.budget-master-cell { width: auto; min-width: 112px; cursor: pointer; }
+  #budget-editor :focus-visible, button.budget-master-cell:focus-visible { outline: 2px solid #17324d; outline-offset: 2px; }
+</style>
 {% endblock %}
 
 {% block content %}
 <div class="module-shell budget-master-shell">
-  {% include "reportes/_module_tabs.html" with module_tabs=module_tabs only %}
+  {% include "reportes/_module_tabs.html" with module_tabs=module_tabs ui_financial_navigation=ui_financial_navigation only %}
 
   <form class="budget-master-toolbar" method="get">
     <div class="budget-master-controls">
@@ -37,18 +45,25 @@
         <input id="budget-year" name="year" type="number" min="2020" max="2035" value="{{ selected_year }}">
       </div>
       <div class="budget-master-field">
-        <label for="budget-month">Mes KPI</label>
+        <label for="budget-month">Mes</label>
         <select id="budget-month" name="month">
           {% for month_name, month_number in month_options %}
           <option value="{{ month_number }}" {% if selected_month == month_number %}selected{% endif %}>{{ month_name|capfirst }}</option>
           {% endfor %}
         </select>
       </div>
+      <div class="budget-master-field">
+        <label for="budget-view">Vista</label>
+        <select id="budget-view" name="vista">
+          <option value="mensual" {% if not vista_anual %}selected{% endif %}>Mes seleccionado</option>
+          <option value="anual" {% if vista_anual %}selected{% endif %}>Comparar doce meses</option>
+        </select>
+      </div>
     </div>
     <div class="budget-master-actions">
       <button class="budget-master-button" type="submit">Actualizar</button>
       <a class="budget-master-button is-ghost" href="{% url 'reportes:presupuesto_importar_por_area' %}">Importadores anteriores</a>
-      {% if can_access_budget_catalog %}<a class="budget-master-button is-ghost" href="{% url 'reportes:presupuesto_catalogos' %}">Catálogos de presupuesto</a>{% endif %}
+      {% if can_access_budget_catalog %}<a class="budget-master-button is-ghost" href="{% url 'reportes:presupuesto_catalogos' %}?year={{ selected_year }}&amp;month={{ selected_month }}&amp;version={{ selected_version }}">Agregar partidas y gestionar catálogo</a>{% endif %}
     </div>
   </form>
 
@@ -63,16 +78,18 @@
     </article>
     <article class="budget-master-kpi">
       <span>Real {{ selected_month_name }}</span>
-      <strong>${{ kpis.real_month|floatformat:2|intcomma }}</strong>
+      <strong>{% if kpis.real_month is not None %}${{ kpis.real_month|floatformat:2|intcomma }}{% else %}Sin datos{% endif %}</strong>
       {% if kpis.real_note %}<small>{{ kpis.real_note }}</small>{% endif %}
     </article>
     <article class="budget-master-kpi">
       <span>Varianza {{ selected_month_name }}</span>
-      <strong>${{ kpis.variance|floatformat:2|intcomma }}</strong>
+      <strong>{% if kpis.variance is not None %}${{ kpis.variance|floatformat:2|intcomma }}{% else %}Sin datos{% endif %}</strong>
     </article>
   </section>
 
   {% if can_manage_budget %}
+  <details>
+  <summary>Importación anterior de Excel o CSV</summary>
   <form class="budget-master-import" method="post" enctype="multipart/form-data">
     {% csrf_token %}
     <input type="hidden" name="action" value="import_file">
@@ -94,7 +111,42 @@
     </div>
     <button class="budget-master-button" type="submit">Importar</button>
   </form>
+  </details>
 
+  {% endif %}
+
+  {% if can_manage_budget %}
+  <section id="budget-editor" class="budget-master-import" hidden aria-labelledby="budget-editor-title">
+    <h2 id="budget-editor-title" tabindex="-1">Editar mes</h2>
+    <p id="budget-calculation-state" role="status"></p>
+    <form id="budget-assumptions" method="post" data-async-action data-capture-snapshot="true">
+      {% csrf_token %}
+      <input type="hidden" name="expected_updated_at">
+      <fieldset>
+        <legend>Calcular cantidad × precio ajustado</legend>
+        <div class="budget-master-controls">
+          <div class="budget-master-field"><label for="assumption-quantity">Cantidad</label><input id="assumption-quantity" name="cantidad" inputmode="decimal" required maxlength="40"></div>
+          <div class="budget-master-field"><label for="assumption-unit">Unidad de la cantidad</label><input id="assumption-unit" name="unidad" required maxlength="80" placeholder="Ej. piezas, meses, personas"></div>
+          <div class="budget-master-field"><label for="assumption-price">Precio base por unidad (MXN)</label><input id="assumption-price" name="precio_base" inputmode="decimal" required maxlength="40"></div>
+          <div class="budget-master-field"><label for="assumption-increase">Incremento (%)</label><input id="assumption-increase" name="incremento_pct" inputmode="decimal" required maxlength="40"></div>
+          <div class="budget-master-field"><label for="assumption-reason">Motivo y sustento del cálculo</label><input id="assumption-reason" name="motivo" required maxlength="500"></div>
+        </div>
+        <p>Primero se redondea el precio con incremento a centavos y después el total de cantidad × precio ajustado. Los campos vacíos requieren captura. El precio base puede ser un costo integral sustentado; no agrega IVA ni cargas por defecto.</p>
+        <button class="budget-master-button" type="submit">Calcular y guardar</button>
+      </fieldset>
+    </form>
+    <form id="budget-manual">
+      <fieldset>
+        <legend>Importe capturado manualmente</legend>
+        <div class="budget-master-controls">
+          <div class="budget-master-field"><label for="manual-amount">Importe (MXN)</label><input id="manual-amount" name="monto_presupuesto" inputmode="decimal" required maxlength="40"></div>
+          <div class="budget-master-field"><label for="manual-reason">Motivo del importe manual</label><input id="manual-reason" name="motivo" required maxlength="500"></div>
+        </div>
+        <button class="budget-master-button" type="submit">Guardar importe manual</button>
+      </fieldset>
+    </form>
+    <button class="budget-master-button is-ghost" id="budget-editor-close" type="button">Cerrar y descartar edición pendiente</button>
+  </section>
   {% endif %}
 
   <section class="budget-master-table-wrap">
@@ -112,7 +164,7 @@
         {% regroup matrix.rows by area as grouped_rows %}
         {% for group in grouped_rows %}
         <tr class="budget-master-area-row">
-          <td colspan="14">{{ group.grouper.nombre }}</td>
+          <td colspan="{{ matrix_colspan }}">{{ group.grouper.nombre }}</td>
         </tr>
         {% for row in group.list %}
         <tr class="budget-master-row {{ row.type_class }}">
@@ -126,12 +178,12 @@
           <td>
             {% if cell.linea_id %}
             {% if can_manage_budget %}
-            <input class="budget-master-cell" inputmode="decimal" data-line-id="{{ cell.linea_id }}" value="${{ cell.amount|floatformat:2|intcomma }}">
+            <button type="button" class="budget-master-cell" data-line-id="{{ cell.linea_id }}" data-context="{{ row.rubro.concepto }} · {{ cell.name }} {{ selected_year }}" aria-controls="budget-editor">${{ cell.amount|floatformat:2|intcomma }}</button>
             {% else %}
             <span class="budget-master-cell is-readonly">${{ cell.amount|floatformat:2|intcomma }}</span>
             {% endif %}
             {% else %}
-            <input class="budget-master-cell" disabled value="$0.00">
+            <span class="budget-master-cell is-readonly">Sin captura</span>
             {% endif %}
           </td>
           {% endfor %}
@@ -140,7 +192,7 @@
         {% if forloop.last %}
         <tr class="budget-master-total-row">
           <td>Total {{ group.grouper.nombre }}</td>
-          <td colspan="12"></td>
+          <td colspan="{{ matrix.months|length }}"></td>
           <td>
             {% for area_total in matrix.area_totals %}
               {% if area_total.area.id == group.grouper.id %}${{ area_total.total|floatformat:2|intcomma }}{% endif %}
@@ -150,12 +202,12 @@
         {% endif %}
         {% empty %}
         <tr>
-          <td colspan="14">Sin rubros para el filtro actual.</td>
+          <td colspan="{{ matrix_colspan }}">Sin rubros para el filtro actual.</td>
         </tr>
         {% endfor %}
         {% empty %}
         <tr>
-          <td colspan="14">Sin presupuesto capturado todavía.</td>
+          <td colspan="{{ matrix_colspan }}">Sin presupuesto capturado todavía.</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -205,35 +257,111 @@
 </div>
 {% endblock %}
 
-{% block extra_js %}
+{% block extra_js %}{% if can_manage_budget %}
 <script>
   (function () {
-    const token = document.querySelector('input[name="csrfmiddlewaretoken"]')?.value || '';
-    const timers = new Map();
-    document.querySelectorAll('.budget-master-cell[data-line-id]').forEach((input) => {
-      input.addEventListener('input', () => {
-        const lineId = input.dataset.lineId;
-        clearTimeout(timers.get(lineId));
-        input.classList.remove('is-saved');
-        input.classList.add('is-saving');
-        timers.set(lineId, setTimeout(() => {
-          const cleanValue = input.value.replace(/[$,\s]/g, '');
-          fetch(`/api/presupuesto/lineas/${lineId}/`, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-CSRFToken': token
-            },
-            body: JSON.stringify({ monto_presupuesto: cleanValue })
-          }).then((response) => {
-            input.classList.remove('is-saving');
-            input.classList.toggle('is-saved', response.ok);
-          }).catch(() => {
-            input.classList.remove('is-saving');
-          });
-        }, 500));
-      });
+    const panel = document.getElementById('budget-editor');
+    if (!panel) return;
+    const calculated = document.getElementById('budget-assumptions');
+    const manual = document.getElementById('budget-manual');
+    const state = document.getElementById('budget-calculation-state');
+    const csrf = calculated.querySelector('[name="csrfmiddlewaretoken"]').value;
+    let selectedId = null;
+    let loading = false;
+    const toast = (message, type = 'error') => window.ERPActionUI.showToast({message, type, persistent: type === 'error'});
+    const busy = () => loading || calculated.dataset.actionPending === 'true' || manual.dataset.actionPending === 'true';
+    let calcRevision = 0;
+    let calcSentRevision = 0;
+    let manualRevision = 0;
+    const hasDraft = () => calculated.dataset.dirty === 'true' || manual.dataset.dirty === 'true';
+    [calculated, manual].forEach(form => form.addEventListener('input', () => { form.dataset.dirty = 'true'; }));
+    calculated.addEventListener('input', () => { calcRevision += 1; });
+    manual.addEventListener('input', () => { manualRevision += 1; });
+    calculated.addEventListener('submit', event => {
+      if (manual.dataset.actionPending === 'true' || loading) {
+        event.preventDefault(); event.stopImmediatePropagation(); toast('Espera la confirmación de la acción actual.', 'warning');
+      }
+    }, true);
+    let sentSnapshot = null;
+    calculated.addEventListener('erp:action-start', event => {
+      if (sentSnapshot !== event.detail.formData) { calcSentRevision = calcRevision; sentSnapshot = event.detail.formData; }
+    });
+    function applyReceipt(data, updateManual = manual.dataset.dirty !== 'true') {
+      calculated.elements.expected_updated_at.value = data.actualizado_en;
+      if (updateManual) manual.elements.monto_presupuesto.value = data.monto_presupuesto;
+      state.textContent = data.calculado ? `Importe calculado con los supuestos guardados. Precio ajustado por unidad: $${data.supuestos.precio_ajustado}.` : 'Importe manual o actualizado por otra captura. Los supuestos anteriores no están vigentes.';
+    }
+    async function refreshTotals() {
+      loading = true;
+      try {
+        const response = await fetch(window.location.href, {headers: {'Accept': 'text/html'}, credentials: 'same-origin'});
+        if (!response.ok || response.redirected) throw new Error();
+        const documentNew = new DOMParser().parseFromString(await response.text(), 'text/html');
+        for (const selector of ['.budget-master-summary', '.budget-master-shell > .budget-master-table-wrap', '.budget-master-consolidado']) {
+          const next = documentNew.querySelector(selector);
+          if (!next) throw new Error();
+          document.querySelector(selector).replaceWith(next);
+        }
+      } catch (_) { toast('El guardado se confirmó; no se pudieron actualizar los totales. Recarga para consultarlos.', 'warning'); }
+      finally { loading = false; }
+    }
+    document.addEventListener('click', async event => {
+      const button = event.target.closest('button[data-line-id]');
+      if (!button) return;
+      if (busy()) { toast('Espera la confirmación del guardado actual.', 'warning'); return; }
+      if (hasDraft() && selectedId !== button.dataset.lineId) { toast('Conservamos tu edición. Guarda o cierra el editor antes de cambiar de mes.', 'warning'); return; }
+      if (hasDraft()) { document.getElementById('budget-editor-title').focus(); return; }
+      loading = true;
+      button.disabled = true;
+      try {
+        const response = await fetch(`/api/presupuesto/lineas/${button.dataset.lineId}/supuestos/`, {credentials: 'same-origin'});
+        if (!response.ok || response.redirected) throw new Error('No se pudo abrir la línea. Revisa permisos y sesión.');
+        const data = await response.json();
+        selectedId = button.dataset.lineId;
+        calculated.action = `/api/presupuesto/lineas/${selectedId}/supuestos/`;
+        calculated.reset(); manual.reset(); calculated._captureSnapshot = null;
+        for (const field of ['cantidad', 'unidad', 'precio_base', 'incremento_pct']) {
+          calculated.elements[field].value = data.supuestos?.[field] ?? '';
+        }
+        applyReceipt(data);
+        document.getElementById('budget-editor-title').textContent = button.dataset.context;
+        panel.hidden = false;
+        document.getElementById('budget-editor-title').focus();
+      } catch (error) { toast(error.message || 'No se pudo abrir la línea.'); }
+      finally { button.disabled = false; loading = false; }
+    });
+    calculated.addEventListener('erp:action-success', async event => {
+      calculated._captureSnapshot = null;
+      calculated.dataset.dirty = calcRevision === calcSentRevision ? 'false' : 'true';
+      applyReceipt(event.detail);
+      await refreshTotals();
+    });
+    manual.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy() || !selectedId || !manual.reportValidity()) return;
+      const sentRevision = manualRevision;
+      const button = event.submitter;
+      manual.dataset.actionPending = 'true'; button.disabled = true; button.textContent = 'Guardando…';
+      const values = new FormData(manual);
+      const payload = {monto_presupuesto: values.get('monto_presupuesto'), motivo: values.get('motivo'), expected_updated_at: calculated.elements.expected_updated_at.value};
+      try {
+        const response = await fetch(`/api/presupuesto/lineas/${selectedId}/`, {method: 'PUT', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf}, body: JSON.stringify(payload)});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'No se pudo guardar el importe.');
+        applyReceipt({...data, calculado: false}, sentRevision === manualRevision);
+        manual.dataset.dirty = sentRevision === manualRevision ? 'false' : 'true';
+        toast('Importe manual guardado.', 'success');
+        await refreshTotals();
+      } catch (error) { toast(error.message || 'No recibimos confirmación. Conservamos tus datos; consulta el estado antes de reintentar.'); }
+      finally { manual.dataset.actionPending = 'false'; button.disabled = false; button.textContent = 'Guardar importe manual'; }
+    });
+    document.getElementById('budget-editor-close').addEventListener('click', () => {
+      if (busy()) return;
+      calculated.dataset.dirty = 'false'; manual.dataset.dirty = 'false'; calculated._captureSnapshot = null;
+      panel.hidden = true;
+      document.querySelector(`button[data-line-id="${selectedId}"]`)?.focus();
     });
   })();
 </script>
-{% endblock %}
+{% endif %}{% endblock %}

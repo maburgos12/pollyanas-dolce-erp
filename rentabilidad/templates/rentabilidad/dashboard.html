@@ -5,7 +5,7 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/sales_confidence.css?v=20261004-v1">
-<link rel="stylesheet" href="/static/css/template_modules/rentabilidad-templates-rentabilidad-dashboard.css?v=20261102-equilibrio-v1">
+<link rel="stylesheet" href="/static/css/template_modules/rentabilidad-templates-rentabilidad-dashboard.css?v=20261207-integral-v1">
 {% endblock %}
 
 {% block content %}
@@ -13,15 +13,14 @@
   <section class="rent-hero">
     <div class="rent-hero-inner">
       <div>
-        <p class="rent-eyebrow">Rentabilidad operativa</p>
-        <h1>Lectura financiera por sucursal, producto y gasto</h1>
+        <p class="rent-eyebrow">Resumen del mes</p>
+        <h1>Rentabilidad</h1>
         <p class="rent-hero-copy">
-          Vista de decisión: ventas reales, materiales, reventa, gastos fijos,
-          punto de equilibrio y alertas de datos para el periodo seleccionado.
+          Ventas, costos y resultado por sucursal. Consulta el detalle y los pendientes del periodo.
         </p>
       </div>
       <div class="rent-actions">
-        <a class="btn-analizar-todo" href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ periodo|date:'Y' }}&amp;mes={{ periodo|date:'n' }}{% if sucursal_id %}&amp;sucursal={{ sucursal_id }}{% endif %}">Gestión de precios · fuentes y simulación</a>
+        <a class="btn-analizar-todo" href="{% url 'rentabilidad_planeacion_integral' %}?periodo={{ periodo|date:'Y-m' }}">Precios y escenarios</a>
         <div class="periodo-select">
           <span id="periodo-label">Periodo</span>
           <select id="periodo-select" aria-labelledby="periodo-label" data-native-select="true">

@@ -113,9 +113,22 @@ def historial(request):
 
 
 def _detalle_contexto(request, escenario, form=None):
+    from .services_planeacion_integral import CONTRATO as INTEGRAL
+    _contexto_navegacion(request, escenario)
     return dict(escenario=escenario, resultado=reproducir(escenario),
+        escenario_integral=escenario.contrato == INTEGRAL,
         actos=escenario.actos.select_related('escenario'), can_manage=can_manage_rentabilidad(request.user),
         acto_form=form or ActoEscenarioForm(prefix='acto', initial={'intento':uuid.uuid4()}))
+
+
+def _contexto_navegacion(request, escenario):
+    request.contexto_rentabilidad = {'periodo': escenario.filtros['periodo'][:7],
+        'version': escenario.filtros['version']}
+    from .services_planeacion_integral import CONTRATO as INTEGRAL
+    if escenario.contrato == INTEGRAL:
+        request.contexto_rentabilidad.update(revision=escenario.base['revision_id'], digest=escenario.huella_base)
+    elif escenario.filtros['sucursal_id']:
+        request.contexto_rentabilidad['sucursal'] = escenario.filtros['sucursal_id']
 
 
 @login_required
@@ -151,5 +164,6 @@ def acto(request, pk):
 def seguimiento_actual(request, pk):
     _require_view_rentabilidad(request.user)
     escenario = get_object_or_404(EscenarioRentabilidad, pk=pk)
+    _contexto_navegacion(request, escenario)
     return render(request, 'rentabilidad/seguimiento_escenario.html',
         dict(escenario=escenario, seguimiento=seguimiento(escenario)))

@@ -1,0 +1,21 @@
+{% load humanize %}
+<dl class="gp-resultados">
+<div><dt>Ingresos simulados</dt><dd>${{ resultado.ingreso_simulado|floatformat:2|intcomma }}</dd></div>
+<div><dt>Resultado operativo antes de depreciación</dt><dd>${{ resultado.resultado_operativo|floatformat:2|intcomma }}</dd></div>
+<div><dt>Resultado después de provisión ISR</dt><dd>${{ resultado.resultado_despues_isr|floatformat:2|intcomma }}</dd></div>
+</dl>
+<details><summary>Ver costos, deuda y efectos de la alternativa</summary>
+<div class="table-responsive"><table class="gp-desglose"><caption>Desglose de la alternativa · MXN salvo porcentajes</caption><tbody>
+<tr><th scope="row">Costo de consumo y operación simulado</th><td>${{ resultado.costo_simulado|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Intereses presupuestados</th><td>${{ resultado.intereses|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Provisión ISR conservada</th><td>${{ resultado.provision_isr|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Inversión</th><td>${{ resultado.inversion|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Principal de créditos</th><td>${{ resultado.principal|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Saldo analítico después de inversión y deuda</th><td>${{ resultado.flujo_presupuestado|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Efecto precio</th><td>${{ resultado.efecto_precio|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Efecto volumen, incluida interacción</th><td>${{ resultado.efecto_volumen|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Reducción presupuestaria de gastos</th><td>${{ resultado.reduccion_presupuestaria|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Costo de transición</th><td>${{ resultado.costo_transicion|floatformat:2|intcomma }}</td></tr>
+<tr><th scope="row">Cambio de precio para la meta con volumen constante</th><td>{% if resultado.precio_meta_pct is not None %}{{ resultado.precio_meta_pct|floatformat:2 }}%{% else %}Requiere meta y volumen constante{% endif %}</td></tr>
+</tbody></table></div></details>
+<p>{{ resultado.limite }}</p>
