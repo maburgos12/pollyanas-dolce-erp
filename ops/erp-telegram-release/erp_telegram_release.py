@@ -447,7 +447,7 @@ def _request_release(number, api, ledger, config, telegram, production=productio
         deadline = datetime.fromtimestamp(row['expires'], ZoneInfo('America/Mazatlan')).strftime('%d/%m %H:%M')
         text = (f'Aprobar y desplegar ERP · PR #{number}\nhttps://github.com/{REPO}/pull/{number}\n'
                 f'Commit: {head}\nBase y producción: {runtime}\n'
-                + (f'Base Git: {base}\nTransición CI sin publicación intermedia: {git_transition.certificate_sha256}\n' if git_transition is not None else '')
+                + (f'Base Git: {base}\nTransición CI sin publicación intermedia: {git_transition.certificate_sha256}\n' if git_transition is not None and base != runtime else '')
                 + (f'Excepción horaria única hasta hoy; fuente: {git_transition.evidence["hours_exception"]["source_sha256"]}\n' if git_transition is not None and 'hours_exception' in git_transition.evidence else '')
                 + ('Vigencia máxima de 12 horas. ' if git_transition is not None and 'hours_exception' in git_transition.evidence else 'Vence en 12 horas. ')
                 + f'Vencimiento: {deadline}, hora de Mazatlán. '

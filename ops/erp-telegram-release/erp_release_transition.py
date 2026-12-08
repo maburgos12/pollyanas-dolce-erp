@@ -45,6 +45,8 @@ def source_hash(revision, path):
 
 class GitBaseTransition:
     """The reviewed evidence SHA and durable certificate SHA are separate pins."""
+    certificate_prefix = 'git-base-'
+
     def __init__(self, evidence, expected_evidence_sha256, api, ledger,
                  production=canonical.production_sha, certificate_sha256=None):
         raw = resolution.encoded(evidence)
@@ -90,20 +92,22 @@ class GitBaseTransition:
         self.hours_deadline()
         return e['git_base']
 
+    def hours_scope(self):
+        return ({'pr': 1886, 'head': 'b03400c6800bfc2f28c695fc6dfae8d40ee89399',
+                 'runtime': '7bd05e19f5167e4b4231964a280d39204f0bd30c',
+                 'git_base': 'dfd25c530159f7f39f7eb4964bbac597a6b8e5eb'},
+                {'local_date': '2026-12-07',
+                 'source_sha256': '62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476',
+                 'reference': '01a24dd6-b53c-7bf3-80b9-04b440092746/01a253ba-2aa9-7570-a885-7c02439d1a82'})
+
     def hours_deadline(self, now=None):
         if 'hours_exception' not in self.evidence:
             return None
         e = self.evidence
-        # One authenticated event only; another release/day requires reviewed code.
-        require({k: e[k] for k in ('pr', 'head', 'runtime', 'git_base')} == {
-            'pr': 1886, 'head': 'b03400c6800bfc2f28c695fc6dfae8d40ee89399',
-            'runtime': '7bd05e19f5167e4b4231964a280d39204f0bd30c',
-            'git_base': 'dfd25c530159f7f39f7eb4964bbac597a6b8e5eb'}, 'hours_exception_scope')
-        require(e['hours_exception'] == {
-            'local_date': '2026-12-07',
-            'source_sha256': '62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476',
-            'reference': '01a24dd6-b53c-7bf3-80b9-04b440092746/01a253ba-2aa9-7570-a885-7c02439d1a82'},
-            'hours_exception_authority')
+        scope, authority = self.hours_scope()
+        require({k: e[k] for k in ('pr', 'head', 'runtime', 'git_base')} == scope,
+                'hours_exception_scope')
+        require(e['hours_exception'] == authority, 'hours_exception_authority')
         local = datetime.fromtimestamp(canonical.approval_time() if now is None else now,
                                        ZoneInfo('America/Mazatlan'))
         require(local.date().isoformat() == e['hours_exception']['local_date'], 'hours_exception_date')
@@ -137,7 +141,7 @@ class GitBaseTransition:
                     os.fsync(directory)  # A partial claim remains a durable HOLD, never a free retry.
                     stream.write(claim); stream.flush(); os.fsync(stream.fileno())
                 os.fsync(directory)
-            fd = os.open('git-base-' + row['nonce'] + '.json',
+            fd = os.open(self.certificate_prefix + row['nonce'] + '.json',
                          os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=directory)
             with os.fdopen(fd, 'wb') as stream:
@@ -158,7 +162,7 @@ class GitBaseTransition:
     def validate_row(self, row):
         self.validate_identity(row)
         with resolution.certificate_directory(self.ledger) as directory:
-            fd = os.open('git-base-' + row['nonce'] + '.json',
+            fd = os.open(self.certificate_prefix + row['nonce'] + '.json',
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             with os.fdopen(fd, 'rb') as stream:
                 resolution.private(os.fstat(stream.fileno()))
@@ -181,6 +185,33 @@ class GitBaseTransition:
             require(resolution.strict_json(raw) == {'row': self.row_binding(row),
                     'authority': self.evidence['hours_exception']}, 'hours_claim_changed')
         return self.validate_evidence()
+
+
+class HoursOnlyRelease(GitBaseTransition):
+    """Reuse private one-off claim handling; no Git delta or intermediate release."""
+    certificate_prefix = 'hours-release-'
+
+    def hours_scope(self):
+        return ({'pr': 1888, 'head': 'f05916ed9ce4cc1df18bee7d2d20edf640f3d30a',
+                 'runtime': 'a57811c03ef98d87b73fb202d4306e7e7cdfefdc',
+                 'git_base': 'a57811c03ef98d87b73fb202d4306e7e7cdfefdc'},
+                {'local_date': '2026-12-07',
+                 'source_sha256': 'd951f5617982202f565f5d13da0b2b094c8f4acc5de9bdd9c7aeb28db48122df',
+                 'reference': '01a24dd6-b53c-7bf3-80b9-04b440092746/01a2542a-6bce-7213-af5c-0d54bb95c8c2'})
+
+    def validate_evidence(self):
+        e = self.evidence
+        require(set(e) == {'schema', 'pr', 'head', 'runtime', 'git_base', 'hours_exception'}
+                and type(e['schema']) is int and e['schema'] == 1
+                and type(e['pr']) is int, 'hours_release_schema')
+        self.hours_deadline()
+        require(self.production() == e['runtime'] and e['runtime'] == e['git_base'],
+                'hours_release_runtime_changed')
+        require(self.api('GET', canonical.PREFIX + '/git/ref/heads/main')['object']['sha']
+                == e['git_base'], 'hours_release_main_changed')
+        require(git('rev-parse', 'HEAD').decode().strip() == e['runtime']
+                and not git('status', '--porcelain').strip(), 'hours_release_checkout_changed')
+        return e['git_base']
 
 
 def checked(transition, row, api, ledger):

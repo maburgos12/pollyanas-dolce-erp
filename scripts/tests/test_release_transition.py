@@ -455,4 +455,128 @@ class HoursExceptionTests(unittest.TestCase):
         self.assertEqual(len(list((self.ledger.directory/'supervision/resolutions').glob('hours-*.json'))),1)
         with self.assertRaisesRegex(ValueError,'existing_request_requires_resolution'):self.request()
 
+class HoursOnlyReleaseTests(unittest.TestCase):
+    """Normal Git/runtime base; synthetic API, real receiver and durable claims."""
+    telegram = TransitionTests.telegram
+    legacy_module = TransitionTests.legacy_module
+    approve_legacy = TransitionTests.approve_legacy
+    git = TransitionTests.git
+
+    def setUp(self):
+        HoursExceptionTests.setUp(self)
+        values = dict(P='a57811c03ef98d87b73fb202d4306e7e7cdfefdc',
+                      G='a57811c03ef98d87b73fb202d4306e7e7cdfefdc',
+                      H='f05916ed9ce4cc1df18bee7d2d20edf640f3d30a')
+        revisions = patch.multiple(sys.modules[__name__], **values)
+        revisions.start(); self.addCleanup(revisions.stop)
+        self.main = self.production = P
+        self.evidence = {'schema': 1, 'pr': 1888, 'head': H, 'runtime': P, 'git_base': G,
+            'hours_exception': {'local_date': '2026-12-07',
+                'source_sha256': 'd951f5617982202f565f5d13da0b2b094c8f4acc5de9bdd9c7aeb28db48122df',
+                'reference': '01a24dd6-b53c-7bf3-80b9-04b440092746/01a2542a-6bce-7213-af5c-0d54bb95c8c2'}}
+        self.transition = self.make()
+
+    def make(self, evidence=None, certificate=None):
+        e = self.evidence if evidence is None else evidence
+        return t.HoursOnlyRelease(e, hashlib.sha256(r.encoded(e)).hexdigest(),
+                                  self.api, self.ledger, lambda: self.production, certificate)
+
+    def api(self, method, endpoint, data=None):
+        return TransitionTests.api(self, method, endpoint.replace('/pulls/1888', '/pulls/1886'), data)
+
+    def request(self):
+        return c.request_release(1888, self.api, self.ledger, self.config, self.telegram,
+                                 lambda: self.production, H, git_transition=self.transition)
+
+    def test_normal_base_legacy_decision_native_supervisor_to_terminal(self):
+        from scripts.tests.test_release_supervisor import Fake
+        import erp_release_supervisor as supervisor
+        row = self.request()
+        text = self.sent[0][1]['text']
+        self.assertNotIn('Transición CI', text)
+        self.assertIn('Excepción horaria', text)
+        self.assertEqual(row['base_sha'], row['production_sha'])
+        self.assertEqual(row['expires'], 1796713200)
+        row = self.approve_legacy(row)
+        host = Fake(); host.pins['base'] = P; host.receipt['release'] = M
+        native = supervisor.Supervisor(host, Path(self.temp.name).resolve()/'native')
+        self.addCleanup(native.close)
+        native.preflight(row)
+        result = c.publish(row['nonce'], self.api, self.ledger,
+            native,
+            lambda: self.production, git_transition=self.transition)
+        self.assertEqual(result['state'], 'published')
+        paths = self.ledger.directory/'supervision/resolutions'
+        self.assertTrue((paths/('hours-release-'+row['nonce']+'.json')).exists())
+        self.assertFalse(list(paths.glob('git-base-*')))
+
+    def test_scope_source_day_and_schema_fail_closed(self):
+        cases = [('pr',1886), ('head','f'*40), ('runtime','f'*40), ('git_base','f'*40)]
+        for key, value in cases:
+            e = copy.deepcopy(self.evidence); e[key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError): self.make(e).validate_evidence()
+        for key, value in [('source_sha256','62036'+'0'*59), ('reference','OTHER'), ('local_date','2026-12-08')]:
+            e = copy.deepcopy(self.evidence); e['hours_exception'][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError): self.make(e).validate_evidence()
+        for e in [{k:v for k,v in self.evidence.items() if k!='hours_exception'},
+                  dict(self.evidence, delta={})]:
+            with self.assertRaises(ValueError): self.make(e).validate_evidence()
+        self.now = 1796713200
+        with self.assertRaises(ValueError): self.request()
+        self.assertEqual(self.sent, [])
+
+    def test_replay_and_partial_claim_stay_blocked(self):
+        row = self.request(); row['state']='blocked'; self.ledger.write(row)
+        with self.assertRaises(FileExistsError): self.request()
+        claim = self.ledger.directory/'supervision/resolutions'/('hours-'+self.evidence['hours_exception']['source_sha256']+'.json')
+        claim.write_bytes(b'')
+        with self.assertRaises(ValueError): self.transition.validate_row(row)
+        with self.assertRaises(FileExistsError): self.request()
+        self.assertEqual(len(self.sent),1)
+
+    def test_live_base_or_checkout_changes_prevent_send(self):
+        self.main = H
+        with self.assertRaises(ValueError): self.request()
+        self.main = P; self.production = H
+        with self.assertRaises(ValueError): self.request()
+        self.production = P
+        with patch.object(t,'git',return_value=b'dirty'):
+            with self.assertRaises(ValueError): self.request()
+        self.assertEqual(self.sent,[])
+
+    def test_expiry_before_publish_is_native_blocked_no_merge(self):
+        row = self.approve_legacy(self.request()); self.now = 1796713200
+        deploy = Mock()
+        result = c.publish(row['nonce'],self.api,self.ledger,deploy,lambda:self.production,git_transition=self.transition)
+        self.assertEqual(result['state'],'blocked'); deploy.assert_not_called()
+        self.assertFalse(any(method=='PUT' for method,_,_ in self.calls))
+
+    def test_midnight_between_send_and_merge_never_puts(self):
+        row = self.approve_legacy(self.request())
+        original = self.api
+        def crossing(method, endpoint, data=None):
+            if endpoint.endswith('/pulls/1888') and self.ledger.read(row['nonce'])['state']=='executing':
+                self.now = 1796713200
+            return original(method, endpoint, data)
+        self.transition.api = crossing
+        result = c.publish(row['nonce'],crossing,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
+        self.assertEqual(result['state'],'uncertain')
+        self.assertFalse(any(method=='PUT' for method,_,_ in self.calls))
+
+    def test_missing_or_wrong_certificate_and_context_reject(self):
+        row = self.request()
+        with self.assertRaisesRegex(ValueError,'certificate_changed'):
+            self.make(certificate='0'*64).validate_row(row)
+        with self.assertRaisesRegex(ValueError,'context_changed'):
+            t.checked(self.transition,row,Mock(),self.ledger)
+        path = self.ledger.directory/'supervision/resolutions'/('hours-release-'+row['nonce']+'.json')
+        path.unlink()
+        with self.assertRaises(FileNotFoundError): self.transition.validate_row(row)
+
+    def test_normal_window_still_requires_schedule_without_proof(self):
+        self.assertFalse(c.approval_window()[0])
+        row = c.request_release(1888,self.api,self.ledger,self.config,self.telegram,lambda:self.production,H)
+        self.assertEqual(row['state'],'deferred')
+        self.assertEqual(self.sent,[])
+
 if __name__ == '__main__': unittest.main()

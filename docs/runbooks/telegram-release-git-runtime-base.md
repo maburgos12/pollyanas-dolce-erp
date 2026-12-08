@@ -103,3 +103,29 @@ liberar automáticamente. No autoriza replay ni ampliación a otros días/releas
 
 La carga externa del candidato sigue requiriendo CI verde del nuevo SHA y revisión
 del paquete. El CIverde45e previo se conserva pero no acredita este delta.
+
+
+## Excepción horaria sin avance Git: #1888
+
+`HoursOnlyRelease` comparte únicamente el ciclo de certificado privado, claim
+O_EXCL y comprobación horaria con `GitBaseTransition`. Exige Git y producción
+ambos `a57811c03ef98d87b73fb202d4306e7e7cdfefdc`, PR1888/HEAD
+`f05916ed9ce4cc1df18bee7d2d20edf640f3d30a`, y la fuente humana exacta
+`d951f5617982202f565f5d13da0b2b094c8f4acc5de9bdd9c7aeb28db48122df`.
+La fuente auténtica se coteja fuera del repositorio antes de construir la prueba;
+una referencia/hash autoproclamados no acreditan autorización. La respuesta
+«Sí, publicar #1888 hoy al pasar los gates» autoriza sólo la excepción del
+7-dic-2026 en Mazatlán. La decisión canónica de Telegram para el commit sigue
+siendo obligatoria. No reutilizar el claim ni fuente de #1886.
+
+El certificado es `hours-release-NONCE.json`, sin delta CI, ancla inventada ni
+publicación intermedia. La fila y el receptor conservan el contrato normal
+`base_sha == production_sha`; el texto no declara transición CI. La solicitud
+se emite directamente tras CI/revisión con la prueba explícita; no se introduce
+un intent que el drainer instalado no pueda reconstruir. Caduca como máximo a
+medianoche de ese día y vuelve a comprobar la fecha antes de enviar/mergear.
+La emisión fallida y claim parcial se conservan; no hay reenvío automático ni
+contador reiniciado. El procedimiento externo revisado conserva la barrera ALL,
+lector privado honesto y contador normal menor de tres. No instala este módulo
+ni cambia ventana/configuración global. El receptor y resolución posteriores
+normales admiten los padres reales `[a578..., HEAD]` sin certificado Git especial.
