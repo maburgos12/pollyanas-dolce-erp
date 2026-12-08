@@ -67,12 +67,16 @@ def reparto_historico(buckets, lineas):
                 errores.append('Hay gastos de venta sin sucursal identificada.')
                 continue
             gastos[linea.periodo.month][sid] += monto
-    detalle, totales = [], []
+    detalle, totales, parciales = [], [], []
     for mes, nombre in enumerate(MESES, 1):
         claves = ('ingresos', 'gastos-venta', *FONDOS)
-        if not all(buckets[k][mes]['con_real'] and not buckets[k][mes].get('pendientes', 0) for k in claves):
+        if not all(buckets[k][mes]['con_real'] for k in claves):
             errores.append(f'{nombre}: falta consolidar alguno de los fondos.')
             continue
+        # Una fuente declarada sin importe deja el mes en subtotal documentado, no lo
+        # descarta: el reparto sigue conciliando y el consumidor lo marca como parcial.
+        if any(buckets[k][mes].get('pendientes', 0) for k in claves):
+            parciales.append(mes)
         bases = ventas[mes]
         if sum(bases.values(), ZERO) != buckets['ingresos'][mes]['real']:
             errores.append(f'{nombre}: las ventas por sucursal no concilian con Ingresos.')
@@ -106,7 +110,8 @@ def reparto_historico(buckets, lineas):
         totales.append(resultado_mes)
     # No publicar un acumulado aparentemente completo cuando falta un mes.
     if errores:
-        return {'errores': list(dict.fromkeys(errores)), 'filas': [], 'detalle': [], 'meses': MESES}
+        return {'errores': list(dict.fromkeys(errores)), 'filas': [], 'detalle': [], 'meses': MESES,
+                'parciales': parciales}
     resumen = {}
     for fila in detalle:
         sid = fila['sucursal_id']
@@ -120,14 +125,16 @@ def reparto_historico(buckets, lineas):
     for r in resumen.values():
         r['margen'] = r['utilidad'] / r['ventas'] * 100 if r['ventas'] else None
     return {'errores': [], 'filas': sorted(resumen.values(), key=lambda r: -r['utilidad']),
-            'detalle': detalle, 'meses': MESES, 'totales': totales, 'total': sum(totales, ZERO)}
+            'detalle': detalle, 'meses': MESES, 'totales': totales, 'total': sum(totales, ZERO),
+            'parciales': parciales}
 
 
 def exportar_reparto(reparto):
     import csv
     from django.http import HttpResponse
 
-    if not reparto or reparto["errores"]:
+    # Un mes parcial reparte un subtotal documentado: no se exporta como cifra cerrada.
+    if not reparto or reparto["errores"] or reparto.get("parciales"):
         return HttpResponse("No hay un reparto conciliado para exportar.", status=409)
     response = HttpResponse(content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = 'attachment; filename="reparto-enero-septiembre-2026.csv"'
