@@ -1048,7 +1048,9 @@ class PresupuestoMaestroService:
             real_month = real_month if real_month is not None else Decimal("0")
         variance = real_month - monthly_budget
         fuentes_nativas = self._budget_lines_for_kpi(year=year, version=version, area=area_code or None)
-        if fuentes_nativas.filter(metadata__has_key='presupuesto_nativo').exists():
+        es_nativo = fuentes_nativas.filter(metadata__has_key='presupuesto_nativo').exists()
+        real_note = "Sin dato para esta área" if sin_dato else ""
+        if es_nativo:
             from .services_presupuesto_nativo import reglas_reales_nativas
             mes = list(fuentes_nativas.filter(periodo=period))
             reglas = reglas_reales_nativas(mes)
@@ -1059,7 +1061,10 @@ class PresupuestoMaestroService:
                 real_month = sum((self._signed_budget(v, l.rubro.tipo)
                     for l, v in zip(mes, valores) if v is not None), Decimal('0'))
             sin_dato = not conocidos
-            variance = real_month - monthly_budget if real_month is not None else None
+            parcial = len(conocidos) < len(valores) or any(l.fuente_real == 'AUTO:NATIVO'
+                and (l.metadata or {}).get('real_nativo', {}).get('pendientes') for l in mes)
+            real_note = "Sin datos" if sin_dato else "Subtotal documentado · real parcial" if parcial else ""
+            variance = real_month - monthly_budget if real_month is not None and not parcial else None
         return {
             "year": year,
             "month": month,
@@ -1069,9 +1074,10 @@ class PresupuestoMaestroService:
             "monthly_budget": monthly_budget,
             "real_month": real_month,
             "variance": variance,
-            "variance_pct": variance_pct(variance, monthly_budget),
-            "real_source": "" if sin_dato else "reportes.EmpresaResultadoMensual",
-            "real_note": "Sin dato para esta área" if sin_dato else "",
+            "variance_pct": variance_pct(variance, monthly_budget) if variance is not None else None,
+            "real_source": "" if sin_dato else (
+                "reportes.LineaPresupuestoMensual" if es_nativo else "reportes.EmpresaResultadoMensual"),
+            "real_note": real_note,
             "budget_scope": "area_signed" if area_code else "ventas_ingreso",
         }
 

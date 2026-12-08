@@ -89,12 +89,11 @@ def leer_conciliacion(periodo, version, sucursal_id=None):
             real_documentado=linea.monto_real if estado == 'REGISTRADO_CON_FUENTE' else None,
             estado_real=estado, motivo=motivo,
             fuente_real=linea.fuente_real, enlaces_reales=meta.get('source_rule_ids', []),
-            pendientes_fuentes=len((meta.get('real_nativo') or {}).get('pendientes', [])),
+            pendientes_fuentes=len((meta.get('real_nativo') or {}).get('pendientes', [])) if linea.fuente_real == 'AUTO:NATIVO' else 0,
             fuente_presupuesto=meta.get('source_file', ''),
             referencia_presupuesto=meta.get('source', ''), actualizado=linea.actualizado_en,
             reglas=[{'id': r.pk, 'modo': r.modo_asignacion, 'clave_fuente': r.clave_fuente} for r in reglas_rubro])
         (excluidas if motivo else filas).append(fila)
-    metadatos_linea = {l.pk:l.metadata or {} for l in lineas}
     fondos = []
     for clave, nombre in FONDOS:
         grupo = [f for f in filas if f['clave'] == clave]
@@ -117,7 +116,7 @@ def leer_conciliacion(periodo, version, sucursal_id=None):
             diferencia_erp=origen-celda['ppto'] if presentes_erp else None,
             real_documentado=subtotal_real if reales else None,
             reales_documentados=len(reales), reales_pendientes=len(grupo)-len(reales)+sum(
-                len((metadatos_linea.get(f['id'], {}).get('real_nativo') or {}).get('pendientes', []))
+                f['pendientes_fuentes']
                 for f in grupo if f['real_documentado'] is not None),
             real_erp=celda['real'] if celda['con_real'] else None,
             diferencia_real_erp=subtotal_real-celda['real'] if reales and celda['con_real'] else None,

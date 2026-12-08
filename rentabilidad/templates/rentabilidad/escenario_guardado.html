@@ -20,7 +20,7 @@
 {% endif %}
 </section>
 <p><a href="{% url 'rentabilidad_seguimiento_escenario' escenario.pk %}">Comparar con real actual del mismo periodo y alcance</a></p>
-{% if can_manage and escenario_integral %}<p><a href="{% url 'rentabilidad_planeacion_integral' %}?periodo={{ escenario.filtros.periodo|slice:':7' }}">Comparar otra alternativa</a></p>{% endif %}
+{% if can_manage and escenario_integral %}<p><a href="{% url 'rentabilidad_planeacion_integral' %}?periodo={{ escenario.filtros.periodo|slice:':7' }}&amp;version={{ escenario.filtros.version|urlencode }}">Comparar otra alternativa</a></p>{% endif %}
 {% if can_manage and not escenario_integral %}<p><a href="{% url 'rentabilidad_gestion_precios' %}?ejercicio={{ escenario.ejercicio }}&amp;mes={{ escenario.filtros.periodo|slice:'5:7' }}&amp;version={{ escenario.filtros.version }}{% if escenario.filtros.sucursal_id %}&amp;sucursal={{ escenario.filtros.sucursal_id }}{% endif %}&amp;anterior={{ escenario.pk }}">Crear otra revisión con fuentes actuales</a></p>{% endif %}
 {% include 'rentabilidad/_actos_escenario.html' %}
 </div>{% endblock %}

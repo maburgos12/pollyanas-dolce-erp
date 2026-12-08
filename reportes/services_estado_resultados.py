@@ -115,7 +115,8 @@ def leer_estado_resultados(selected_year, selected_version):
             elif linea.monto_real is not None:
                 celda["real"] += linea.monto_real
                 celda["con_real"] = True
-                celda["pendientes"] += len(((linea.metadata or {}).get("real_nativo") or {}).get("pendientes", []))
+                if linea.fuente_real == 'AUTO:NATIVO':
+                    celda["pendientes"] += len(((linea.metadata or {}).get("real_nativo") or {}).get("pendientes", []))
             else:
                 celda["pendientes"] += 1
 

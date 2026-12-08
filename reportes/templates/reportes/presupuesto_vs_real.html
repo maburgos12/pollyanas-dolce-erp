@@ -71,8 +71,8 @@
     </div>
     <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap;">
       <button class="btn btn-primary" type="submit">Actualizar</button>
-      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=xlsx">Exportar Excel</a>
-      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=csv">Exportar CSV</a>
+      {% if not parcial_nativo %}<a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=xlsx">Exportar Excel</a>
+      <a class="btn btn-secondary" href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ selected_area }}&export=csv">Exportar CSV</a>{% endif %}
       {% if not resumen_limitado %}<a class="btn btn-secondary" href="{% url 'reportes:estado_resultados' %}?year={{ selected_year }}">Estado de resultados</a>{% endif %}
       {% if puede_capturar %}
       <a class="btn btn-secondary" href="{% url 'reportes:presupuesto_real_captura' %}?year={{ selected_year }}&month={{ selected_month }}">Ir a captura</a>
@@ -82,6 +82,7 @@
   </form>
 </section>
 
+{% if parcial_nativo %}<p role="status">Parcial · subtotal documentado. Faltan reales del mes; las cifras disponibles no acreditan un cierre completo y la descarga permanece deshabilitada.</p>{% endif %}
 <section class="kpi-grid pvr-kpi-grid">
   {% if resumen_limitado %}
   <div class="kpi-card">
@@ -160,9 +161,9 @@
         <tr>
           <td><a href="?year={{ selected_year }}&month={{ selected_month }}&version={{ selected_version }}&area={{ fila.codigo }}">{{ fila.area }}</a></td>
           <td>${{ fila.anual_presupuesto|floatformat:2|intcomma }}</td>
-          <td>{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:2|intcomma }}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
+          <td>{% if fila.anual_real is not None %}${{ fila.anual_real|floatformat:2|intcomma }}{% if fila.anual_parcial %}<small>Parcial · subtotal documentado</small>{% endif %}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
           <td>${{ fila.mes_presupuesto|floatformat:2|intcomma }}</td>
-          <td>{% if fila.mes_real is not None %}${{ fila.mes_real|floatformat:2|intcomma }}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
+          <td>{% if fila.mes_real is not None %}${{ fila.mes_real|floatformat:2|intcomma }}{% if fila.mes_parcial %}<small>Parcial · subtotal documentado</small>{% endif %}{% else %}<span class="muted">Sin datos</span>{% endif %}</td>
           <td>{% if fila.mes_varianza is not None %}${{ fila.mes_varianza|floatformat:2|intcomma }}{% else %}-{% endif %}</td>
           <td>{% if fila.mes_varianza_pct is not None %}{{ fila.mes_varianza_pct|floatformat:2 }}%{% else %}-{% endif %}</td>
         </tr>
@@ -214,6 +215,7 @@
           <td>${{ row.presupuesto|floatformat:2|intcomma }}</td>
           <td>
             {% if row.real is not None %}${{ row.real|floatformat:2|intcomma }}
+              {% if row.parcial %}<span class="badge bg-warning">Parcial · subtotal documentado</span>{% endif %}
               {% if row.sin_datos_fuente %}<span class="badge bg-warning">Fuente sin datos</span>{% endif %}
             {% else %}<span class="muted">—</span>{% endif %}
           </td>

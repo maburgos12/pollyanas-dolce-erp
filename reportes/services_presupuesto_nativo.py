@@ -98,6 +98,14 @@ def aplicar_semilla(user, *, semilla, referencia_id, plan_digest):
     from rentabilidad.services_cierre_nativo import _bloquear
     _bloquear(date(referencia.ejercicio,1,1),referencia.version)
     validar_semilla(semilla,referencia)
+    # La carga comparte la frontera de bloqueo del editor de presupuestos.
+    rubros = RubroPresupuesto.objects.filter(lineas_mensuales__periodo__year=referencia.ejercicio,
+        lineas_mensuales__version=referencia.version).values('pk')
+    list(RubroPresupuesto.objects.select_for_update().filter(pk__in=rubros).order_by('pk'))
+    from reportes.models import ReglaFuenteRubro
+    enlaces = _reglas_fuente(semilla)
+    list(ReglaFuenteRubro.objects.select_for_update().select_related('rubro').filter(
+        pk__in=[r['id'] for r in enlaces]).order_by('pk'))
     firma = digest(semilla['records'])
     importadas = LineaPresupuestoMensual.objects.filter(periodo__year=referencia.ejercicio,version=referencia.version,
         metadata__presupuesto_nativo__semilla_digest=firma)

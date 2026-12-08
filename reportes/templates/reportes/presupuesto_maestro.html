@@ -79,7 +79,7 @@
     <article class="budget-master-kpi">
       <span>Real {{ selected_month_name }}</span>
       <strong>{% if kpis.real_month is not None %}${{ kpis.real_month|floatformat:2|intcomma }}{% else %}Sin datos{% endif %}</strong>
-      {% if kpis.real_note %}<small>{{ kpis.real_note }}</small>{% endif %}
+      {% if kpis.real_note and kpis.real_month is not None %}<small>{{ kpis.real_note }}</small>{% endif %}
     </article>
     <article class="budget-master-kpi">
       <span>Varianza {{ selected_month_name }}</span>

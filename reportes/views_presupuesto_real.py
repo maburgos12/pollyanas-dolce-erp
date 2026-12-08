@@ -220,20 +220,25 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         if linea.fuente_real == 'AUTO:NATIVO' and (
                 (linea.metadata or {}).get('sin_datos_fuente') or not real_nativo_vigente(linea, reglas_nativas)):
             real = None
+        parcial = bool(naturaleza and (real is None or (linea.fuente_real == 'AUTO:NATIVO'
+            and (linea.metadata or {}).get('real_nativo', {}).get('pendientes'))))
         fila = matriz.setdefault(
             (area.codigo,naturaleza) if naturaleza else area.codigo,
             {
                 "area": dict((k,v[1]) for k,v in NATURALEZAS_FINANCIERAS.items()).get(naturaleza,area.nombre),
                 "codigo": area.codigo,
                 "orden": area.orden,
-                "meses": {m: {"presupuesto": ZERO, "real": ZERO, "con_real": False} for _, m in MONTH_COLUMNS},
+                "meses": {m: {"presupuesto": ZERO, "real": ZERO, "con_real": False, "parcial": False} for _, m in MONTH_COLUMNS},
                 "anual_presupuesto": ZERO,
                 "anual_real": None,
+                "anual_parcial": False,
             },
         )
         mes = linea.periodo.month
         celda = fila["meses"][mes]
         celda["presupuesto"] += linea.monto_presupuesto or ZERO
+        celda['parcial'] = celda['parcial'] or parcial
+        fila['anual_parcial'] = fila['anual_parcial'] or parcial
         fila["anual_presupuesto"] += linea.monto_presupuesto or ZERO
         if real is not None:
             celda["real"] += real
@@ -243,7 +248,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         # ---- detalle del mes seleccionado ---------------------------------
         if linea.periodo == periodo and (not selected_area or area.codigo == selected_area):
             presupuesto = linea.monto_presupuesto or ZERO
-            varianza = (real - presupuesto) if real is not None else None
+            varianza = (real - presupuesto) if real is not None and not parcial else None
             metadata = linea.metadata or {}
             detalle.append(
                 {
@@ -253,6 +258,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
                     "sucursal": linea.rubro.sucursal.codigo if linea.rubro.sucursal_id else "",
                     "tipo": linea.rubro.tipo,
                     "naturaleza": naturaleza,
+                    "parcial": parcial,
                     "presupuesto": presupuesto,
                     "real": real,
                     "varianza": varianza,
@@ -272,7 +278,8 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
         celda = fila["meses"][selected_month]
         fila["mes_presupuesto"] = celda["presupuesto"]
         fila["mes_real"] = celda["real"] if celda["con_real"] else None
-        varianza = (celda["real"] - celda["presupuesto"]) if celda["con_real"] else None
+        fila['mes_parcial'] = celda['parcial']
+        varianza = (celda["real"] - celda["presupuesto"]) if celda["con_real"] and not celda['parcial'] else None
         fila["mes_varianza"] = varianza
         fila["mes_varianza_pct"] = variance_pct(varianza, celda["presupuesto"]) if varianza is not None else None
 
@@ -326,7 +333,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
     if integral and not selected_area and area_codes is None:
         from rentabilidad.services_conciliacion_fuentes import leer_conciliacion
         fondos = {f['clave']:f for f in leer_conciliacion(periodo,selected_version)['fondos']}
-        if any(fondos[k]['real_documentado'] is None for k in ('ingresos','costos','operacion')):
+        if any(fondos[k]['real_documentado'] is None or fondos[k]['reales_pendientes'] for k in ('ingresos','costos','operacion')):
             kpis['dif_real'] = None
 
     # ---- ventas por unidades (regla de dirección: unidades × precio actual) --
@@ -358,6 +365,7 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
     if area_codes is not None:
         areas = areas.filter(codigo__in=area_codes)
     return {
+        'parcial_nativo': any(row['parcial'] for row in detalle),
         "module_tabs": module_tabs,
         "ventas_unidades": ventas_unidades,
         "estado_integral": integral, "naturalezas_separadas": list(separados.values()) if integral else [],
@@ -467,6 +475,8 @@ def presupuesto_vs_real(request: HttpRequest) -> HttpResponse:
         return _respuesta_corte_revision(request, area_codes=area_codes)
     context = _build_context(request, area_codes)
     export = (request.GET.get("export") or "").strip().lower()
+    if export in ('csv', 'xlsx') and context['parcial_nativo']:
+        return HttpResponse('Parcial · subtotal documentado. Completa los reales antes de descargar.', status=409)
     if export == "csv":
         return _export_csv(context)
     if export == "xlsx":

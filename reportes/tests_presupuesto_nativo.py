@@ -55,6 +55,27 @@ class PresupuestoNativoTests(TestCase):
             aplicar_semilla(self.user,semilla=semilla,referencia_id=self.ref.pk,plan_digest=digest(plan))
         self.assertFalse(LineaPresupuestoMensual.objects.exists())
 
+    def test_maestro_nativo_sin_reales_abre_y_no_calcula_varianza(self):
+        from django.urls import reverse
+        from reportes.services_presupuesto_maestro import PresupuestoMaestroService
+        self.aplicar()
+        linea = LineaPresupuestoMensual.objects.filter(periodo=date(2027,2,1),
+            rubro__tipo='INGRESO').first()
+        linea.monto_presupuesto = D('1000'); linea.save()
+        kpis = PresupuestoMaestroService().executive_kpis(year=2027, month=2)
+        self.assertIsNone(kpis['real_month'])
+        self.assertIsNone(kpis['variance'])
+        self.assertIsNone(kpis['variance_pct'])
+        self.client.force_login(self.user)
+        respuesta = self.client.get(reverse('reportes:presupuesto_maestro'), {'year':2027, 'month':2})
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertContains(respuesta, 'Sin datos')
+        linea.monto_real = D('0'); linea.fuente_real='MANUAL:fixture'; linea.save()
+        kpis = PresupuestoMaestroService().executive_kpis(year=2027, month=2)
+        self.assertEqual(kpis['real_month'], D('0'))
+        self.assertIsNone(kpis['variance'])
+        self.assertIn('parcial', kpis['real_note'])
+
     def test_no_acepta_detalle_duplicado_ni_otra_naturaleza(self):
         s=self.semilla();s['records'][0]['nature']='OPERACION'
         with self.assertRaises(ValidationError):planificar_semilla(s,self.ref.pk)
@@ -188,6 +209,9 @@ class PresupuestoNativoTests(TestCase):
         self.assertEqual({r['nombre']:r['real'] for r in pvr.context['naturalezas_separadas']},
                          {'Intereses':D('10'),'Provisión ISR':D('20'),'Principal de créditos':D('30')})
         self.assertEqual(len(pvr.context['matriz']),7)
+        self.assertFalse(pvr.context['parcial_nativo'])
+        self.assertEqual(self.client.get(reverse('reportes:presupuesto_vs_real'),
+            {'year':2027, 'month':2, 'export':'csv'}).status_code, 200)
 
         LineaPresupuestoMensual.objects.filter(periodo=periodo,
             rubro__metadata__presupuesto_nativo__naturaleza='INTERESES').update(monto_real=None)
@@ -256,6 +280,19 @@ class PresupuestoNativoTests(TestCase):
         self.assertEqual(fila['real_documentado'],D('12.50'))
         fondo = next(f for f in lectura['fondos'] if f['clave']=='operacion')
         self.assertGreater(fondo['reales_pendientes'],0)
+        from django.urls import reverse
+        self.client.force_login(self.user)
+        url = reverse('reportes:presupuesto_vs_real')
+        respuesta = self.client.get(url, {'year':2027,'month':2})
+        self.assertTrue(respuesta.context['parcial_nativo'])
+        self.assertContains(respuesta, 'Parcial · subtotal documentado')
+        self.assertNotContains(respuesta, 'Exportar CSV')
+        parcial = next(r for r in respuesta.context['detalle'] if r['concepto']==linea.rubro.concepto)
+        self.assertEqual(parcial['real'],D('12.50'))
+        self.assertTrue(parcial['parcial'])
+        self.assertIsNone(parcial['varianza'])
+        for formato in ('csv','xlsx'):
+            self.assertEqual(self.client.get(url, {'year':2027,'month':2,'export':formato}).status_code,409)
         revision = preparar_cierre(self.user,periodo=periodo,referencia_id=self.ref.pk)
         reglas[0].filtros={'unidad_codigo':'OTRA'};reglas[0].save()
         self.assertFalse(vigente(revision))
@@ -268,6 +305,8 @@ class PresupuestoNativoTests(TestCase):
         motor.assert_not_called()
         self.assertEqual(resultado['protegidas'],1)
         linea.refresh_from_db(); self.assertEqual(linea.monto_real,D('20'))
+        fila = next(f for f in leer_conciliacion(periodo,'ORIGINAL')['lineas'] if f['id']==linea.pk)
+        self.assertEqual(fila['pendientes_fuentes'],0)
 
     def test_plan_rechaza_reglas_duplicadas_y_su_cambio_invalida_delta(self):
         from reportes.models import ReglaFuenteRubro
