@@ -6,14 +6,40 @@
 <div class="gestion-precios module-shell gp-cierre">
   <header><h1>{% if es_planeacion %}Precios y escenarios{% else %}Cierre y auditoría{% endif %}</h1>
     <p>Presupuesto, resultados y evidencia del mismo mes. Cada revisión conserva sus cifras; una fuente posterior requiere otro corte.</p>
-    <p><a href="{{ presupuesto_url }}">Editar partidas del presupuesto</a></p>
-    {% if es_planeacion %}<p><a href="{{ productos_url }}">Consultar margen y sensibilidad por producto</a></p>{% endif %}
+    <p><a data-rentabilidad-contexto href="{{ presupuesto_url }}">Editar partidas del presupuesto</a></p>
+    {% if es_planeacion %}<p><a data-rentabilidad-contexto href="{{ productos_url }}">Consultar margen y sensibilidad por producto</a></p>{% endif %}
   </header>
   <section aria-labelledby="conexion-presupuesto-titulo">
-    <h2 id="conexion-presupuesto-titulo">Presupuesto 2027 · OneDrive</h2>
-    <p><strong>{{ sincronizacion_presupuesto.nombre }}</strong>{% if sincronizacion_presupuesto.fecha %} · Última revisión: {{ sincronizacion_presupuesto.fecha|date:'d/m/Y H:i' }}{% endif %}</p>
-    {% if sincronizacion_presupuesto.error %}<p>{{ sincronizacion_presupuesto.error }} Se conserva la última versión válida.</p>{% endif %}
-    <p>Los ajustes del origen alimentan el presupuesto REVISADO. Una revisión de cierre conserva las cifras con las que fue preparada.</p>
+    <h2 id="conexion-presupuesto-titulo">Presupuesto del ERP</h2>
+    <p>Las partidas del ERP forman la base del cierre. Cada base aprobada conserva sus importes; los ajustes posteriores necesitan una nueva revisión.</p>
+    <form method="get" aria-label="Elegir base presupuestaria">
+      <p><label for="base-periodo">Mes a revisar</label><input id="base-periodo" type="month" name="periodo" value="{{ preparar_form.periodo.value }}" required></p>
+      <p><label for="base-version">Versión</label><select id="base-version" name="version"><option value="REVISADO"{% if preparar_form.version.value == 'REVISADO' %} selected{% endif %}>Revisado</option><option value="ORIGINAL"{% if preparar_form.version.value == 'ORIGINAL' %} selected{% endif %}>Original</option></select></p>
+      <button type="submit">Revisar base del mes</button>
+    </form>
+    {% if base_erp %}
+    <p>{{ base_erp.ejercicio }} · {{ base_erp.version }} · {{ base_erp.lineas|length }} mensualidades clasificadas. Esta base presupuestaria no certifica los gastos reales.</p>
+    <dl><dt>Ingresos presupuestados del mes</dt><dd>{{ controles_base_erp.0|floatformat:2|default:'Sin partida' }}</dd>
+      <dt>Consumo y merma presupuestados</dt><dd>{{ controles_base_erp.1|floatformat:2|default:'Sin partida' }}</dd>
+      <dt>Resultado operativo presupuestado</dt><dd>{{ controles_base_erp.2|floatformat:2|default:'Sin partida' }}</dd></dl>
+    {% else %}<p>{{ error_base_erp }} <a data-rentabilidad-contexto href="{{ presupuesto_url }}">Revisar las partidas antes de preparar una base</a>.</p>{% endif %}
+    <details><summary>Referencia de transición · OneDrive</summary>
+      <p><strong>{{ sincronizacion_presupuesto.nombre }}</strong>{% if sincronizacion_presupuesto.fecha %} · Última revisión: {{ sincronizacion_presupuesto.fecha|date:'d/m/Y H:i' }}{% endif %}</p>
+      {% if sincronizacion_presupuesto.error %}<p>{{ sincronizacion_presupuesto.error }} Se conserva la última versión válida.</p>{% endif %}
+      <p>La conexión existente continúa con su configuración actual. Puedes preparar el cierre desde las partidas del ERP sin cargar un Excel.</p>
+    </details>
+  </section>
+  <section aria-labelledby="conexiones-titulo">
+    <h2 id="conexiones-titulo">Conexiones del mes</h2>
+    <p>{{ conexiones.conectadas }} de {{ conexiones.partidas }} partidas con fuente automática configurada. {{ conexiones.sin_enlace }} pendientes de conectar. {{ conexiones.documentadas }} con importe documentado; la conexión por sí sola no certifica el cierre.</p>
+    <details><summary>Consultar el origen y los pendientes por partida</summary>
+      <div class="gp-scroll table-responsive" tabindex="0" role="region" aria-label="Conexiones por partida">
+        <table><caption>Fuentes reales del mes seleccionado</caption>
+          <thead><tr><th scope="col">Partida</th><th scope="col">Origen</th><th scope="col">Estado</th></tr></thead>
+          <tbody>{% for fila in conexiones.filas %}<tr><th scope="row">{{ fila.concepto }}</th><td>{{ fila.fuente }}</td><td>{{ fila.estado }}{% if fila.motivo %}<br>{{ fila.motivo }}{% endif %}</td></tr>{% empty %}<tr><td colspan="3">No hay partidas nativas en este mes y versión.</td></tr>{% endfor %}</tbody>
+        </table>
+      </div>
+    </details>
   </section>
   {% if can_manage %}<section aria-labelledby="preparar-titulo"><h2 id="preparar-titulo">Preparar el mes</h2>
     <form method="post" action="{{ accion_url }}" data-async-action aria-labelledby="preparar-titulo">

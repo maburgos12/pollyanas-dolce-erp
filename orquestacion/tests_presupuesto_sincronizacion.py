@@ -166,7 +166,8 @@ class AgendaPresupuestoTests(TestCase):
         self.activar(); self.client.force_login(self.user)
         self.reader.reset_mock()
         response = self.client.get(reverse('rentabilidad_planeacion_integral'))
-        self.assertContains(response, 'Presupuesto 2027 · OneDrive')
+        self.assertContains(response, 'Presupuesto del ERP')
+        self.assertContains(response, 'Referencia de transición · OneDrive')
         self.assertContains(response, 'Conexión preparada')
         self.reader.assert_not_called()
 

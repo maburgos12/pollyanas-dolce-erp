@@ -26,6 +26,12 @@ class ReferenciaPresupuestoRentabilidad(models.Model):
 
     def clean(self):
         from .services_referencia_presupuesto import CONTRATO, PROPIETARIO, validar_contenido
+        from . import services_presupuesto_erp as nativo
+        if self.contrato == nativo.CONTRATO:
+            if self.propietario != nativo.PROPIETARIO or self.sha256 != nativo.digest(self.contenido):
+                raise ValidationError('La identidad o huella de la base ERP no coincide con su contenido.')
+            nativo.validar_contenido(self.contenido, ejercicio=self.ejercicio, version=self.version)
+            return
         if type(self.ejercicio) is not int or self.ejercicio != 2027 or self.contrato != CONTRATO:
             raise ValidationError('El ejercicio y contrato deben corresponder al diseño acreditado 2027.')
         if self.propietario != PROPIETARIO or not isinstance(self.sha256,str) or not re.fullmatch('[0-9a-f]{64}', self.sha256):

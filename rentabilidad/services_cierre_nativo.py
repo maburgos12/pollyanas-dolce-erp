@@ -27,6 +27,10 @@ def _capturar(periodo, referencia):
     data = leer_conciliacion(periodo, referencia.version)
     fondos = {f['clave']: f for f in data['fondos']}
     pendientes = []
+    from orquestacion.services.cierre_financiero import leer_corte_nas
+    corte_nas = leer_corte_nas(periodo, referencia.version)
+    if corte_nas and corte_nas['pendientes']:
+        pendientes.append(f"NAS: {corte_nas['pendientes']} pendientes de recepción documental")
     nativo = bool(fondos['operacion']['lineas'])
     requeridos = ('ingresos','costos','operacion','intereses','isr','capital','capex_equipo') if nativo else REQUERIDOS
     gastos_operativos = ('costos','operacion') if nativo else REQUERIDOS[1:]
@@ -60,26 +64,40 @@ def _capturar(periodo, referencia):
             valido = True
             enlace = {'origen_nativo': origen}
         enlaces.append({'linea_id': f['id'], 'equivalencia': enlace if valido else None})
-    if not filas or any(e['equivalencia'] is None for e in enlaces):
+    from . import services_presupuesto_erp as base_erp
+    referencia_erp = referencia.contrato == base_erp.CONTRATO
+    if referencia_erp:
+        base_erp.validar_contenido(referencia.contenido, ejercicio=referencia.ejercicio, version=referencia.version)
+        ids_base = {f['id'] for f in referencia.contenido['lineas'] if f['mes'] == periodo.month}
+        if ids_base != {f['id'] for f in filas}:
+            pendientes.append('Las partidas del mes cambiaron respecto de la base ERP aprobada')
+        originales = {f['id']: f for f in referencia.contenido['lineas'] if f['mes'] == periodo.month}
+        if any(f['id'] in originales and (
+                Decimal(originales[f['id']]['presupuesto']) != Decimal(f['presupuesto'])
+                or originales[f['id']]['rubro_id'] != f['rubro_id']
+                or originales[f['id']]['fondo'] != f['clave']) for f in filas):
+            pendientes.append('Los importes o naturalezas cambiaron respecto de la base ERP aprobada')
+    elif not filas or any(e['equivalencia'] is None for e in enlaces):
         pendientes.append('Faltan equivalencias revisadas de las partidas con la base presupuestaria')
     presupuesto = sum((fondos[k]['origen'] or Decimal('0') for k in gastos_operativos), Decimal('0'))
     ingreso = fondos['ingresos']['origen']
     resultado_presupuesto = None if ingreso is None else ingreso - presupuesto
     from .services_referencia_presupuesto import COL_GENERAL
     columna = COL_GENERAL[periodo.month - 1]
-    hoja = referencia.contenido['hojas']['GENERAL']
+    hoja = referencia.contenido.get('hojas', {}).get('GENERAL', {})
+    base_mes = base_erp.controles_mes(referencia.contenido, periodo.month) if referencia_erp else None
     controles = []
-    for nombre, actual, celda in [
+    for indice, (nombre, actual, celda) in enumerate([
             ('Ingresos presupuestados', ingreso, columna+'5'),
             ('Consumo y merma presupuestados', fondos['costos']['origen'], columna+'8'),
-            ('Resultado operativo presupuestado', resultado_presupuesto, columna+'114')]:
-        esperado = Decimal(hoja[celda])
-        diferencia = actual - esperado if actual is not None else None
+            ('Resultado operativo presupuestado', resultado_presupuesto, columna+'114')]):
+        esperado = base_mes[indice] if referencia_erp else Decimal(hoja[celda])
+        diferencia = actual - esperado if actual is not None and esperado is not None else None
         aprobado = diferencia is not None and abs(diferencia) <= Decimal('0.01')
-        controles.append(dict(nombre=nombre, referencia='GENERAL!'+celda,
+        controles.append(dict(nombre=nombre, referencia='Base ERP aprobada' if referencia_erp else 'GENERAL!'+celda,
             esperado=esperado, nativo=actual, diferencia=diferencia, aprobado=aprobado,
             comparacion_base=nativo))
-        if not aprobado and not nativo:
+        if not aprobado and (referencia_erp or not nativo):
             pendientes.append(nombre+': no concilia con la referencia aprobada')
     completo = not pendientes
     # Los pendientes de conciliación no borran los subtotales documentados.
@@ -105,6 +123,8 @@ def _capturar(periodo, referencia):
     manifiesto = documento(dict(contrato=CONTRATO, periodo=periodo, version=referencia.version,
         referencia_id=referencia.pk, referencia_sha256=referencia.sha256,
         lineas=filas, excluidas=excluidas, equivalencias=enlaces, reglas_sha256=reglas_sha, fuentes_sha256=fuentes_sha))
+    if corte_nas is not None:
+        manifiesto['fuentes_nas'] = corte_nas
     return manifiesto, contenido
 
 

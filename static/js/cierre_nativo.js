@@ -16,7 +16,7 @@
       } else url.searchParams.set('periodo', data.periodo);
       return url;
     };
-    document.querySelectorAll('[data-rentabilidad-secciones] a, [data-rentabilidad-resumen]').forEach((link) => {
+    document.querySelectorAll('[data-rentabilidad-secciones] a, [data-rentabilidad-resumen], [data-rentabilidad-contexto]').forEach((link) => {
       link.href = actualizar(new URL(link.href, location.origin)).href;
     });
     history.replaceState(null, '', actualizar(new URL(location.href)).href);
