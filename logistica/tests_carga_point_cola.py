@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.test import TestCase, TransactionTestCase
-from django.db import close_old_connections, connection
+from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 from django.urls import reverse
 
@@ -126,10 +126,150 @@ class CargaPointErpColaTests(TestCase):
         self.assertEqual(RutaEntrega.objects.filter(pk=self.ruta.pk).values().get(), before)
 
 
+class EdicionDuranteCargaPointTests(TestCase):
+    def setUp(self):
+        fixtures.PersistenciaCargaSucursalTests.setUp(self)
+        UserModuleAccess.objects.create(user=self.jefe, module="logistica", access="manage")
+        self.client.force_login(self.jefe)
+        self.url = reverse("logistica:ruta_detail", args=[self.ruta.pk])
+
+    def solicitud(self, *, origen="erp", estado="RUNNING", vencida=False):
+        params = {"mode": "logistica_carga_repartidor", "ruta_id": self.ruta.pk}
+        if origen == "erp":
+            params.update(origen="erp", contexto=contexto_carga_point(self.ruta))
+        job = PointSyncJob.objects.create(job_type="transfers", status=estado,
+                                         triggered_by=self.jefe if origen == "erp" else self.user,
+                                         parameters=params)
+        if vencida:
+            PointSyncJob.objects.filter(pk=job.pk).update(started_at=timezone.now() - timedelta(minutes=6))
+        return job
+
+    def test_no_elimina_cedis_mientras_erp_o_app_actualiza(self):
+        from django.contrib.messages import get_messages
+        from logistica.models import ParadaRuta, RutaCargaChecklistLinea
+        antes = list(ParadaRuta.objects.filter(ruta=self.ruta).order_by("pk").values())
+        captura = RutaCargaChecklistLinea.objects.filter(pk=self.linea.pk).values().get()
+        for origen in ("erp", "app"):
+            for estado in ("PENDING", "RUNNING"):
+                with self.subTest(origen=origen, estado=estado):
+                    job = self.solicitud(origen=origen, estado=estado)
+                    response = self.client.post(self.url, {"action": "delete_parada", "parada_id": self.cedis.pk})
+                    self.assertEqual(response.status_code, 302)
+                    self.assertEqual(list(ParadaRuta.objects.filter(ruta=self.ruta).order_by("pk").values()), antes)
+                    self.assertEqual(RutaCargaChecklistLinea.objects.filter(pk=self.linea.pk).values().get(), captura)
+                    self.assertTrue(any("Point" in str(m) for m in get_messages(response.wsgi_request)))
+                    job.delete()
+
+    def test_no_agrega_reordena_ni_cambia_planeacion_durante_consulta(self):
+        from logistica.models import ParadaRuta, RutaEntrega
+        self.solicitud()
+        antes = list(ParadaRuta.objects.filter(ruta=self.ruta).order_by("pk").values())
+        plan = RutaEntrega.objects.filter(pk=self.ruta.pk).values().get()
+        actions = [
+            {"action": "add_parada", "punto": self.punto.pk, "orden": 1},
+            {"action": "move_parada", "parada_id": self.parada.pk, "direction": "up"},
+            {"action": "update_plan", "nombre": "Cambio en curso", "fecha_ruta": str(self.ruta.fecha_ruta),
+             "repartidor": self.repartidor.pk, "unidad_operativa": self.unidad.pk},
+        ]
+        for data in actions:
+            with self.subTest(action=data["action"]), patch("logistica.views.recalcular_ruta_programada"):
+                self.client.post(self.url, data)
+                self.assertEqual(list(ParadaRuta.objects.filter(ruta=self.ruta).order_by("pk").values()), antes)
+                self.assertEqual(RutaEntrega.objects.filter(pk=self.ruta.pk).values().get(), plan)
+
+    def test_solicitud_vigente_no_bloquea_capturar_carga_disponible(self):
+        fixtures.GuardarCargaSucursalTests.asociar_point(self, self.linea, enviada=True, sent="10")
+        self.solicitud(origen="app")
+        contexto = construir_contexto_operativo(ruta=self.ruta, actor=self.user)
+        recibo = guardar_carga_sucursal(actor=self.user, ruta=self.ruta, contexto_token=contexto.token,
+            parada_id=self.parada.pk, client_event_id="captura-durante-consulta",
+            lineas=[{"linea_id": self.linea.pk, "source_hash": self.linea.source_hash, "cantidad_cargada": "10"}])
+        self.assertEqual(recibo["lineas_guardadas"], 1)
+
+    def test_terminada_o_vencida_no_bloquea_edicion(self):
+        from logistica.models import ParadaRuta
+        self.solicitud(estado="SUCCESS")
+        self.solicitud(estado="FAILED")
+        self.solicitud(vencida=True)
+        with patch("logistica.views.recalcular_ruta_programada"):
+            self.client.post(self.url, {"action": "delete_parada", "parada_id": self.cedis.pk})
+        self.assertFalse(ParadaRuta.objects.filter(pk=self.cedis.pk).exists())
+
+    def test_worker_termina_primer_intento_si_intentan_quitar_cedis_durante_point(self):
+        from logistica.models import ParadaRuta, RutaCargaChecklistLinea
+        from logistica.services_carga_sucursal import guardar_carga_sucursal
+        enviada = fixtures.GuardarCargaSucursalTests.asociar_point(self, self.linea, enviada=True, sent="10")
+        anterior = ParadaRuta.objects.create(ruta=self.ruta, punto=self.punto, orden=0,
+                                            estado="VISITADA", entrega_estado="ENTREGADA")
+        previa = RutaCargaChecklistLinea.objects.create(
+            checklist=self.checklist, parada=anterior, source_hash="captura-inmutable", item_name="Anterior",
+            cantidad_cargada=3, cantidad_enviada_esperada=3, estatus="CARGADA", validado_por=self.user,
+            validado_en=timezone.now(), client_event_id="previo",
+        )
+        antes = RutaCargaChecklistLinea.objects.filter(pk=previa.pk).values().get()
+        entrega = ParadaRuta.objects.filter(pk=anterior.pk).values().get()
+        read = PointSyncJob.objects.create(job_type="transfers", status="SUCCESS")
+        for origen in ("erp", "app"):
+            with self.subTest(origen=origen):
+                job = self.solicitud(origen=origen, estado="PENDING")
+                def point(**kwargs):
+                    with patch("logistica.views.recalcular_ruta_programada"):
+                        self.client.post(self.url, {"action": "delete_parada", "parada_id": self.cedis.pk})
+                    self.assertTrue(ParadaRuta.objects.filter(pk=self.cedis.pk).exists())
+                    return read
+                with patch("logistica.services_carga_ruta.OpenTransferSyncService") as service:
+                    service.return_value.sync_open_transfers.side_effect = point
+                    actualizar_carga_point_repartidor.run(job_id=job.pk)
+                job.refresh_from_db()
+                self.assertEqual(job.status, "SUCCESS", job.error_message)
+                self.assertEqual(job.result_summary["estado"], "ACTUALIZADA")
+                self.assertEqual(RutaCargaChecklistLinea.objects.filter(pk=previa.pk).values().get(), antes)
+                self.assertEqual(ParadaRuta.objects.filter(pk=anterior.pk).values().get(), entrega)
+        linea = RutaCargaChecklistLinea.objects.get(checklist=self.checklist, point_transfer_line=enviada)
+        contexto = construir_contexto_operativo(ruta=self.ruta, actor=self.user)
+        recibo = guardar_carga_sucursal(actor=self.user, ruta=self.ruta, contexto_token=contexto.token,
+            parada_id=self.parada.pk, client_event_id="captura-tras-consulta",
+            lineas=[{"linea_id": linea.pk, "source_hash": linea.source_hash, "cantidad_cargada": "10"}])
+        self.assertEqual(recibo["lineas_guardadas"], 1)
+        self.assertEqual(RutaCargaChecklistLinea.objects.filter(pk=previa.pk).values().get(), antes)
+        self.assertEqual(ParadaRuta.objects.filter(pk=anterior.pk).values().get(), entrega)
+
+
 class CargaPointContencionTests(TransactionTestCase):
     def setUp(self):
         fixtures.PersistenciaCargaSucursalTests.setUp(self)
         UserModuleAccess.objects.create(user=self.jefe, module="logistica", access="manage")
+
+    def test_edicion_espera_solicitud_sin_confirmar_y_la_revalida_bajo_bloqueo(self):
+        from django.test import Client
+        from logistica.models import ParadaRuta, RutaEntrega
+        client = Client()
+        client.force_login(self.jefe)
+        attempted = threading.Event()
+        url = reverse("logistica:ruta_detail", args=[self.ruta.pk])
+
+        def editar():
+            close_old_connections()
+            try:
+                def observe(execute, sql, params, many, context):
+                    if "FOR UPDATE" in sql and "logistica_rutaentrega" in sql:
+                        attempted.set()
+                    return execute(sql, params, many, context)
+                with connection.execute_wrapper(observe):
+                    return client.post(url, {"action": "delete_parada", "parada_id": self.cedis.pk}).status_code
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                RutaEntrega.objects.select_for_update().get(pk=self.ruta.pk)
+                PointSyncJob.objects.create(job_type="transfers", triggered_by=self.user,
+                    parameters={"mode": "logistica_carga_repartidor", "ruta_id": self.ruta.pk})
+                future = pool.submit(editar)
+                self.assertTrue(attempted.wait(5))
+                self.assertFalse(future.done(), "La edición debe esperar el commit del emisor")
+            self.assertEqual(future.result(timeout=5), 302)
+        self.assertTrue(ParadaRuta.objects.filter(pk=self.cedis.pk).exists())
 
     def test_candado_ocupado_devuelve_solicitud_a_cola_sin_retener_worker_ni_renovar_vigencia(self):
         from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID

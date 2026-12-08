@@ -17,6 +17,22 @@ from .services_carga_ruta import (
 logger = logging.getLogger(__name__)
 
 
+def validar_edicion_planeacion_carga_point(ruta):
+    # El emisor ERP/app toma el mismo bloqueo de ruta antes de crear la solicitud.
+    if PointSyncJob.objects.filter(
+        job_type=PointSyncJob.JOB_TYPE_TRANSFERS,
+        parameters__mode=MODO_SYNC_CARGA_REPARTIDOR,
+        parameters__ruta_id=ruta.pk,
+        status__in=[PointSyncJob.STATUS_PENDING, PointSyncJob.STATUS_RUNNING],
+        finished_at__isnull=True,
+        started_at__gt=timezone.now() - VIGENCIA_SYNC_CARGA_REPARTIDOR,
+    ).exists():
+        raise ValidationError(
+            "Point está actualizando la carga de esta ruta. Espera a que termine antes de cambiar "
+            "la planeación o las paradas. Puedes seguir capturando la carga disponible."
+        )
+
+
 def contexto_carga_point(ruta):
     recarga, ordenes = _tramo_carga_actual(ruta)
     paradas = ruta.paradas.order_by("orden", "pk")

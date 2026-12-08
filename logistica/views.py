@@ -25,7 +25,9 @@ from pos_bridge.models import PointSyncJob
 from crm.models import PedidoCliente
 
 from .domain_ruta import parada_resuelta_operativamente, point_transfer_enviada
-from .services_carga_point import respuesta_carga_point, solicitar_carga_point_erp
+from .services_carga_point import (
+    respuesta_carga_point, solicitar_carga_point_erp, validar_edicion_planeacion_carga_point,
+)
 from .exports_indicadores_abasto import build_indicadores_abasto_xlsx
 from .models import (
     BitacoraSalidaLlegada,
@@ -2362,64 +2364,73 @@ def ruta_detail(request, pk: int):
             return redirect("logistica:ruta_detail", pk=ruta.id)
 
         if action == "update_plan":
-            fecha_raw = (request.POST.get("fecha_ruta") or "").strip()
-            fecha_nueva = _parse_date(fecha_raw) if fecha_raw else ruta.fecha_ruta
-            if fecha_nueva is None:
-                messages.error(request, "La fecha de ruta no es válida. Selecciona una fecha del calendario.")
-                return redirect("logistica:ruta_detail", pk=ruta.id)
-            if fecha_nueva != ruta.fecha_ruta:
-                if RutaCargaChecklistLinea.objects.filter(checklist__ruta=ruta).exists():
-                    messages.error(request, "La ruta ya tiene carga vinculada; no se puede cambiar su fecha.")
+            try:
+                with transaction.atomic():
+                    ruta = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
+                    validar_edicion_planeacion_carga_point(ruta)
+                    if ruta.estatus != RutaEntrega.ESTATUS_PLANEADA:
+                        raise ValidationError("La planeación ya está congelada para esta ruta.")
+                    fecha_raw = (request.POST.get("fecha_ruta") or "").strip()
+                    fecha_nueva = _parse_date(fecha_raw) if fecha_raw else ruta.fecha_ruta
+                    if fecha_nueva is None:
+                        messages.error(request, "La fecha de ruta no es válida. Selecciona una fecha del calendario.")
+                        return redirect("logistica:ruta_detail", pk=ruta.id)
+                    if fecha_nueva != ruta.fecha_ruta:
+                        if RutaCargaChecklistLinea.objects.filter(checklist__ruta=ruta).exists():
+                            messages.error(request, "La ruta ya tiene carga vinculada; no se puede cambiar su fecha.")
+                            return redirect("logistica:ruta_detail", pk=ruta.id)
+                        puntos_ruta = [parada.punto for parada in ruta.paradas.select_related("punto")]
+                        sucursales = {p.sucursal_id for p in puntos_ruta if p.tipo != PuntoLogistico.TIPO_CEDIS and p.sucursal_id}
+                        repetidas = set(
+                            RutaEntrega.objects.filter(fecha_ruta=fecha_nueva, paradas__punto__sucursal_id__in=sucursales)
+                            .exclude(pk=ruta.pk)
+                            .exclude(estatus=RutaEntrega.ESTATUS_CANCELADA)
+                            .values_list("paradas__punto__sucursal_id", flat=True)
+                        )
+                        if repetidas and not ruta_tiene_movimiento_point_nuevo(
+                            fecha=fecha_nueva,
+                            puntos=[p for p in puntos_ruta if p.sucursal_id in repetidas],
+                        ):
+                            messages.error(request, "Ya existe una ruta para esa sucursal y fecha; otra vuelta requiere una transferencia Point nueva.")
+                            return redirect("logistica:ruta_detail", pk=ruta.id)
+                    repartidor_id = (request.POST.get("repartidor") or "").strip()
+                    acompanante_id = (request.POST.get("acompanante") or "").strip()
+                    unidad_id = (request.POST.get("unidad_operativa") or "").strip()
+                    repartidor = Repartidor.objects.filter(pk=int(repartidor_id), user__is_active=True).first() if repartidor_id.isdigit() else None
+                    acompanante = Repartidor.objects.filter(pk=int(acompanante_id), user__is_active=True).first() if acompanante_id.isdigit() else None
+                    unidad_operativa = Unidad.objects.filter(pk=int(unidad_id), activa=True).first() if unidad_id.isdigit() else None
+                    if ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA and (
+                        not repartidor
+                        or not unidad_operativa
+                        or repartidor.id != ruta.repartidor_id
+                        or unidad_operativa.id != ruta.unidad_operativa_id
+                    ):
+                        messages.error(request, "No puedes cambiar repartidor o unidad mientras la ruta está en seguimiento.")
+                        return redirect("logistica:ruta_detail", pk=ruta.id)
+                    ruta.nombre = (request.POST.get("nombre") or ruta.nombre).strip()
+                    fecha_anterior = ruta.fecha_ruta
+                    ruta.fecha_ruta = fecha_nueva
+                    ruta.repartidor = repartidor
+                    ruta.acompanante = acompanante
+                    ruta.acompanante_manual = (request.POST.get("acompanante_manual") or "").strip()
+                    ruta.unidad_operativa = unidad_operativa
+                    ruta.chofer = (request.POST.get("chofer") or "").strip() or (str(repartidor) if repartidor else "")
+                    ruta.unidad = (request.POST.get("unidad") or "").strip() or (str(unidad_operativa) if unidad_operativa else "")
+                    ruta.km_estimado = _parse_decimal(request.POST.get("km_estimado"))
+                    ruta.notas = (request.POST.get("notas") or "").strip()
+                    ruta.save(update_fields=["nombre", "fecha_ruta", "repartidor", "acompanante", "acompanante_manual", "unidad_operativa", "chofer", "unidad", "km_estimado", "notas", "updated_at"])
+                    log_event(
+                        request.user,
+                        "UPDATE",
+                        "logistica.RutaEntrega",
+                        str(ruta.id),
+                        {"folio": ruta.folio, "fecha_anterior": str(fecha_anterior), "fecha_ruta": str(ruta.fecha_ruta), "repartidor": ruta.repartidor_id, "unidad_operativa": ruta.unidad_operativa_id},
+                    )
+                    messages.success(request, "Planeación de ruta actualizada.")
                     return redirect("logistica:ruta_detail", pk=ruta.id)
-                puntos_ruta = [parada.punto for parada in ruta.paradas.select_related("punto")]
-                sucursales = {p.sucursal_id for p in puntos_ruta if p.tipo != PuntoLogistico.TIPO_CEDIS and p.sucursal_id}
-                repetidas = set(
-                    RutaEntrega.objects.filter(fecha_ruta=fecha_nueva, paradas__punto__sucursal_id__in=sucursales)
-                    .exclude(pk=ruta.pk)
-                    .exclude(estatus=RutaEntrega.ESTATUS_CANCELADA)
-                    .values_list("paradas__punto__sucursal_id", flat=True)
-                )
-                if repetidas and not ruta_tiene_movimiento_point_nuevo(
-                    fecha=fecha_nueva,
-                    puntos=[p for p in puntos_ruta if p.sucursal_id in repetidas],
-                ):
-                    messages.error(request, "Ya existe una ruta para esa sucursal y fecha; otra vuelta requiere una transferencia Point nueva.")
-                    return redirect("logistica:ruta_detail", pk=ruta.id)
-            repartidor_id = (request.POST.get("repartidor") or "").strip()
-            acompanante_id = (request.POST.get("acompanante") or "").strip()
-            unidad_id = (request.POST.get("unidad_operativa") or "").strip()
-            repartidor = Repartidor.objects.filter(pk=int(repartidor_id), user__is_active=True).first() if repartidor_id.isdigit() else None
-            acompanante = Repartidor.objects.filter(pk=int(acompanante_id), user__is_active=True).first() if acompanante_id.isdigit() else None
-            unidad_operativa = Unidad.objects.filter(pk=int(unidad_id), activa=True).first() if unidad_id.isdigit() else None
-            if ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA and (
-                not repartidor
-                or not unidad_operativa
-                or repartidor.id != ruta.repartidor_id
-                or unidad_operativa.id != ruta.unidad_operativa_id
-            ):
-                messages.error(request, "No puedes cambiar repartidor o unidad mientras la ruta está en seguimiento.")
+            except ValidationError as exc:
+                messages.error(request, exc.messages[0])
                 return redirect("logistica:ruta_detail", pk=ruta.id)
-            ruta.nombre = (request.POST.get("nombre") or ruta.nombre).strip()
-            fecha_anterior = ruta.fecha_ruta
-            ruta.fecha_ruta = fecha_nueva
-            ruta.repartidor = repartidor
-            ruta.acompanante = acompanante
-            ruta.acompanante_manual = (request.POST.get("acompanante_manual") or "").strip()
-            ruta.unidad_operativa = unidad_operativa
-            ruta.chofer = (request.POST.get("chofer") or "").strip() or (str(repartidor) if repartidor else "")
-            ruta.unidad = (request.POST.get("unidad") or "").strip() or (str(unidad_operativa) if unidad_operativa else "")
-            ruta.km_estimado = _parse_decimal(request.POST.get("km_estimado"))
-            ruta.notas = (request.POST.get("notas") or "").strip()
-            ruta.save(update_fields=["nombre", "fecha_ruta", "repartidor", "acompanante", "acompanante_manual", "unidad_operativa", "chofer", "unidad", "km_estimado", "notas", "updated_at"])
-            log_event(
-                request.user,
-                "UPDATE",
-                "logistica.RutaEntrega",
-                str(ruta.id),
-                {"folio": ruta.folio, "fecha_anterior": str(fecha_anterior), "fecha_ruta": str(ruta.fecha_ruta), "repartidor": ruta.repartidor_id, "unidad_operativa": ruta.unidad_operativa_id},
-            )
-            messages.success(request, "Planeación de ruta actualizada.")
-            return redirect("logistica:ruta_detail", pk=ruta.id)
 
         if action == "confirmar_carga_manual":
             try:
@@ -2642,6 +2653,7 @@ def ruta_detail(request, pk: int):
             try:
                 with transaction.atomic():
                     ruta_bloqueada = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
+                    validar_edicion_planeacion_carga_point(ruta_bloqueada)
                     paradas_bloqueadas = list(
                         ParadaRuta.objects.select_for_update()
                         .select_related("punto")
@@ -2715,6 +2727,7 @@ def ruta_detail(request, pk: int):
             try:
                 with transaction.atomic():
                     ruta_bloqueada = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
+                    validar_edicion_planeacion_carga_point(ruta_bloqueada)
                     if ruta_bloqueada.estatus != RutaEntrega.ESTATUS_PLANEADA:
                         raise ValidationError("La ruta ya está en seguimiento; no puedes reordenar paradas existentes.")
                     paradas_bloqueadas = list(
@@ -2771,6 +2784,7 @@ def ruta_detail(request, pk: int):
             try:
                 with transaction.atomic():
                     ruta_bloqueada = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
+                    validar_edicion_planeacion_carga_point(ruta_bloqueada)
                     paradas_bloqueadas = list(
                         ParadaRuta.objects.select_for_update()
                         .filter(ruta=ruta_bloqueada)
