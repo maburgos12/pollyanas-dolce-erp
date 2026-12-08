@@ -101,6 +101,7 @@ class PresupuestoConsolidadoView(APIView):
                 "periodo": data["periodo"].isoformat(),
                 "version": data["version"],
                 "actual_source": data["actual_source"],
+                "parcial": data['parcial'],
                 "totales": {key: _money_payload(value) for key, value in data["totales"].items()},
                 "kpis": {
                     "presupuesto_anual": _money_payload(kpis["annual_budget"]),
@@ -119,6 +120,9 @@ class PresupuestoConsolidadoView(APIView):
                         "nombre": area_payload["nombre"],
                         "total_presupuesto": _money_payload(area_payload["total_presupuesto"]),
                         "total_real": _money_payload(area_payload["total_real"]),
+                        "parcial": area_payload['parcial'],
+                        "saldo_real": _money_payload(area_payload['saldo_real']),
+                        "saldo_presupuesto": _money_payload(area_payload['total_presupuesto_signed']),
                         "total_varianza": _money_payload(area_payload["total_varianza"]),
                         "varianza_pct": _money_payload(area_payload["varianza_pct"]),
                         "rubros": [
