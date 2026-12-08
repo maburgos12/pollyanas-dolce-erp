@@ -75,3 +75,10 @@ propagación del error original sin invalidar el estado fallido. Las pruebas de
 migración existentes conservan sus casos, aserciones y ejecutan las operaciones
 reales en PostgreSQL 16. La optimización depende de la caché interna de
 `ProjectState` en Django 5.0.1; revisar y medir de nuevo al actualizar Django.
+
+El perfil de clases se recalibró después de esta optimización con la mediana de
+dos suites completas del mismo SHA, registradas en `source_runs` del JSON. Los
+1,002 pesos medidos sustituyen el perfil anterior de 970 clases; se mantienen
+las 9,012 pruebas descubiertas y los seis jobs, con clases completas y control
+de cobertura en CI. Esos pesos estiman el reparto; el ahorro total exige medir
+la ejecución del nuevo perfil y no se deduce de la suma estimada.
