@@ -107,6 +107,8 @@ jobs:
       APP_ENV: local
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned legacy publisher for compatibility tests
+        run: git fetch --no-tags --depth=1 origin dfd25c530159f7f39f7eb4964bbac597a6b8e5eb
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

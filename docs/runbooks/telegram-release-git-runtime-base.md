@@ -75,3 +75,9 @@ receptor anterior exacto y publisher/Supervisor/preservación nativos. Comprueba
 rechazos por deriva, archivo adicional, caducidad, certificado alterado, identidad
 y contrato anterior, además de request→callback→published y HOLD sin official.
 No prueba VPS, una recuperación NAS, espacio recuperado ni QA financiera real.
+
+La prueba del receptor anterior carga los bytes del commit fijo `dfd25c53`, no
+el módulo candidato ni una reimplementación. El job `checks` obtiene solamente
+ese objeto Git con fetch acotado; checkout superficial no garantiza que exista.
+Esto no aumenta la profundidad general ni ejecuta código de una fuente remota
+mutable. Los demás jobs, inventarios y gates se conservan.
