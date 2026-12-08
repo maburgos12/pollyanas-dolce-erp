@@ -302,6 +302,112 @@ class ContratosFuentesTests(TestCase):
         self.assertIsNone(linea.monto_real)
         self.assertFalse(real_nativo_vigente(linea,{}))
 
+    def test_gasto_documentado_reutiliza_devengo_anual_y_preserva_centavos(self):
+        from unittest.mock import patch
+        from reportes.models import GastoOperativoMensual, ReglaFuenteRubro
+        from reportes.services_fuentes_nativas import leer_corte_contrato, CoberturaIncompletaFuente
+        origen = RubroPresupuesto.objects.create(area=self.area, concepto='Licencia anual')
+        obligacion = self.obligacion(origen, monto='100.01')
+        obligacion.periodo = date(2028,1,1)
+        obligacion.categoria_gasto.codigo = 'SISTEMAS_SUC'
+        obligacion.categoria_gasto.save()
+        gasto = GastoOperativoMensual.objects.create(periodo=date(2028,1,1),
+            centro_costo=obligacion.centro_costo, categoria_gasto=obligacion.categoria_gasto,
+            monto=D('100.01'), tipo_dato='REAL', capturado_por=self.user, archivo_soporte='fixture.pdf',
+            cobertura_mes_inicio=date(2028,1,1), cobertura_mes_fin=date(2028,12,1))
+        obligacion.gasto_operativo=gasto
+        obligacion.save()
+        ReglaFuenteRubro.objects.create(rubro=origen, tipo_fuente='OBLIGACION_GASTO',
+            categoria_gasto=obligacion.categoria_gasto, centro_costo=obligacion.centro_costo,
+            filtros={'desde':'2028-01'}, modo_asignacion='CANONICA')
+        contrato = {**self.contrato, 'lector':'GASTOS_DOCUMENTADOS', 'filtros':{'rubro_ids':[origen.pk]}}
+        with patch('reportes.services_rentabilidad_gastos._archivo_disponible', return_value=True):
+            montos = [leer_corte_contrato(l, contrato)[0] for l in self.lineas]
+        self.assertEqual(sum(montos), D('100.01'))
+        self.assertEqual(montos[1], D('8.33'))
+        self.assertEqual(montos[-1], D('8.38'))
+        faltante = RubroPresupuesto.objects.create(area=self.area, concepto='Otro contrato sin recibo')
+        self.contrato = {**contrato, 'filtros':{'rubro_ids':[origen.pk, faltante.pk]}}
+        self.enlazar()
+        with patch('reportes.services_rentabilidad_gastos._archivo_disponible', return_value=True):
+            _, linea = self.actualizar()
+        self.assertEqual(linea.monto_real, D('8.33'))
+        self.assertEqual(linea.metadata['real_nativo']['pendientes'], [faltante.pk])
+        with patch('reportes.services_rentabilidad_gastos._archivo_disponible', return_value=False):
+            with self.assertRaises(CoberturaIncompletaFuente):
+                leer_corte_contrato(self.lineas[1], contrato)
+        gasto.refresh_from_db(); obligacion.refresh_from_db()
+        self.assertEqual(gasto.monto, D('100.01'))
+        self.assertEqual(obligacion.monto_reconocido, D('100.01'))
+
+    def test_reparto_documentado_no_regresa_al_rubro_del_contrato(self):
+        from unittest.mock import patch
+        from reportes.models import GastoOperativoMensual, GastoRecurrente, GastoRecurrenteVersion, ReglaFuenteRubro
+        from reportes.services_fuentes_nativas import leer_corte_contrato, CoberturaIncompletaFuente
+        origen = RubroPresupuesto.objects.create(area=self.area, concepto='Contrato de licencia')
+        obligacion = self.obligacion(origen, monto='100')
+        obligacion.categoria_gasto.codigo = 'SISTEMAS_SUC'
+        obligacion.categoria_gasto.save()
+        recurrente = GastoRecurrente.objects.create(area=self.area, rubro=origen,
+            centro_costo=obligacion.centro_costo, categoria_gasto=obligacion.categoria_gasto,
+            concepto='Contrato de licencia')
+        version = GastoRecurrenteVersion.objects.create(gasto_recurrente=recurrente,
+            vigencia_inicio=date(2028,2,1), monto=D('100'))
+        gasto = GastoOperativoMensual.objects.create(periodo=date(2028,2,1),
+            centro_costo=obligacion.centro_costo, categoria_gasto=obligacion.categoria_gasto,
+            monto=D('100'), tipo_dato='REAL', capturado_por=self.user,
+            archivo_soporte='fixture.pdf', cobertura_mes_inicio=date(2028,2,1),
+            cobertura_mes_fin=date(2028,2,1))
+        obligacion.gasto_operativo = gasto
+        obligacion.gasto_recurrente = recurrente
+        obligacion.version_recurrente = version
+        obligacion.save()
+        destinos = []
+        for porcentaje in (40, 60):
+            destino = RubroPresupuesto.objects.create(area=self.area, concepto=f'Destino {porcentaje}')
+            destinos.append(destino)
+            ReglaFuenteRubro.objects.create(rubro=destino, tipo_fuente='GASTO_OPERATIVO',
+                categoria_gasto=obligacion.categoria_gasto, centro_costo=obligacion.centro_costo,
+                modo_asignacion='DISTRIBUCION', filtros={'desde':'2028-02','porcentaje':porcentaje})
+        contrato = {**self.contrato, 'lector':'GASTOS_DOCUMENTADOS', 'filtros':{'rubro_ids':[origen.pk]}}
+        with patch('reportes.services_rentabilidad_gastos._archivo_disponible', return_value=True):
+            with self.assertRaises(CoberturaIncompletaFuente):
+                leer_corte_contrato(self.lineas[1], contrato)
+            contrato['filtros']['rubro_ids'] = [destinos[0].pk]
+            self.assertEqual(leer_corte_contrato(self.lineas[1], contrato)[0], D('40'))
+
+    def test_gastos_documentados_no_se_solapan_con_obligaciones_ni_lineas(self):
+        from django.core.exceptions import ValidationError
+        origen = RubroPresupuesto.objects.create(area=self.area, concepto='Fuente compartida')
+        otro = RubroPresupuesto.objects.create(area=self.area, concepto='Destino duplicado',
+            metadata={'naturaleza_financiera':'OPERACION'})
+        for mes in range(1,13):
+            LineaPresupuestoMensual.objects.create(rubro=otro, periodo=date(2028,mes,1), version='REVISADO')
+        gastos = {**self.contrato, 'lector':'GASTOS_DOCUMENTADOS', 'filtros':{'rubro_ids':[origen.pk]}}
+        args = self.args(gastos)
+        args['enlaces'].append({'rubro_id':otro.pk, 'evidencia':'Misma fuente explícita',
+            'fuente_nativa':{**self.contrato,'lector':'OBLIGACIONES_RUBROS','filtros':{'rubro_ids':[origen.pk]}}})
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(**args)
+
+    def test_gasto_documentado_y_regla_generica_del_mismo_rubro_no_se_duplican(self):
+        from reportes.models import CategoriaGasto, CentroCosto, ReglaFuenteRubro
+        origen = RubroPresupuesto.objects.create(area=self.area, concepto='Gasto primario')
+        categoria = CategoriaGasto.objects.create(codigo='ADMIN_CORP', nombre='Administración')
+        centro = CentroCosto.objects.create(codigo='FUENTE-DOC', nombre='Corporativo', tipo='CORPORATIVO')
+        regla = ReglaFuenteRubro.objects.create(rubro=origen, tipo_fuente='GASTO_OPERATIVO',
+            categoria_gasto=categoria, centro_costo=centro, modo_asignacion='CANONICA')
+        otro = RubroPresupuesto.objects.create(area=self.area, concepto='Otro destino',
+            metadata={'naturaleza_financiera':'OPERACION'})
+        for mes in range(1,13):
+            LineaPresupuestoMensual.objects.create(rubro=otro, periodo=date(2028,mes,1), version='REVISADO')
+        contrato = {**self.contrato, 'lector':'GASTOS_DOCUMENTADOS', 'filtros':{'rubro_ids':[origen.pk]}}
+        args = self.args(contrato)
+        args['enlaces'].append({'rubro_id':otro.pk, 'source_rule_ids':[regla.pk],
+            'evidencia':'Regla de la misma fuente primaria'})
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(**args)
+
     def test_obligacion_y_gasto_vinculado_se_suman_una_vez_en_cierre_nativo(self):
         self.comprobar_gasto_unico('OBLIGACIONES_RUBROS')
 

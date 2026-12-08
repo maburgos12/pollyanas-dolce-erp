@@ -198,7 +198,7 @@ def actualizar_reales_nativos(user, *, periodo, version):
             contrato = contrato_fuente_erp_de_linea(linea)
         except FuenteNativaError:
             continue
-        if contrato and contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES'}:
+        if contrato and contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
             exactos.update(contrato['filtros']['rubro_ids'])
     indices['rubros_obligaciones_nativas'] = sorted(exactos)
     indices['gasto'] = motor._build_gasto_index(periodo, excluir_rubros=sorted(exactos))
@@ -423,7 +423,7 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
             contratos[rubro_id] = contrato
     _validar_particion_contratos(contratos)
     for destino, contrato in contratos.items():
-        if contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES'}:
+        if contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
             origenes=set(contrato['filtros']['rubro_ids'])
             if origenes & set(por_rubro) or set(RubroPresupuesto.objects.filter(pk__in=origenes,activo=True).values_list('pk',flat=True)) != origenes:
                 raise ValidationError('Los rubros de origen deben existir, estar activos y ser distintos del destino.')
@@ -434,17 +434,17 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
     from reportes.services_fuentes_nativas import _control_erp
     from reportes.models import ReglaFuenteRubro
     controles = [_control_erp(c['filtros']) for c in contratos.values() if c['lector'] == 'CONTROL_ERP']
-    rubros_lineas = {pk for c in contratos.values() if c['lector'] == 'LINEAS_REALES' for pk in c['filtros']['rubro_ids']}
+    rubros_directos = {pk for c in contratos.values() if c['lector'] in {'LINEAS_REALES','GASTOS_DOCUMENTADOS'} for pk in c['filtros']['rubro_ids']}
     if any(c['lector']=='VENTAS_POS_PARTICION' for c in contratos.values()) and (
             any(r['tipo_fuente']=='VENTA_POS' for r in reglas_contratos)
             or any(c.tipo_fuente=='VENTA_POS' for c in controles)
-            or ReglaFuenteRubro.objects.filter(rubro_id__in=rubros_lineas,activa=True,tipo_fuente='VENTA_POS').exists()):
+            or ReglaFuenteRubro.objects.filter(rubro_id__in=rubros_directos,activa=True,tipo_fuente='VENTA_POS').exists()):
         raise ValidationError('La partición Point y otro total de ventas duplicarían el ingreso.')
     if any(r['tipo_fuente'] == c.tipo_fuente for c in controles for r in reglas_contratos):
         raise ValidationError('Un control total y una regla de su misma fuente requieren partición comprobada; no se sumaron.')
-    if any(r['rubro_id'] in rubros_lineas for r in reglas_contratos):
+    if any(r['rubro_id'] in rubros_directos for r in reglas_contratos):
         raise ValidationError('Un rubro primario y su regla no pueden alimentar partidas distintas.')
-    rubros_obligaciones = {pk for c in contratos.values() if c['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES'}
+    rubros_obligaciones = {pk for c in contratos.values() if c['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}
         for pk in c['filtros']['rubro_ids']}
     if any(r['tipo_fuente'] == 'OBLIGACION_GASTO' and r['rubro_id'] in rubros_obligaciones for r in reglas_contratos):
         raise ValidationError('Un contrato y una regla comparten obligaciones de origen; se duplicaría el gasto.')
@@ -534,7 +534,7 @@ def _validar_particion_contratos(contratos):
             raise ValidationError(str(exc)) from exc
         lector, filtros = contrato['lector'], contrato['filtros']
         for previo in vistos:
-            if lector in {'OBLIGACIONES_RUBROS','LINEAS_REALES'} and previo['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES'}:
+            if lector in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'} and previo['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
                 if set(filtros['rubro_ids']) & set(previo['filtros']['rubro_ids']):
                     raise ValidationError('Dos partidas comparten rubros primarios; se duplicaría el gasto.')
                 continue

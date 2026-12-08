@@ -71,8 +71,9 @@ LECTOR_RCV_PATRONAL = "RCV_PATRONAL"
 LECTOR_LINEAS = "LINEAS_REALES"
 LECTOR_CONTROL = "CONTROL_ERP"
 LECTOR_OBLIGACIONES = "OBLIGACIONES_RUBROS"
+LECTOR_GASTOS = "GASTOS_DOCUMENTADOS"
 LECTOR_VENTAS = "VENTAS_POS_PARTICION"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS}
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -139,7 +140,7 @@ def validar_contrato_fuente_erp(contrato) -> dict:
                 or filtros['regla_id'] < 1 or not isinstance(filtros['firma'],str) or len(filtros['firma']) != 64):
             raise ContratoInvalido('El control requiere regla_id y firma exactos del lector revisado.')
         _control_erp(filtros)
-    elif lector in {LECTOR_OBLIGACIONES, LECTOR_LINEAS}:
+    elif lector in {LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_LINEAS}:
         if lector == LECTOR_LINEAS and filtros.get('version') not in {'ORIGINAL','REVISADO'}:
             raise ContratoInvalido('El lector de líneas requiere versión de origen explícita.')
         ids = filtros.get('rubro_ids')
@@ -341,6 +342,34 @@ def _referencias_obligaciones(linea, contrato):
     return _corte_obligaciones(linea,contrato)[1]
 
 
+def _corte_gastos_documentados(linea, contrato):
+    from .models import GastoRecurrenteVersion
+    from .services_rentabilidad_gastos import leer_gastos_mensuales
+    ids = set(contrato['filtros']['rubro_ids'])
+    if set(RubroPresupuesto.objects.filter(pk__in=ids, activo=True).values_list('pk', flat=True)) != ids:
+        raise CoberturaIncompletaFuente('Un rubro de gasto de origen desapareció o está inactivo.')
+    reglas = dict(ReglaFuenteRubro.objects.filter(rubro_id__in=ids).values_list('pk', 'rubro_id'))
+    versiones = dict(GastoRecurrenteVersion.objects.filter(gasto_recurrente__rubro_id__in=ids)
+        .values_list('pk', 'gasto_recurrente__rubro_id'))
+    corte = leer_gastos_mensuales(linea.periodo, usar_reparto_consolidado=True, incluir_indirectos_produccion=True)
+    def destino(fila):
+        if fila.get('regla_id') is not None:
+            return reglas.get(fila['regla_id'])
+        return (fila.get('soporte') or {}).get('rubro_id') or versiones.get(fila.get('version_recurrente_id'))
+    filas = [f for f in corte['filas'] if destino(f) in ids]
+    pendientes = [f for f in corte['pendientes'] if destino(f) in ids]
+    completas = [f for f in filas if f['estado'] == 'COMPLETO' and f['monto_mensual'] is not None]
+    if not completas:
+        raise CoberturaIncompletaFuente('No hay gastos mensuales respaldados en los rubros aprobados; contratos o capturas sin soporte no equivalen a real cero.')
+    cubiertos = {destino(f) for f in completas}
+    faltantes = ids - cubiertos | {destino(f) for f in filas if f['estado'] != 'COMPLETO'} | {destino(f) for f in pendientes}
+    return sum((f['monto_mensual'] for f in completas), Decimal('0')).quantize(CENT), {
+        'origen_sha256':digest({'filas':filas, 'pendientes':pendientes}),
+        'documentos':[{'origen':f['origen'], 'registro_id':f['registro_id'], 'regla_id':f['regla_id']} for f in completas],
+        'pendientes':sorted(faltantes),
+        'motivo':'Hay gastos o contratos sin respaldo completo del mes.' if faltantes else ''}
+
+
 def _corte_ventas_pos(linea, contrato):
     from pos_bridge.models import PointProductCategory
     from pos_bridge.models.sales_pipeline import PointSalesDailyProductFact
@@ -394,6 +423,7 @@ _LECTORES_CONTRATO = {
     LECTOR_LINEAS: leer_lineas_reales,
     LECTOR_CONTROL: leer_control_erp,
     LECTOR_OBLIGACIONES: leer_obligaciones_rubros,
+    LECTOR_GASTOS: lambda linea, contrato: _corte_gastos_documentados(linea,contrato)[0],
     LECTOR_NOMINA_CONCEPTOS: leer_nomina_conceptos,
     LECTOR_IMSS_PATRONAL: leer_imss_patronal_contrato,
     LECTOR_RCV_PATRONAL: leer_rcv_patronal_contrato,
@@ -403,6 +433,7 @@ _REFERENCIAS_CONTRATO = {
     LECTOR_LINEAS: lambda linea, contrato: _lineas_reales_origen(linea,contrato)[1],
     LECTOR_CONTROL: lambda linea, contrato: _corte_control_erp(linea,contrato)[1],
     LECTOR_OBLIGACIONES: _referencias_obligaciones,
+    LECTOR_GASTOS: lambda linea, contrato: _corte_gastos_documentados(linea,contrato)[1],
     LECTOR_NOMINA_CONCEPTOS: _referencias_nomina_conceptos,
     LECTOR_IMSS_PATRONAL: lambda linea, contrato: leer_imss_rcv_patronal(linea.periodo,21,con_referencias=True)[1],
     LECTOR_RCV_PATRONAL: lambda linea, contrato: leer_imss_rcv_patronal(linea.periodo,22,con_referencias=True)[1],
@@ -422,6 +453,8 @@ def leer_corte_contrato(linea, contrato):
         return _corte_nomina_conceptos(linea,contrato)
     if contrato['lector'] == LECTOR_OBLIGACIONES:
         return _corte_obligaciones(linea,contrato)
+    if contrato['lector'] == LECTOR_GASTOS:
+        return _corte_gastos_documentados(linea,contrato)
     if contrato['lector'] == LECTOR_LINEAS:
         fuentes,referencias=_lineas_reales_origen(linea,contrato)
         if not fuentes:
@@ -580,7 +613,7 @@ def estado_conexiones(periodo, version):
                 fuente, configurada = {'NOMINA_CONCEPTOS':'Nómina por conceptos',
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
-                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP'}[contrato['lector']], True
+                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
         except FuenteNativaError as exc:
