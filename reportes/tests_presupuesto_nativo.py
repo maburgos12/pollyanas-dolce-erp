@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from reportes.models import AreaPresupuesto, RubroPresupuesto, LineaPresupuestoMensual
 from reportes.services_presupuesto_nativo import FILAS, naturaleza, planificar_semilla, aplicar_semilla
@@ -167,6 +167,10 @@ class PresupuestoNativoTests(TestCase):
             call_command('presupuesto_fuentes_nativas',enlaces=archivo.name,
                 actor=self.user.username,stdout=salida)
         self.assertEqual(json.loads(salida.getvalue())['plan_digest'],digest(plan))
+        with self.assertRaisesMessage(ValidationError,'configuración del cierre'):
+            aplicar_fuentes(self.user,**args,plan_digest=digest(plan))
+        from orquestacion.services.cierre_financiero import configurar_cierre
+        cierre = configurar_cierre(self.user,referencia_id=self.ref.pk,enabled=False)
         linea = LineaPresupuestoMensual.objects.filter(rubro__codigo_cuenta='P27:GENERAL:B69',
             periodo=date(2027,2,1),version='REVISADO').get()
         linea.monto_real = D('123.45'); linea.fuente_real = 'MANUAL:fixture'; linea.save()
@@ -183,6 +187,8 @@ class PresupuestoNativoTests(TestCase):
         self.assertEqual(linea.monto_presupuesto,importe_anterior)
         self.assertEqual(linea.metadata['source_rule_ids'],[regla.pk])
         self.assertFalse(aplicar_fuentes(self.user,**args,plan_digest=digest(plan))['created'])
+        cierre.refresh_from_db()
+        self.assertFalse(cierre.is_active)
         repetido = {**enlaces[0],'codigo_cuenta':'P27:GENERAL:B68'}
         with self.assertRaises(ValidationError):
             planificar_fuentes(ejercicio=2027,version='REVISADO',enlaces=enlaces+[repetido])
@@ -453,3 +459,46 @@ class PresupuestoNativoTests(TestCase):
         with self.assertRaises(ValidationError):
             aplicar_semilla(self.user,semilla=semilla,referencia_id=self.ref.pk,plan_digest=digest(plan))
         self.assertFalse(LineaPresupuestoMensual.objects.exists())
+
+class EnlacesFuentesConcurrenciaTests(TransactionTestCase):
+    def test_espera_al_cierre_antes_de_tomar_lineas_o_advisory(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from django.db import connection, connections, transaction, OperationalError
+        from orquestacion.models import AgentDefinition, OrchestrationRule
+        from reportes.models import ReglaFuenteRubro
+        from reportes.services_presupuesto_nativo import planificar_fuentes, aplicar_fuentes
+        from rentabilidad.services_cierre_nativo import _bloquear
+        user = get_user_model().objects.create_superuser('enlace_concurrente',password='fixture')
+        area = AreaPresupuesto.objects.create(codigo='fuente_fixture',nombre='Fuente fixture')
+        rubro = RubroPresupuesto.objects.create(area=area,concepto='Combustible',tipo='EGRESO',
+            codigo_cuenta='P27:GENERAL:B88')
+        regla = ReglaFuenteRubro.objects.create(rubro=rubro,tipo_fuente='COMBUSTIBLE_UNIDAD',
+            filtros={'unidades':['FIXTURE-A']})
+        for mes in range(1,13):
+            LineaPresupuestoMensual.objects.create(rubro=rubro,periodo=date(2027,mes,1),version='REVISADO',
+                monto_presupuesto=D('10'),metadata={'presupuesto_nativo':{'naturaleza':'OPERACION'}})
+        agente = AgentDefinition.objects.create(code='fpa_coordinador',name='Coordinación fixture')
+        cierre = OrchestrationRule.objects.create(code='financial_month_close',name='Cierre fixture',
+            primary_agent=agente,trigger_type='event',is_active=False)
+        args = dict(ejercicio=2027,version='REVISADO',enlaces=[{'codigo_cuenta':rubro.codigo_cuenta,
+            'source_rule_ids':[regla.pk],'evidencia':'Fuente sintética revisada'}])
+        firma = digest(planificar_fuentes(**args))
+
+        def enlazar():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '250ms'")
+                    cursor.execute("SET statement_timeout = '2s'")
+                aplicar_fuentes(user,**args,plan_digest=firma)
+            except OperationalError as exc:
+                return getattr(exc.__cause__,'sqlstate',None) or getattr(exc.__cause__,'pgcode',None)
+            finally:
+                connections.close_all()
+
+        with transaction.atomic():
+            OrchestrationRule.objects.select_for_update().get(pk=cierre.pk)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(enlazar).result(timeout=4),'55P03')
+            _bloquear(date(2027,1,1),'REVISADO')
+            self.assertFalse(LineaPresupuestoMensual.objects.filter(metadata__has_key='source_rule_ids').exists())
+        self.assertTrue(aplicar_fuentes(user,**args,plan_digest=firma)['created'])

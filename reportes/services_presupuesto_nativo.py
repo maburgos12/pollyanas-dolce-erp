@@ -310,11 +310,15 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
 def aplicar_fuentes(user, *, ejercicio, version, enlaces, plan_digest):
     from django.core.exceptions import PermissionDenied
     from reportes.models import ReglaFuenteRubro
+    from orquestacion.models import OrchestrationRule
     from rentabilidad.services_cierre_nativo import _bloquear
     _require_manage_rentabilidad(user)
     if not can_manage_module(user, 'reportes'):
         raise PermissionDenied('Se requiere gestionar Reportes para enlazar fuentes.')
     planificar_fuentes(ejercicio=ejercicio,version=version,enlaces=enlaces)
+    # El cierre mantiene esta fila antes de escribir líneas y tomar el advisory.
+    if OrchestrationRule.objects.select_for_update().filter(code='financial_month_close').first() is None:
+        raise ValidationError('Prepara la configuración del cierre deshabilitada antes de enlazar fuentes.')
     for mes in range(1,13):
         _bloquear(date(ejercicio,mes,1),version)
     rubros = RubroPresupuesto.objects.filter(
