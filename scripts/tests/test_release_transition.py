@@ -369,6 +369,7 @@ class HoursExceptionTests(unittest.TestCase):
         self.window.stop()
         self.now=1796701038
         clock=patch.object(c,'approval_time',side_effect=lambda:self.now);clock.start();self.addCleanup(clock.stop)
+        wall=patch.object(c.time,'time',side_effect=lambda:self.now);wall.start();self.addCleanup(wall.stop)
         self.evidence['hours_exception']={'local_date':'2026-12-07','source_sha256':'62036da381c2e0764c425105c43190b49a2bfbd9c0b651cd1798bfab28f9c476','reference':'01a24dd6-b53c-7bf3-80b9-04b440092746/01a253ba-2aa9-7570-a885-7c02439d1a82'}
         self.transition=self.make()
 
@@ -381,6 +382,15 @@ class HoursExceptionTests(unittest.TestCase):
         self.assertFalse((self.ledger.directory/'scheduled').exists())
         result=c.publish(row['nonce'],self.api,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
         self.assertEqual(result['state'],'published')
+
+    def test_fixture_does_not_depend_on_host_calendar(self):
+        for host_epoch in [1577836800,1893456000]:
+            code=("import time,unittest;time.time=lambda:"+str(host_epoch)+";"
+                  "from scripts.tests.test_release_transition import HoursExceptionTests;"
+                  "s=unittest.TestSuite([HoursExceptionTests('test_exact_one_off_request_uses_real_date_caps_expiry_and_legacy_receiver')]);"
+                  "r=unittest.TextTestRunner().run(s);raise SystemExit(not r.wasSuccessful())")
+            result=subprocess.run([sys.executable,'-c',code],cwd=SOURCE.parents[1],capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stderr)
 
     def test_no_authority_or_wrong_release_date_source_never_sends(self):
         for field,value in [('pr',1885),('head','f'*40),('runtime','f'*40),('git_base','f'*40)]:
@@ -404,10 +414,11 @@ class HoursExceptionTests(unittest.TestCase):
 
     def test_day_expiry_after_prepare_or_before_merge_keeps_uncertain_no_put(self):
         row=self.approve_legacy(self.request());self.now=1796713200
-        with self.assertRaisesRegex(ValueError,'hours_exception_date'):
-            c.publish(row['nonce'],self.api,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
-        self.assertEqual(self.ledger.read(row['nonce'])['state'],'approved')
-        self.now=1796701038
+        result=c.publish(row['nonce'],self.api,self.ledger,Mock(),lambda:self.production,git_transition=self.transition)
+        self.assertEqual(result['state'],'blocked');self.assertFalse(any(m=='PUT' for m,_,_ in self.calls))
+
+    def test_midnight_during_merge_checks_retains_uncertain_without_put(self):
+        row=self.approve_legacy(self.request())
         original=self.api
         def crossing(method,endpoint,data=None):
             if endpoint.endswith('/pulls/1886') and self.ledger.read(row['nonce'])['state']=='executing':self.now=1796713200
