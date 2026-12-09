@@ -245,7 +245,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path, help='Directorio nuevo y privado fuera del repositorio')
     args = parser.parse_args()
     args.output = args.output.expanduser().resolve()
-    if args.output.is_relative_to(Path(__file__).resolve().parent.parent):
+    if args.output.is_relative_to(Path(__file__).resolve().parent.parent) or any((p / '.git').exists() for p in (args.output, *args.output.parents)):
         raise ValueError('Guardar documentos fuera del repositorio')
     started = time.monotonic()
     result = search(parse_query(args.query), args.output.expanduser().absolute())

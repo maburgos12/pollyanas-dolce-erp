@@ -90,6 +90,14 @@ class DocumentSearchTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 self.reader.search({'kind': 'identity', 'terms': ['mauricio']}, Path(directory))
 
+    def test_installed_reader_rejects_output_in_another_git_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.git').write_text('gitdir: private-worktree')
+            with patch.object(self.reader.sys, 'argv', ['reader', '--query', 'INE Mauricio', '--output', str(root / 'documents')]), patch.object(self.reader, 'search', side_effect=AssertionError('No debe consultar SSH')):
+                with self.assertRaises(ValueError):
+                    self.reader.main()
+
     def test_missing_file_is_recorded_without_confirming_identity(self):
         listing = {'candidates': [{'path': 'C:\\Users\\USUARIO\\Downloads\\ine.pdf', 'name': 'ine.pdf'}], 'errors': 0}
         with tempfile.TemporaryDirectory() as directory, patch.object(self.reader, 'remote', side_effect=[listing, [{'path': listing['candidates'][0]['path'], 'error': 'cloud_only'}]]) as transport:
