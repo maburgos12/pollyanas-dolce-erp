@@ -14,7 +14,7 @@ BASELINE = 'a91ec99928754323c6113c43abaac30e315a82f599520fd5b3132078b6979069'
 TARGET = Path('/usr/local/libexec/erp-point-decision')
 MODULES = ('erp_telegram_release.py', 'erp_telegram_cleanup.py',
            *('erp_release_' + name + '.py' for name in
-             ('preservation', 'snapshot', 'supervisor', 'host', 'worker', 'resolution')))
+             ('preservation', 'snapshot', 'supervisor', 'host', 'worker', 'resolution', 'transition')))
 UNITS = ('erp-telegram-release.service', 'erp-telegram-release.timer')
 HOOK = """    if isinstance(query.get('data'), str) and query['data'].startswith('d:'):
         from erp_telegram_release import handle as release_handle
