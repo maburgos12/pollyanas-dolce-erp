@@ -1,0 +1,35 @@
+# Point → Excel bajo demanda
+
+Diseño autorizado por Mauricio el 9 de diciembre de 2026. Implementación coordinada en `codex/orquestacion-point-excel-demanda`; no modifica el contrato del router de inferencia.
+
+## Resultado observable
+
+Desde `/orquestacion/point-excel/`, un usuario con administración de Orquestación **y** administración de Reportes solicita completar/cotejar noviembre 2026. El ejecutor Mac obtiene reportes auténticos Point desde el ERP, conserva respaldo, coteja productos e importes y publica el libro autorizado mediante Excel nativo. Un recibo consultable distingue terminado, bloqueado y fallido. Repetir el mismo UUID devuelve el mismo trabajo; un trabajo con publicación incierta bloquea otro sobre el mismo perfil. Un fallo anterior a authorize permite un nuevo intento explícito, conservando el recibo anterior.
+
+## Componentes y fuente
+
+Se reutilizan `AgentTask`, `OrchestrationRun`, `OrchestrationRule`, `AgentDefinition` y `PointSalesCategoryReportService`. El servicio nuevo `orquestacion/services/point_excel_jobs.py` mantiene permisos, exclusión por perfil, arrendamiento, evidencia privada y validación del recibo. No agrega tablas, cron lector, proveedor de IA ni API pública. La vista y el comando privado comparten ese servicio.
+
+El perfil cerrado `ventas2026` admite inicialmente sólo `2026-11`; su ruta de Excel existe exclusivamente en configuración privada local allowlist. El transporte jamás acepta rutas, código, modelos, comandos o credenciales Point desde el cliente. Point se autentica en VPS con el lector existente. Las sucursales e IDs se resuelven desde `list_available_branches`, cotejando los nombres canónicos esperados; no se suponen IDs. Se consultan todos los créditos, fechas inclusivas 1–30 de noviembre y todas las ubicaciones.
+
+Diez sucursales escribibles: MATRIZ, BAMOA, GLORIAS, PAYAN, COLOSIO, LEYVA, NIO, EL TUNEL, GUAMUCHIL, SINALOA. ALMACEN, CEDIS, PRODUCCION CRUCERO y DEVOLUCIONES se conservan como controles cero separados. Una ubicación desconocida o interna con movimiento bloquea publicación. CRUCERO histórico no se reasigna.
+
+## Contrato privado versión 1
+
+El wrapper versionado `ops/point-excel/forced_command.sh`, instalado desde el despliegue oficial, admite exclusivamente las acciones `claim`, `reports`, `authorize`, `finish`, `status` de `python manage.py point_excel_job ACTION`; JSON por stdin, JSON por stdout. La clave dedicada tiene restricciones de transporte; la instalación pertenece al coordinador de despliegue. El nodo no obtiene shell ni acceso Docker arbitrario.
+
+* `claim {}`: devuelve `{"job":null}` o `{"job":{"schema_version":1,"job_id":"UUID","lease":"SECRET","profile":"ventas2026","period":"2026-11","actor_id":1,"branches":["MATRIZ"]}}`, con la lista completa de diez sucursales. Revalida usuario activo y ambos permisos desde base. El secreto se almacena como digest y no aparece en paneles/logs.
+* `reports {"job_id":"UUID","lease":"SECRET"}`: devuelve identidad/período, `amount_field:"Venta"`, `reports` con diez archivos, `zero_reports` con los cuatro controles internos y `aggregate` de ALL. Cada entrada contiene `branch`, `point_branch`, `sha256`, `content_base64`, `start_date`, `end_date`, `credit_scope:"all"`, `filters_verified:true`, `totals:{"amount":"decimal","quantity":"decimal"}`. Máximo 512 KiB por archivo y 6 MiB por bundle. Archivos originales privados fuera de JSON de base; base conserva hashes, totales y metadatos de lectura. Repetir reports reutiliza la misma evidencia inmutable del trabajo.
+* `authorize {"job_id":"UUID","lease":"SECRET","workbook_before_sha256":"SHA256","workbook_after_sha256":"SHA256","reports":[{"branch":"ALL","sha256":"SHA256"}]}`: sólo después de preparar y recalcular la copia. Revalida actor/permisos/lease y manifiesto contra evidencia propia; devuelve `authorized:true`, `authorization` UUID, `expires_at` UTC y `ttl_seconds:30`. El worker ejecuta CAS/publicación inmediatamente, dentro del plazo; no publica si la autorización falla.
+* `finish {"job_id":"UUID","lease":"SECRET","status":"completed|blocked|failed","receipt":{...}}`: recibo incluye `schema_version`, perfil/período, `authorization` previamente emitida, hashes antes/después/respaldo, manifiesto `reports:[{branch,sha256}]`, `totals:{point_amount,excel_amount,point_quantity,excel_quantity}`, `branches:[{branch,point_amount,excel_amount,point_quantity,excel_quantity}]`, `checks:{saved,preserved,native_recalculated,source_unchanged_before_publish,no_unknown_products,formula_errors_empty}` y `error` opcional código estable. Revalida permisos antes de autorizar y evidencia propia al recibir el resultado, token y hashes antes/después ligados al ticket. El plazo limita el inicio de publicación en el worker; el recibo durable se acepta después del vencimiento o revocación posterior sin autorizar otra escritura, dejando auditado el hecho ya autorizado. Todos los decimales viajan como strings finitos. No admite completed por afirmaciones booleanas solas: hashes/reportes/sucursales/totales se cotejan contra evidencia Point calculada por servidor. Un authorize idéntico conserva token y vencimiento originales sin renovar la ventana; cambiar hashes se rechaza. Un finish idéntico es idempotente; otro recibo sobre terminado se rechaza.
+* `status {"job_id":"UUID"}`: devuelve estado y resumen saneado sin secretos ni archivos. Consultas generales se limitan al panel administrativo.
+
+## Exactitud y publicación
+
+Cantidad y Venta se suman con Decimal desde detalle original, preservando códigos con ceros y nombres. La suma global se redondea al final a centavos; no se suman totales de sucursal ya redondeados. Las cabeceras y fila oficial Total Ventas deben existir y cotejarse; ceros por fallo de parser no son evidencia. El worker coteja por sucursal, código, nombre y categoría; productos no mapeados bloquean sin alta automática.
+
+El worker prepara una copia, verifica que el original no cambió, abre/recalcula/guarda en Excel nativo y valida fórmulas y otras hojas antes de publicación. Si noviembre ya coincide, admite no-op comprobado y conserva respaldo. Timeout/lease vencido no reencola silenciosamente: queda bloqueado para revisión; un nuevo UUID no puede saltar un estado incierto con ticket emitido. Un running vencido sin ticket pasa a cancelado con causa auditable al solicitar nuevamente. La evidencia server y la copia local permiten diagnóstico y recuperación sin sobrescribir cambios ajenos.
+
+## Validación y aceptación
+
+Pruebas PostgreSQL: permisos conjuntos y revocación, UUID/digest, concurrencia por perfil, lease incorrecto/vencido, evidencia incompleta/corrupta, redondeo global, sucursal extra, recibo alterado, finish idempotente y vista CSRF/async. Gates del repositorio: check, migraciones consistentes, pruebas afectadas, revisión independiente, CI test del SHA vigente y despliegue oficial. Aceptación real: solicitar desde ERP, descargar Point real, ejecutar Excel nativo en el libro/copia autorizado, terminar con recibo contrastado y comprobar UI real. El coordinador registra SHA, comandos, tiempos, recibos y recursos temporales y cierra su entorno exclusivo.

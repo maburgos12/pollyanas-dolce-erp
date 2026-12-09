@@ -604,3 +604,48 @@ def quality_finding_detail(request, finding_id: int):
             "can_manage": can_manage_orquestacion(request.user),
         },
     )
+
+
+@login_required
+def point_excel(request):
+    """Explicit operational request. GET never enqueues or calls Point."""
+    from uuid import uuid4
+    from django.http import JsonResponse
+    from .services import point_excel_jobs
+
+    if not point_excel_jobs.permitted(request.user):
+        raise PermissionDenied
+    request_id = request.POST.get("request_id") or request.GET.get("request_id") or str(uuid4())
+    error = ""
+    if request.method == "POST":
+        try:
+            job = point_excel_jobs.submit(actor=request.user, request_id=request_id,
+                profile=request.POST.get("profile", ""), period=request.POST.get("period", ""))
+        except ValueError as exc:
+            error = {
+                "job_busy": "Hay un trabajo pendiente o bloqueado. Revisa su recibo antes de otro intento.",
+                "request_conflict": "Este intento ya pertenece a otra solicitud. Conserva el recibo original.",
+                "invalid_profile": "Sólo está habilitado noviembre de 2026 para este libro.",
+                "permission_denied": "Tu permiso cambió. No se solicitó el trabajo.",
+            }.get(str(exc), "Solicitud inválida. Recarga la página y vuelve a intentar.")
+        is_async = "application/json" in request.headers.get("Accept", "") or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+        if is_async:
+            if error:
+                return JsonResponse({"ok": False, "toast": {"type": "error", "message": error}}, status=409)
+            return JsonResponse({"ok": True, "reload": True,
+                "redirect": f"{reverse('orquestacion:point_excel')}?request_id={job['job_id']}#point-excel-jobs",
+                "toast": {"type": "success", "message": "Solicitud registrada. El ejecutor verificará Point y Excel."}})
+        if not error:
+            messages.success(request, "Solicitud registrada. Consulta el resultado y su recibo.")
+            return redirect(f"{reverse('orquestacion:point_excel')}?request_id={job['job_id']}#point-excel-jobs")
+    from datetime import datetime
+    jobs = point_excel_jobs.panel()
+    labels = {"pending": "Pendiente", "running": "En ejecución", "blocked": "Requiere revisión",
+              "resolved": "Verificado", "cancelled": "Cancelado"}
+    for job in jobs:
+        job["status_display"] = labels.get(job["status"], job["status"])
+        job["created_at_display"] = timezone.localtime(datetime.fromisoformat(job["created_at"])).strftime("%d/%m/%Y %H:%M")
+    response = render(request, "orquestacion/point_excel.html", {
+        "jobs": jobs, "request_id": request_id, "error": error})
+    response["Cache-Control"] = "no-store"
+    return response
