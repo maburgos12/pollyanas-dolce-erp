@@ -304,6 +304,37 @@ class PointExcelSourceBoundaryTests(TestCase):
         with self.assertRaisesMessage(ValueError, "invalid_reports"):
             jobs._verify_report_cells(cells, "MATRIZ")
 
+    def test_repeated_real_headers_must_all_match(self):
+        title = "VENTA POR CATEGORÍA\nMATRIZ\n01/Nov/2026 - 30/Nov/2026"
+        cells = [title, "CATEGORÍA", "CÓDIGO", "PRODUCTO", "CANTIDAD", "VENTA", "Total General", title, "Total Ventas"]
+        jobs._verify_report_cells(cells, "MATRIZ")
+        for invalid in (cells[:-1], cells[:-2] + [title.replace("MATRIZ", "BAMOA"), "Total Ventas"],
+                        cells[:-2] + [title.replace("Nov", "Oct"), "Total Ventas"], cells[1:-2] + ["Total Ventas"]):
+            with self.subTest(cells=invalid), self.assertRaisesMessage(ValueError, "invalid_reports"):
+                jobs._verify_report_cells(invalid, "MATRIZ")
+
+    def test_default_evidence_uses_existing_point_raw_exports(self):
+        from dataclasses import replace
+        actor = get_user_model().objects.create_superuser(username="point-evidence-owner", password="isolated")
+        self.temp = tempfile.TemporaryDirectory(prefix="point-excel-evidence-")
+        self.addCleanup(self.temp.cleanup)
+        jobs.submit(actor=actor, request_id=str(uuid4()))
+        job = jobs.claim()["job"]
+        bridge = replace(jobs.load_point_bridge_settings(), storage_root=Path(self.temp.name),
+                         raw_exports_dir=Path(self.temp.name) / "raw_exports")
+        with patch.object(jobs, "load_point_bridge_settings", return_value=bridge), \
+                patch.object(jobs, "PointSalesCategoryReportService") as service, \
+                patch.object(jobs, "_report", return_value={"totals": {"amount": "0", "quantity": "0"}}), \
+                patch.object(jobs, "_bundle", return_value={"verified": True}):
+            service.return_value.list_available_branches.return_value = [
+                {"name": name, "external_id": str(index)}
+                for index, name in enumerate(list(jobs.BRANCHES) + sorted(jobs.INTERNAL))]
+            self.assertEqual(jobs.reports(job_id=job["job_id"], lease=job["lease"]), {"verified": True})
+            expected = bridge.raw_exports_dir / "point_excel_jobs" / job["job_id"]
+            self.assertEqual(service.call_args.kwargs["bridge_settings"].raw_exports_dir, expected)
+            self.assertTrue(expected.is_dir())
+            self.assertFalse((bridge.storage_root / "point_excel_jobs").exists())
+
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier

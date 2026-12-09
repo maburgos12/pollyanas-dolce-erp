@@ -184,7 +184,7 @@ def _verify_report_cells(cells, name):
     titles = [[_norm(line) for line in cell.splitlines()] for cell in cells
               if _norm(cell).startswith("VENTA POR CATEGORIA")]
     headers = {"CATEGORIA", "CODIGO", "PRODUCTO", "CANTIDAD", "VENTA"}
-    if titles != [expected] or not headers.issubset({_norm(cell) for cell in cells}) or "Total Ventas" not in cells:
+    if not titles or any(title != expected for title in titles) or not headers.issubset({_norm(cell) for cell in cells}) or "Total Ventas" not in cells:
         raise ValueError("invalid_reports")
 
 
@@ -241,7 +241,7 @@ def reports(*, job_id, lease):
     evidence = task.output_payload.get("evidence")
     if not evidence:
         bridge = load_point_bridge_settings()
-        root = Path(getattr(settings, "POINT_EXCEL_EVIDENCE_ROOT", bridge.storage_root / "point_excel_jobs"))
+        root = Path(getattr(settings, "POINT_EXCEL_EVIDENCE_ROOT", bridge.raw_exports_dir / "point_excel_jobs"))
         directory = root / task.input_payload["job_id"]
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         directory.chmod(0o700)
