@@ -199,7 +199,7 @@ def resolve_legacy(nonce, current_nonce, api, ledger, *, runtime_verify, product
     return certificate
 
 
-def resolved(row, api, ledger):
+def resolved(row, api, ledger, *, git_transition=None, active_row=None):
     """Fail closed; only an explicit certificate exempts a legacy global guard.
 
 This does not permit publishing the old row. No certificate is inferred from
@@ -216,7 +216,12 @@ elapsed time, merge metadata alone or filesystem HEAD.
         current = current_publication(certificate['current_nonce'], ledger)
         require(current['release_sha'] == certificate['current_release'], 'current_publication_changed')
         live = canonical.production_sha()
-        require(api('GET', canonical.PREFIX + '/git/ref/heads/main')['object']['sha'] == live,
+        main = live
+        if git_transition is not None:
+            from erp_release_transition import checked
+            require(active_row is not None and active_row['production_sha'] == live, 'transition_active_row')
+            main = checked(git_transition, active_row, api, ledger)
+        require(api('GET', canonical.PREFIX + '/git/ref/heads/main')['object']['sha'] == main,
                 'live_main_changed')
         require(any(candidate['state'] == 'published' and candidate['decision'] == 'approved'
                     and candidate['release_sha'] == live
