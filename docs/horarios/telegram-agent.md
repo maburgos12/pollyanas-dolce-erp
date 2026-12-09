@@ -278,9 +278,12 @@ retiro real en las cuentas; esos gates siguen siendo operativos.
 El contrato v2 incluye `POST /series/reconcile` bajo el mismo HMAC dedicado de
 `story_planner.MarketingClient`. ERP envía una primera aprobación vigente como
 `{request_id, erp_revision_digest, canonical_payload, hours_approved_by_id,
-hours_approved_at, active}`. Sólo se admiten reglas completas de cierre todo el
-día: fecha, rango o semanal (lunes=0), también sin fecha final. No se transforma
-una regla de apertura, grupo o excepción en cierre. `HoursSeriesDelivery` conserva
+hours_approved_at, active}`. El canonical completo debe contener al menos un cierre todo el día: fecha,
+rango o semanal (lunes=0), también sin fecha final. Se conservan las reglas de
+apertura de otros días dentro del mismo hash; el ganador se resuelve igual que
+en ERP (date > range > weekly; índice posterior si hay empate). Sólo fechas
+cuyo ganador sea cerrado se suprimen. No se transforma una apertura en cierre;
+grupos y excluded_dates/override_dates se rechazan hasta soportar su contrato. `HoursSeriesDelivery` conserva
 el cuerpo exacto y el acuse en PostgreSQL; una pérdida de respuesta reenvía los
 mismos bytes. `active=false` revoca sólo la revisión original al cancelarse o
 cambiar la aprobación y bloquea replays de la entrega original. El drenaje de

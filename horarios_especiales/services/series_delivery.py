@@ -25,9 +25,9 @@ def current(obj, event):
 def closure_payload(obj):
     payload = obj.canonical_payload
     rules = payload.get('rules', [])
-    if (validate_rule_payload(payload) or not rules or any(
-            rule.get('closed_all_day') is not True or rule.get('time_windows') != []
-            or set(rule)-{'kind','start_date','end_date','weekdays','closed_all_day','time_windows'} for rule in rules)):
+    if (validate_rule_payload(payload) or not rules
+            or not any(rule.get('closed_all_day') is True for rule in rules)
+            or any(set(rule)-{'kind','start_date','end_date','weekdays','closed_all_day','time_windows'} for rule in rules)):
         return None
     event = {'request_id':obj.pk,'erp_revision_digest':payload['revision'], 'canonical_payload':payload,
              'hours_approved_by_id':obj.approved_by_id,'hours_approved_at':obj.approved_at.isoformat(),'active':True}

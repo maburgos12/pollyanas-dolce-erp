@@ -86,3 +86,10 @@ class SeriesRevocationTests(TestCase):
         self.actor.is_active=False;self.actor.save();self.advance()
         self.assertEqual(self.client.request.call_count,1)
         self.assertTrue(json.loads(self.client.request.call_args.args[2])['active'])
+    def test_real_erp_shape_preserves_open_days_and_tuesday_closure(self):
+        payload=self.obj.canonical_payload
+        payload['rules'].insert(0,{'kind':'weekly','weekdays':[0,2,3,4,5,6],'start_date':'2026-12-08','time_windows':[{'open':'14:00','close':'22:00'}],'closed_all_day':False})
+        payload['revision']=rule_revision(payload);self.obj.save()
+        HorarioEspecialBitacora.objects.create(request=self.obj,action='APPROVED',payload_json={'revision':payload['revision']})
+        self.advance();self.assertEqual(self.client.request.call_count,1)
+        self.assertEqual(json.loads(self.client.request.call_args.args[2])['canonical_payload'],payload)
