@@ -428,7 +428,7 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
             if (destino in ids or not ids <= set(por_rubro) or any(
                     contratos.get(pk, {}).get('lector') == 'NO_ADITIVO' for pk in ids)):
                 raise ValidationError('El tratamiento no aditivo requiere partidas directas del mismo presupuesto, sin ciclos.')
-        if contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
+        if contrato['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS','CFDI_RETENCIONES_RUBROS'}:
             origenes=set(contrato['filtros']['rubro_ids'])
             if origenes & set(por_rubro) or set(RubroPresupuesto.objects.filter(pk__in=origenes,activo=True).values_list('pk',flat=True)) != origenes:
                 raise ValidationError('Los rubros de origen deben existir, estar activos y ser distintos del destino.')
@@ -449,7 +449,7 @@ def planificar_fuentes(*, ejercicio, version, enlaces):
         raise ValidationError('Un control total y una regla de su misma fuente requieren partición comprobada; no se sumaron.')
     if any(r['rubro_id'] in rubros_directos for r in reglas_contratos):
         raise ValidationError('Un rubro primario y su regla no pueden alimentar partidas distintas.')
-    rubros_obligaciones = {pk for c in contratos.values() if c['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}
+    rubros_obligaciones = {pk for c in contratos.values() if c['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS','CFDI_RETENCIONES_RUBROS'}
         for pk in c['filtros']['rubro_ids']}
     if any(r['tipo_fuente'] == 'OBLIGACION_GASTO' and r['rubro_id'] in rubros_obligaciones for r in reglas_contratos):
         raise ValidationError('Un contrato y una regla comparten obligaciones de origen; se duplicaría el gasto.')
@@ -538,10 +538,22 @@ def _validar_particion_contratos(contratos):
         except FuenteNativaError as exc:
             raise ValidationError(str(exc)) from exc
         lector, filtros = contrato['lector'], contrato['filtros']
-        for previo in vistos:
-            if lector in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'} and previo['lector'] in {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS'}:
+        if lector == 'CFDI_RETENCIONES_RUBROS':
+            neto = contratos.get(filtros['rubro_neto_id'], {})
+            if (filtros['rubro_neto_id'] == rubro_id or neto.get('lector') != 'OBLIGACIONES_RUBROS'
+                    or set(neto.get('filtros', {}).get('rubro_ids', [])) != set(filtros['rubro_ids'])):
+                raise ValidationError('Las retenciones requieren la partida neta con los mismos rubros de obligaciones.')
+        for previo_rubro_id, previo in vistos:
+            primarios = {'OBLIGACIONES_RUBROS','LINEAS_REALES','GASTOS_DOCUMENTADOS','CFDI_RETENCIONES_RUBROS'}
+            if lector in primarios and previo['lector'] in primarios:
                 if set(filtros['rubro_ids']) & set(previo['filtros']['rubro_ids']):
-                    raise ValidationError('Dos partidas comparten rubros primarios; se duplicaría el gasto.')
+                    complemento_del_neto = (
+                        lector == 'CFDI_RETENCIONES_RUBROS' and previo['lector'] == 'OBLIGACIONES_RUBROS'
+                        and filtros['rubro_neto_id'] == previo_rubro_id) or (
+                        previo['lector'] == 'CFDI_RETENCIONES_RUBROS' and lector == 'OBLIGACIONES_RUBROS'
+                        and previo['filtros']['rubro_neto_id'] == rubro_id)
+                    if not complemento_del_neto:
+                        raise ValidationError('Dos partidas comparten rubros primarios; se duplicaría el gasto.')
                 continue
             if lector != previo['lector']:
                 continue
@@ -580,7 +592,7 @@ def _validar_particion_contratos(contratos):
                     or filtros['sucursal_id'] == otro['sucursal_id']):
                 if set(filtros['codigos_nomina']) & set(otro['codigos_nomina']):
                     raise ValidationError('Dos partidas comparten conceptos y perímetro de nómina; se duplicaría el gasto.')
-        vistos.append(contrato)
-    ventas=[c['filtros']['grupo'] for c in vistos if c['lector']=='VENTAS_POS_PARTICION']
+        vistos.append((rubro_id, contrato))
+    ventas=[c['filtros']['grupo'] for _, c in vistos if c['lector']=='VENTAS_POS_PARTICION']
     if ventas and set(ventas)!={'POSTRES','COMPLEMENTOS'}:
         raise ValidationError('Enlaza postres y complementos juntos para conservar el total Point separado de regalos.')
