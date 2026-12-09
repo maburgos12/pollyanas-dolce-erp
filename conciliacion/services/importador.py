@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -85,6 +86,10 @@ class ImportacionBancariaError(ValueError):
     pass
 
 
+class PDFSinMovimientosError(ImportacionBancariaError):
+    pass
+
+
 @dataclass(frozen=True)
 class MovimientoNormalizado:
     fecha: datetime
@@ -136,6 +141,7 @@ class PreviewImportacion:
     fuente: str
     movimientos: list[MovimientoNormalizado]
     errores: list[str]
+    evidencia_documental: dict = field(default_factory=dict)
 
     @property
     def total_filas(self) -> int:
@@ -149,6 +155,7 @@ class PreviewImportacion:
             "fuente": self.fuente,
             "movimientos": [mov.to_payload() for mov in self.movimientos],
             "errores": self.errores,
+            "evidencia_documental": self.evidencia_documental,
         }
 
     @classmethod
@@ -160,6 +167,7 @@ class PreviewImportacion:
             fuente=str(payload["fuente"]),
             movimientos=[MovimientoNormalizado.from_payload(item) for item in payload.get("movimientos", [])],
             errores=[str(item) for item in payload.get("errores", [])],
+            evidencia_documental=payload.get("evidencia_documental") or {},
         )
 
 
@@ -175,7 +183,13 @@ def generar_preview(*, cuenta: CuentaBancaria, uploaded_file) -> PreviewImportac
     if suffix not in FORMATOS_SOPORTADOS:
         raise ImportacionBancariaError("Formato no soportado. Usa PDF, XML, CSV, XLSX, XLSM o XLS.")
 
-    dataframe = _read_dataframe(content, suffix)
+    evidencia = {}
+    try:
+        dataframe = _read_dataframe(content, suffix)
+    except PDFSinMovimientosError:
+        if suffix != 'pdf' or cuenta.banco != 'banbajio':
+            raise
+        dataframe, evidencia = _dataframe_bajio_ocr(content, cuenta)
     if dataframe.empty:
         raise ImportacionBancariaError("No se encontraron filas para importar.")
     if len(dataframe) > MAX_IMPORT_ROWS:
@@ -201,12 +215,53 @@ def generar_preview(*, cuenta: CuentaBancaria, uploaded_file) -> PreviewImportac
         fuente=_fuente_manual(suffix),
         movimientos=movimientos,
         errores=errores,
+        evidencia_documental=evidencia,
     )
+
+
+def _dataframe_bajio_ocr(content, cuenta):
+    from conciliacion.services.bajio_ocr import ErrorOCR, clabe_valida
+    from conciliacion.services.bajio_ocr_worker import extraer_acotado
+
+    propia = getattr(cuenta, 'catalogo_conciliacion', None)
+    clabe = str(getattr(propia, 'clabe', '') or '').replace(' ', '').replace('-', '')
+    if not propia or not propia.activa or not propia.empresa_rfc or not clabe_valida(clabe):
+        raise ImportacionBancariaError('Falta la identidad corporativa aprobada para el PDF Conecta.')
+    # La plantilla validada corresponde a la cuenta en pesos; no inferir otra moneda del signo $.
+    if propia.moneda != 'MXN':
+        raise ImportacionBancariaError('La plantilla Conecta validada requiere una cuenta corporativa en MXN.')
+    try:
+        resultado = extraer_acotado(content)
+    except ErrorOCR as exc:
+        raise ImportacionBancariaError(str(exc)) from exc
+    if resultado['cabecera']['clabe'] != clabe:
+        raise ImportacionBancariaError('El PDF Conecta no corresponde a la cuenta corporativa seleccionada.')
+    rows = []
+    for mov in resultado['movimientos']:
+        rows.append({
+            'fecha': f"{mov['fecha']} {mov['hora']}", 'descripcion': mov['descripcion'],
+            'referencia': mov['recibo'], 'cargo': mov['cargo'], 'abono': mov['abono'],
+            'saldo': mov['saldo'], 'pagina_pdf': mov['pagina'], 'linea_pdf': mov['fila'],
+            'formato_pdf': 'banbajio_conecta_ocr_v1', 'ocr_original': json.dumps(mov['raw'], ensure_ascii=False),
+        })
+    evidencia = {**resultado['evidencia'], 'formato': 'banbajio_conecta_ocr_v1',
+                 'cabecera': resultado['cabecera'], 'empresa_rfc_catalogo': propia.empresa_rfc}
+    return pd.DataFrame(rows), evidencia
 
 
 @transaction.atomic
 def confirmar_importacion(*, preview: PreviewImportacion, user) -> ImportacionBancaria:
     cuenta = CuentaBancaria.objects.select_for_update().get(pk=preview.cuenta_id)
+    if preview.evidencia_documental:
+        from conciliacion.models import CuentaBancariaPropia
+        propia = CuentaBancariaPropia.objects.select_for_update().filter(cuenta_bancaria=cuenta).first()
+        evidencia = preview.evidencia_documental
+        if (not cuenta.activa or cuenta.banco != 'banbajio' or not propia or not propia.activa
+                or propia.moneda != 'MXN' or evidencia.get('formato') != 'banbajio_conecta_ocr_v1'
+                or evidencia.get('document_sha256') != preview.archivo_hash
+                or evidencia.get('cabecera', {}).get('clabe') != propia.clabe.replace(' ', '').replace('-', '')
+                or evidencia.get('empresa_rfc_catalogo') != propia.empresa_rfc):
+            raise ImportacionBancariaError('La identidad de la cuenta cambió después de revisar el PDF; vuelve a preparar la importación.')
     importacion = ImportacionBancaria.objects.create(
         cuenta=cuenta,
         fuente=preview.fuente,
@@ -241,6 +296,7 @@ def confirmar_importacion(*, preview: PreviewImportacion, user) -> ImportacionBa
                     "referencia": movimiento.referencia,
                     "saldo": str(movimiento.saldo) if movimiento.saldo is not None else "",
                     "raw": movimiento.raw,
+                    **({'evidencia_documental': preview.evidencia_documental} if preview.evidencia_documental else {}),
                 },
             },
         )
@@ -1323,7 +1379,7 @@ def _read_pdf_dataframe(content: bytes) -> pd.DataFrame:
         raise ImportacionBancariaError("No se pudo leer el PDF del estado de cuenta.") from exc
 
     if not rows:
-        raise ImportacionBancariaError(
+        raise PDFSinMovimientosError(
             "No se encontraron movimientos legibles en el PDF. "
             "Si el archivo es escaneado, descarga una version con texto seleccionable o usa CSV/Excel."
         )
@@ -1979,7 +2035,7 @@ def _parse_fecha(value: Any) -> datetime:
         parsed = datetime.combine(value, time.min)
     else:
         text = str(value).strip()
-        dayfirst = not bool(re.match(r"^\d{4}-\d{2}-\d{2}(?:[T\\s]|$)", text))
+        dayfirst = not bool(re.match(r"^\d{4}-\d{2}-\d{2}(?:[T\s]|$)", text))
         parsed_ts = pd.to_datetime(text, dayfirst=dayfirst, errors="coerce")
         if pd.isna(parsed_ts):
             raise ImportacionBancariaError("fecha invalida.")

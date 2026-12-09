@@ -379,11 +379,15 @@ def _validar_control_saldo(preview) -> None:
 def _vista_previa_regla(*, fuente: FuenteConfig, datos: bytes, nombre: str, cuenta: CuentaBancaria | None) -> dict[str, Any]:
     """Simulación de la regla de negocio sin escribir nada (apta para 'plan')."""
     if fuente.tipo_documento == TIPO_ESTADO_CUENTA:
-        _validar_identidad_bancaria(cuenta, fuente, datos, nombre)
+        requiere_ocr = cuenta.banco == 'banbajio' and nombre.lower().endswith('.pdf')
+        if not requiere_ocr:
+            _validar_identidad_bancaria(cuenta, fuente, datos, nombre)
         try:
             preview = generar_preview(cuenta=cuenta, uploaded_file=ContentFile(datos, name=nombre))
         except ImportacionBancariaError as exc:
             raise IngestaFinancieraError(f"Parseo parcial o inválido del estado de cuenta: {exc}") from exc
+        if requiere_ocr:
+            _validar_identidad_bancaria(cuenta, fuente, datos, nombre, preview=preview)
         _validar_filas_completas(preview)
         _validar_control_saldo(preview)
         _validar_solapamiento_bancario(preview, cuenta)
@@ -403,7 +407,7 @@ def _vista_previa_regla(*, fuente: FuenteConfig, datos: bytes, nombre: str, cuen
     return {}
 
 
-def _validar_identidad_bancaria(cuenta, fuente, datos, nombre, *, propia=None):
+def _validar_identidad_bancaria(cuenta, fuente, datos, nombre, *, propia=None, preview=None):
     propia = propia or getattr(cuenta, 'catalogo_conciliacion', None)
     if (not propia or not propia.activa or not propia.empresa_rfc
             or (fuente.rfc_empresa and fuente.rfc_empresa != propia.empresa_rfc)):
@@ -414,6 +418,14 @@ def _validar_identidad_bancaria(cuenta, fuente, datos, nombre, *, propia=None):
     bancos = {'BBVA': 'bbva', 'BBVA MEXICO': 'bbva', 'BANBAJIO': 'banbajio',
         'BANCO DEL BAJIO': 'banbajio', 'AMERICAN EXPRESS': 'amex', 'AMEX': 'amex'}
     extension = nombre.rsplit('.', 1)[-1].lower()
+    evidencia = getattr(preview, 'evidencia_documental', {})
+    if extension == 'pdf' and cuenta.banco == 'banbajio' and evidencia.get('formato') == 'banbajio_conecta_ocr_v1':
+        # Conecta acredita CLABE, no imprime RFC: éste proviene del vínculo corporativo revisado.
+        if (evidencia.get('document_sha256') != hashlib.sha256(datos).hexdigest()
+                or evidencia.get('cabecera', {}).get('clabe') != str(propia.clabe or '').replace(' ', '').replace('-', '')
+                or evidencia.get('empresa_rfc_catalogo') != propia.empresa_rfc):
+            raise IngestaFinancieraError('La evidencia Conecta no coincide con el vínculo corporativo aprobado.')
+        return
     identidades = set()
     if extension == 'csv':
         try:
@@ -611,11 +623,15 @@ def _aplicar_estado_cuenta(*, actor, fuente: FuenteConfig, datos: bytes, doc: di
         raise IngestaFinancieraError("La cuenta bancaria configurada ya no está activa; identidad de cuenta ajena.")
     nombre = os.path.basename(doc["ruta_relativa"])
     propia = CuentaBancariaPropia.objects.select_for_update().filter(cuenta_bancaria=cuenta).first()
-    _validar_identidad_bancaria(cuenta, fuente, datos, nombre, propia=propia)
+    requiere_ocr = cuenta.banco == 'banbajio' and nombre.lower().endswith('.pdf')
+    if not requiere_ocr:
+        _validar_identidad_bancaria(cuenta, fuente, datos, nombre, propia=propia)
     try:
         preview = generar_preview(cuenta=cuenta, uploaded_file=ContentFile(datos, name=nombre))
     except ImportacionBancariaError as exc:
         raise IngestaFinancieraError(f"Parseo parcial o inválido del estado de cuenta: {exc}") from exc
+    if requiere_ocr:
+        _validar_identidad_bancaria(cuenta, fuente, datos, nombre, propia=propia, preview=preview)
     _validar_filas_completas(preview)
     _validar_control_saldo(preview)
     _validar_solapamiento_bancario(preview, cuenta)

@@ -50,6 +50,45 @@ class ContratosFuentesTests(TestCase):
         linea = LineaPresupuestoMensual.objects.select_related('rubro').get(pk=self.lineas[1].pk)
         return resultado, linea
 
+    def test_reserva_no_inventa_gasto_y_conserva_presupuesto(self):
+        destino = RubroPresupuesto.objects.create(area=self.area, concepto='Mantenimiento real',
+            metadata={'naturaleza_financiera':'OPERACION'})
+        for mes in range(1,13):
+            LineaPresupuestoMensual.objects.create(rubro=destino, periodo=date(2028,mes,1),
+                version='REVISADO', monto_presupuesto='50')
+        contrato = {**self.contrato, 'lector':'NO_ADITIVO',
+            'filtros':{'tratamiento':'RESERVA','contabilizado_en':[destino.pk]}}
+        args = self.args(contrato)
+        plan = planificar_fuentes(**args)
+        aplicar_fuentes(self.user, **args, plan_digest=digest(plan))
+        _, linea = self.actualizar()
+        self.assertEqual(linea.monto_presupuesto, D('120'))
+        self.assertEqual(linea.monto_real, D('0'))
+        self.assertTrue(linea.metadata['real_nativo']['referencias']['no_aditivo'])
+        self.assertTrue(real_nativo_vigente(linea, {}))
+        from reportes.services_fuentes_nativas import estado_conexiones
+        estado = estado_conexiones(date(2028,2,1),'REVISADO')
+        self.assertEqual(estado['documentadas'], 0)
+        self.assertEqual(estado['conectadas'], 1)
+        self.assertIn('Sin gasto adicional', next(f['estado'] for f in estado['filas'] if f['configurada']))
+        self.assertFalse(LineaPresupuestoMensual.objects.filter(rubro=destino, monto_real__isnull=False).exists())
+        linea.monto_real = D('9')
+        linea.fuente_real = 'MANUAL:fixture'
+        linea.save(update_fields=['monto_real','fuente_real'])
+        estado = estado_conexiones(date(2028,2,1),'REVISADO')
+        self.assertEqual(estado['documentadas'], 1)
+        self.assertEqual(next(f['estado'] for f in estado['filas'] if f['configurada']),
+                         'Captura manual conservada')
+
+    def test_no_aditivo_no_admite_ciclos_ni_destinos_de_otro_presupuesto(self):
+        contrato = {**self.contrato, 'lector':'NO_ADITIVO',
+            'filtros':{'tratamiento':'RESERVA','contabilizado_en':[self.rubro.pk]}}
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(**self.args(contrato))
+        contrato['filtros']['contabilizado_en'] = [999999]
+        with self.assertRaises(ValidationError):
+            planificar_fuentes(**self.args(contrato))
+
     def test_particion_point_separa_regalos_y_conserva_ventas(self):
         from pos_bridge.models import PointProductCategory
         from pos_bridge.models.sales_pipeline import PointSalesDailyProductFact
