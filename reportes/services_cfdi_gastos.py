@@ -164,6 +164,9 @@ def reconocer_pasa(*, usuario, cfdi_id, xml, pdf, config, rfc_empresa):
             raise ErrorCfdiGasto('La regla no acredita vigencia para el mes documentado.')
         emitido = timezone.localtime(cfdi.fecha_emision, ZoneInfo('America/Mazatlan')).date()
         vence = emitido + timedelta(days=15)
+        vencimientos = re.findall(r'\bFecha vencimiento:[ \t]*([0-9]{2}/[0-9]{2}/[0-9]{4})', texto, re.I)
+        if vencimientos != [vence.strftime('%d/%m/%Y')]:
+            raise ErrorCfdiGasto('El vencimiento del PDF no coincide con el crédito documentado del CFDI.')
         anteriores = list(GastoOperativoMensual.objects.select_for_update().filter(cfdi_soporte=cfdi)[:2])
         if anteriores:
             gasto = anteriores[0]

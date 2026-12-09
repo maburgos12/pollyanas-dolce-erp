@@ -69,7 +69,7 @@ class ReconocerPasaTests(TestCase):
             rfc_receptor='GEF211230KR2', subtotal=100, total=116, moneda='MXN', tipo_comprobante='I',
             tipo_cfdi='recibido', estatus='vigente', xml_raw=self.xml.decode(),
             fecha_emision=datetime(2026, 1, 3, 10, tzinfo=ZoneInfo('America/Mazatlan')))
-        self.texto = (f'{self.uuid}\nPAL940723AG1\nGEF211230KR2\nContrato: QA-001\n'
+        self.texto = (f'{self.uuid}\nPAL940723AG1\nGEF211230KR2\nContrato: QA-001\nFecha vencimiento: 18/01/2026\n'
                       '- Manejo de los Residuos de su Empresa del 01/01/2026 al 31/01/2026')
         self.pdf = 'PDF sintético; extracción probada aparte en proceso acotado'.encode()
 
@@ -116,6 +116,7 @@ class ReconocerPasaTests(TestCase):
     def test_pdf_otro_uuid_contrato_empresa_o_mes_rechazado(self):
         for texto in [self.texto.replace(self.uuid, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'),
                       self.texto.replace('QA-001', 'QA-002'), self.texto.replace('GEF211230KR2', 'XAXX010101000'),
+                      self.texto.replace('18/01/2026', '19/01/2026'),
                       self.texto + '\n- Manejo de los Residuos de su Empresa del 01/01/2026 al 31/01/2026']:
             with self.subTest(texto=texto), self.assertRaises(ErrorCfdiGasto):
                 self.reconocer(texto=texto)

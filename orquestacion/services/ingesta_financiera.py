@@ -118,6 +118,7 @@ class FuenteConfig:
     rubro: str
     ia_extraccion: tuple[str, ...]
     max_bytes: int
+    archivos: tuple[str, ...] = ()
     reconocer_servicio: dict | None = None
 
 
@@ -157,7 +158,7 @@ def _validar_config(config: Any) -> dict[str, Any]:
 def _validar_fuente(raw: Any) -> FuenteConfig:
     llaves_validas = {
         "clave", "raiz", "subdirectorios", "tipo_documento", "extensiones", "recursivo",
-        "cuenta_banco", "rfc_empresa", "contrato", "rubro", "ia_extraccion", "max_bytes", "reconocer_servicio",
+        "cuenta_banco", "rfc_empresa", "contrato", "rubro", "ia_extraccion", "max_bytes", "archivos", "reconocer_servicio",
     }
     if not isinstance(raw, dict) or not raw.get("clave") or set(raw) - llaves_validas:
         raise IngestaFinancieraError("Fuente con llaves desconocidas o sin clave.")
@@ -201,6 +202,21 @@ def _validar_fuente(raw: Any) -> FuenteConfig:
     recursivo = raw.get("recursivo", False)
     if type(recursivo) is not bool:
         raise IngestaFinancieraError(f"Fuente {clave}: recursivo debe ser true o false, sin conversiones.")
+    archivos = raw.get('archivos', [])
+    if 'archivos' in raw:
+        if (not isinstance(archivos, list) or not 1 <= len(archivos) <= 100
+                or any(not isinstance(p, str) or not 1 <= len(p) <= 500 for p in archivos)
+                or len(set(archivos)) != len(archivos)):
+            raise IngestaFinancieraError('archivos requiere de 1 a 100 rutas relativas únicas.')
+        for ruta in archivos:
+            partes = ruta.split('/')
+            if (any(c in ruta for c in '\\\x00*?[]')
+                    or len(partes) < 2 or any(p in {'', '.', '..'} for p in partes)
+                    or partes[0] not in subdirectorios
+                    or (not recursivo and len(partes) != 2)
+                    or len(partes) > MAX_DEPTH + 2
+                    or partes[-1].rsplit('.', 1)[-1].lower() not in extensiones):
+                raise IngestaFinancieraError('Archivo fuera del alcance literal autorizado.')
     cuenta_banco = raw.get("cuenta_banco") or ""
     if tipo_documento == TIPO_ESTADO_CUENTA:
         if cuenta_banco not in dict(CuentaBancaria.BANCO_CHOICES):
@@ -231,7 +247,8 @@ def _validar_fuente(raw: Any) -> FuenteConfig:
     return FuenteConfig(
         clave=clave, raiz=raiz, subdirectorios=tuple(subdirectorios), tipo_documento=tipo_documento,
         extensiones=extensiones, recursivo=recursivo, cuenta_banco=cuenta_banco, rfc_empresa=rfc_empresa, contrato=contrato,
-        rubro=rubro, ia_extraccion=ia_extraccion, max_bytes=max_bytes, reconocer_servicio=reconocer_servicio,
+        rubro=rubro, ia_extraccion=ia_extraccion, max_bytes=max_bytes, archivos=tuple(archivos),
+        reconocer_servicio=reconocer_servicio,
     )
 
 
@@ -280,8 +297,11 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
         if entrada.is_symlink():
             # Nunca se sigue un symlink, sea archivo o directorio.
             continue
+        relativa = os.path.relpath(entrada.path, raiz_real)
         if entrada.is_dir(follow_symlinks=False):
             if not fuente.recursivo:
+                continue
+            if fuente.archivos and not any(p.startswith(relativa + '/') for p in fuente.archivos):
                 continue
             if profundidad >= MAX_DEPTH:
                 raise IngestaFinancieraError("La inspección recursiva del NAS quedó incompleta por profundidad máxima.")
@@ -293,6 +313,8 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
             continue
         if not entrada.is_file(follow_symlinks=False):
             continue
+        if fuente.archivos and relativa not in fuente.archivos:
+            continue
         if len(candidatos) >= MAX_FILES_PER_FUENTE:
             raise IngestaFinancieraError(
                 f"La fuente {fuente.clave} supera el máximo de {MAX_FILES_PER_FUENTE} archivos por corrida."
@@ -301,7 +323,7 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
         nombre = entrada.name
         extension = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
         candidatos.append(CandidatoArchivo(
-            ruta_relativa=os.path.relpath(entrada.path, raiz_real),
+            ruta_relativa=relativa,
             ruta_absoluta=entrada.path,
             tamano=info.st_size,
             mtime=info.st_mtime,
@@ -613,6 +635,10 @@ def _planificar_fuente(*, empresa: str, fuente: FuenteConfig, faltantes: list[di
             faltantes.append({"fuente_clave": fuente.clave, "subdirectorio": subdir, "motivo": str(exc)})
             continue
         _escanear_directorio(raiz_real, base_real, fuente=fuente, profundidad=0, candidatos=crudos, deadline=deadline)
+    encontrados = {c.ruta_relativa for c in crudos}
+    for ruta in sorted(set(fuente.archivos) - encontrados):
+        faltantes.append({'fuente_clave': fuente.clave, 'ruta_relativa': ruta,
+                          'motivo': 'Archivo autorizado no encontrado como archivo regular sin symlinks.'})
     soportes = None
     if fuente.reconocer_servicio:
         soportes = _soportes_servicio(crudos, fuente, faltantes, deadline)
