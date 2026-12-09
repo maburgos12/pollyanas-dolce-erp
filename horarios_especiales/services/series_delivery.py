@@ -13,7 +13,8 @@ PATH = ROOT + '/series/reconcile'
 
 
 def current(obj, event):
-    return (obj.approved_at and not obj.cancelled_at and obj.approved_by_id and obj.approved_by.is_active
+    # Employee deactivation does not revoke operational hours in the ERP resolver.
+    return (obj.approved_at and not obj.cancelled_at and obj.approved_by_id
         and obj.approved_by_id == event['hours_approved_by_id']
         and obj.approved_at.isoformat() == event['hours_approved_at']
         and obj.canonical_payload == event['canonical_payload']
@@ -39,7 +40,7 @@ def advance(marketing, *, revocations_only=False):
         # The reconciliation budget is independent of Telegram's art delivery budget.
         for obj in SolicitudHorarioEspecial.objects.filter(approved_at__isnull=False,cancelled_at__isnull=True,
                 status__in=('APROBADO','EJECUTADO','FALLIDO')).select_related('approved_by').iterator(chunk_size=100):
-            if not obj.approved_by_id or not obj.approved_by.is_active:continue
+            if not obj.approved_by_id:continue
             event = closure_payload(obj)
             if event:
                 HoursSeriesDelivery.objects.get_or_create(request=obj,revision=event['erp_revision_digest'],

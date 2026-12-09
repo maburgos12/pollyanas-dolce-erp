@@ -69,11 +69,12 @@ class SeriesRevocationTests(TestCase):
     setUp = SeriesDeliveryTests.setUp
     reply = SeriesDeliveryTests.reply
     advance = SeriesDeliveryTests.advance
-    def test_withdrawn_actor_revokes_the_existing_policy(self):
+    def test_withdrawn_actor_does_not_reopen_authoritatively_closed_branch(self):
         from horarios_especiales.services import series_delivery
         self.advance();self.actor.is_active=False;self.actor.save()
         series_delivery.advance(self.client,revocations_only=True)
-        self.assertFalse(json.loads(self.client.request.call_args.args[2])['active'])
+        self.assertTrue(json.loads(self.client.request.call_args.args[2])['active'])
+        self.assertEqual(self.client.request.call_count,1)
     def test_changed_revision_revokes_the_original_scope(self):
         from horarios_especiales.services import series_delivery
         self.advance();original=self.obj.canonical_payload.copy()
@@ -81,3 +82,7 @@ class SeriesRevocationTests(TestCase):
         series_delivery.advance(self.client,revocations_only=True)
         event=json.loads(self.client.request.call_args.args[2])
         self.assertFalse(event['active']);self.assertEqual(event['canonical_payload'],original)
+    def test_approved_closure_with_already_inactive_actor_is_still_authoritative(self):
+        self.actor.is_active=False;self.actor.save();self.advance()
+        self.assertEqual(self.client.request.call_count,1)
+        self.assertTrue(json.loads(self.client.request.call_args.args[2])['active'])

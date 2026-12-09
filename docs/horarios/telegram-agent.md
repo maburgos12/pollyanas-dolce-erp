@@ -302,3 +302,10 @@ No activar sin registro exacto, ambos consumidores vigentes, CI del SHA exacto y
 transporte firmado probado con datos sintéticos. No cambiar secretos, permisos,
 timers u horarios reales para probar. El detalle receptor está en
 `maburgos12/Agente-marketing:docs/integrations/hours-stories.md`.
+
+La baja posterior del usuario aprobador no reabre una sucursal: la conciliación
+conserva el cierre mientras solicitud, revisión, auditoría y aprobación sigan
+vigentes, igual que el resolvedor de horarios del ERP. Esto difiere de la
+aprobación para publicar un arte, cuyo actor sí debe conservar acceso. Una
+cancelación o cambio de la solicitud revoca la política de esa revisión; la baja
+del usuario por sí sola no lo hace.
