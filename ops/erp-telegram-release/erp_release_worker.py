@@ -107,8 +107,12 @@ def notice(path, row, reason, config, send):
     canonical.verify_message(result, row['chat_id'])
 
 
-def prepare_objects(api, row, root):
-    canonical.eligible(api, row['pr'], row['head_sha'], row['base_sha'])
+def prepare_objects(api, row, root, *, git_transition=None):
+    base = row['base_sha']
+    if git_transition is not None:
+        from erp_release_transition import checked
+        base = checked(git_transition, row, api, git_transition.ledger)
+    canonical.eligible(api, row['pr'], row['head_sha'], base)
     # Fetch only objects from the fixed repository. Never pull, checkout or merge.
     remote = bounded(['/usr/bin/git', '-C', str(root), 'remote', 'get-url', 'origin']).strip()
     if remote not in ('git@github.com:' + canonical.REPO + '.git',
