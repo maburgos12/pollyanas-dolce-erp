@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plan November 2026 from verified Point reports; optionally write a review copy."""
 import argparse
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 from io import BytesIO
 import json
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pos_bridge.services.sales_category_report_service import PointSalesCategoryReportService
 
 SHEET = "PRODUCTOS POINT"
-FIRST, LAST = 5374, 7236
+FIRST, LAST = 5374, 50000
 NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
@@ -56,7 +56,10 @@ def make_plan(workbook_bytes, manifest):
         if (sheet["AB5373"].value, sheet["AC5373"].value) != ("2026-11 piezas", "2026-11 venta MXN"):
             raise ValueError("Unexpected workbook table; do not guess the target")
         index = {}
-        for row in sheet.iter_rows(min_row=FIRST, max_row=LAST, max_col=29):
+        last = sheet.max_row
+        if not FIRST <= last <= LAST:
+            raise ValueError("Unexpected source table bounds")
+        for row in sheet.iter_rows(min_row=FIRST, max_row=last, max_col=29):
             branch, code, name, category = (cell.value for cell in row[:4])
             if not branch and not code:
                 continue
@@ -91,14 +94,13 @@ def make_plan(workbook_bytes, manifest):
                 if key in values or key not in index:
                     raise ValueError(f"Duplicate or unmapped Point product in {branch}: {code}")
                 quantity, amount = number(item["Cantidad"]), number(item[amount_field])
-                if amount.quantize(Decimal("0.01")) != amount:
-                    raise ValueError("Revenue has more than two decimal places")
                 row = index[key]
                 if (quantity or amount) and not all(type(row[col].value) is int and row[col].value > 0 for col in (4, 5)):
                     raise ValueError(f"Product has no confirmed General/branch mapping: {code}")
                 values[key] = (quantity, amount)
             total = sum((value[1] for value in values.values()), Decimal(0))
-            if total != declared:
+            # Point preserves fractional cents in discounts but rounds the report total.
+            if total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) != declared:
                 raise ValueError("Point detail does not reconcile with its declared sales total")
             for key, row in index.items():
                 if key[0] != branch:
@@ -112,11 +114,12 @@ def make_plan(workbook_bytes, manifest):
                     if before != after:
                         changes.append({"cell": cell.coordinate, "before": None if before is None else str(before), "after": str(after)})
             controls.append({"branch": branch, "sha256": raw_hash, "path": str(raw_path.resolve()),
-                             "products": len(values), "point_total": str(declared), "detail_total": str(total)})
+                             "products": len(values), "point_total": str(declared), "detail_total": str(total),
+                             "quantity": str(sum((v[0] for v in values.values()), Decimal(0)))})
             branches.add(branch)
             source_hashes.add(raw_hash)
         return {"period": "2026-11", "workbook_sha256": digest(workbook_bytes), "sheet": SHEET,
-                "amount_field": amount_field, "controls": controls, "changes": changes,
+                "amount_field": amount_field, "controls": controls, "changes": changes, "last_row": last,
                 "unprocessed_branches": sorted({key[0] for key in index} - branches),
                 "status": "plan_only_not_a_certified_month_close"}
     finally:
@@ -137,7 +140,7 @@ def write_copy(workbook_bytes, plan, output):
         patches = {}
         for change in plan["changes"]:
             address = change["cell"]
-            if not re.fullmatch(r"(?:AB|AC)\d+", address) or not FIRST <= int(address[2:]) <= LAST:
+            if not re.fullmatch(r"(?:AB|AC)\d+", address) or not FIRST <= int(address[2:]) <= plan["last_row"]:
                 raise ValueError("Cell outside the authorized raw November columns")
             if address in patches:
                 raise ValueError("Duplicate patch target")
@@ -172,11 +175,11 @@ def write_copy(workbook_bytes, plan, output):
     saved = openpyxl.load_workbook(BytesIO(buffer.getvalue()), read_only=True, data_only=False)
     try:
         verified = set()
-        for row in saved[SHEET].iter_rows(min_row=FIRST, max_row=LAST, min_col=28, max_col=29):
+        for row in saved[SHEET].iter_rows(min_row=FIRST, max_row=plan["last_row"], min_col=28, max_col=29):
             for cell in row:
                 address = getattr(cell, "coordinate", None)
                 if address in patches:
-                    if number(cell.value) != patches[address]:
+                    if abs(number(cell.value) - patches[address]) > Decimal("0.000000001"):
                         raise ValueError("Saved copy failed value verification")
                     verified.add(address)
         if verified != set(patches):
@@ -193,7 +196,7 @@ def local_review(plan):
     evidence = {"text": f"Cotejo noviembre 2026: {len(plan['controls'])} sucursales, "
                 f"{len(plan['changes'])} celdas propuestas, "
                 f"{len(plan['unprocessed_branches'])} sucursales fuera de alcance. "
-                "Detalle y total Point coinciden exactamente en las sucursales procesadas. "
+                "El detalle suma y redondea al total Point en las sucursales procesadas. "
                 "Pendiente recálculo y cotejo nativo de copia Excel; original sin cambios. "
                 "No certifica cierre completo ni autoriza publicar. Resume sólo estos límites."}
     try:

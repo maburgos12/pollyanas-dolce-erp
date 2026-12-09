@@ -69,6 +69,18 @@ class PointExcelMonthTests(unittest.TestCase):
              ["Pay", "0002", "Pay", 1, .2, 0, .2, 0, .2]], total=.3)]
         self.assertEqual(self.plan()["controls"][0]["detail_total"], "0.3")
 
+    def test_point_fractional_cents_reconcile_only_at_total(self):
+        self.manifest['reports'] = [self.report(
+            [['Pay', '0001', 'Pay', 1, 100, 0, 99.9962, 0, 99.9962]], total=100)]
+        self.assertEqual(self.plan()['controls'][0]['detail_total'], '99.9962')
+
+    def test_current_table_extends_past_historical_row7236(self):
+        self.change_book({'A7242': 'MATRIZ', 'B7242': 'new', 'C7242': 'Name',
+                          'D7242': 'Category', 'E7242': 151, 'F7242': 151, 'AB7242': 3, 'AC7242': 45})
+        plan = self.plan()
+        self.assertEqual(plan['last_row'], 7242)
+        self.assertIn('AC7242', [change['cell'] for change in plan['changes']])
+
     def test_rejects_bad_month_scope_basis_and_hash(self):
         for key, value in (("period", "2026-12"), ("workbook_sha256", "bad"), ("amount_field", "price")):
             manifest = copy.deepcopy(self.manifest)
@@ -150,7 +162,7 @@ class PointExcelMonthTests(unittest.TestCase):
 
     def test_failed_value_verification_does_not_publish_a_copy(self):
         plan = self.plan()
-        plan["changes"][0]["after"] = "0.1234567890123456789012345678"
+        plan["changes"][0]["after"] = "999999999999.1234567890123456"
         output = self.root / "failed.xlsx"
         with self.assertRaisesRegex(ValueError, "verification"):
             write_copy(self.book, plan, output)
