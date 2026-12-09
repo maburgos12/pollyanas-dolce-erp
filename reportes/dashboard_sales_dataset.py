@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from core.cache_versions import get_or_set_versioned_cache
 from horarios_especiales.services.effective_hours import read_effective_hours
-from pos_bridge.models import PointDailyBranchIndicator, PointDailySale
+from pos_bridge.models import PointDailyBranchIndicator
 from reportes.closed_sales import (
     CLOSED_SALES_VERSION, closed_indicator_evidence, latest_closed_sales_date,
     official_backfill_evidence, required_sales_branches,
@@ -81,9 +81,6 @@ def _scheduled_ticket_coverage(day, required, sales_rows):
     activity.update(PointDailyBranchIndicator.objects.filter(
         indicator_date=day, branch__erp_branch_id__in=closed,
     ).exclude(total_amount=0, total_tickets=0).values_list("branch__erp_branch_id", flat=True))
-    activity.update(PointDailySale.objects.filter(
-        sale_date=day, branch__erp_branch_id__in=closed,
-    ).exclude(total_amount=0, quantity=0, tickets=0).values_list("branch__erp_branch_id", flat=True))
     activity.update(FactVentaDiaria.objects.filter(
         fecha=day, sucursal_id__in=closed,
     ).exclude(venta_total=0, cantidad=0).values_list("sucursal_id", flat=True))
