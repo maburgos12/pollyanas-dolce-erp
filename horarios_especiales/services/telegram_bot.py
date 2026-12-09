@@ -24,7 +24,7 @@ from horarios_especiales.models import SolicitudHorarioEspecial, TelegramHoursCu
 from horarios_especiales.services.consumer_receipts import FINALIZED_LABEL
 from horarios_especiales.services.requests import approve_request, cancel_request, create_request_from_rules
 from horarios_especiales.services.rules import PRECEDENCE, indexed_branch_rules, projection_rank, rule_applies, rule_priority
-from horarios_especiales.services.telegram_parser import EXAMPLES, WEEKDAYS, parse_grouped_instruction, parse_instruction
+from horarios_especiales.services.telegram_parser import DailyClosingNeedsClarification, EXAMPLES, WEEKDAYS, parse_grouped_instruction, parse_instruction
 
 
 class TelegramUnavailable(Exception):
@@ -581,6 +581,9 @@ def prepare_text(row, text, config, actor, *, strict_branches=False):
             ids, rules = grouped
         else:
             ids, rules = parse_instruction(text, timestamp, strict_branches=strict_branches)
+    except DailyClosingNeedsClarification as exc:
+        row.receipt = {'text': str(exc)}
+        row.state = 'REPLY'
     except (ValueError, OverflowError, KeyError, TypeError) as exc:
         draft = telegram_reasoning.draft_for(config, row) if contextual else None
         source = normalize_text(text)

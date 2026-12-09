@@ -173,6 +173,78 @@ class TelegramHoursTests(TestCase):
                 self.assertEqual((rules[0]['kind'], rules[0]['start_date'], rules[0].get('end_date')), (kind, start, end))
         self.assertEqual(rules[0]['weekdays'], [0, 2])
 
+    @patch('horarios_especiales.services.effective_hours.read_effective_hours')
+    def test_natural_same_day_closing_prepares_one_unapproved_preview(self, read_hours):
+        read_hours.return_value = {
+            'effective': {'status': 'REGULAR_ONLY'},
+            'regular': {'status': 'VERIFIED', 'windows': [{'open': '09:00', 'close': '19:30'}]},
+        }
+        stamp = int(datetime(2026, 12, 1, 12, tzinfo=ZoneInfo('America/Mazatlan')).timestamp())
+        update = self.update('Hoy Las Glorias cierra a las seis')
+        update['message']['date'] = stamp
+        client = FakeTelegram([update])
+        with patch('horarios_especiales.services.telegram_bot.timezone.localdate', return_value=date(2026, 12, 1)):
+            poll_once(self.config, client)
+            poll_once(self.config, client)
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW')
+        payload = row.request.canonical_payload
+        self.assertIsNone(row.request.approved_at)
+        self.assertEqual(len(client.sent), 1)
+        self.assertEqual([location['branch_id'] for location in payload['locations']], [self.branches['LAS_GLORIAS'].pk])
+        self.assertEqual(payload['rules'][0]['kind'], 'date')
+        self.assertEqual(payload['rules'][0]['start_date'], '2026-12-01')
+        self.assertEqual(payload['rules'][0]['time_windows'], [{'open': '09:00', 'close': '18:00'}])
+        read_hours.assert_called_once_with('LAS_GLORIAS', date(2026, 12, 1))
+
+        from horarios_especiales.services.google_projection import projection_fields
+        from horarios_especiales.tests_google_projection import REGULAR
+        fields, _, _, _, _ = projection_fields(
+            current={'regularHours': REGULAR},
+            rows=[((1, 1, 1, 1), payload['rules'][0], payload['revision'])],
+            today=date(2026, 12, 1), owned={},
+        )
+        self.assertEqual(set(fields), {'specialHours'})
+        period, = fields['specialHours']['specialHourPeriods']
+        self.assertEqual(period['startDate'], {'year': 2026, 'month': 12, 'day': 1})
+        self.assertEqual(period['closeTime'], {'hours': 18, 'minutes': 0})
+
+    @patch('horarios_especiales.services.effective_hours.read_effective_hours')
+    def test_tunnel_cierra_hoy_in_both_clock_formats(self, read_hours):
+        read_hours.return_value = {
+            'effective': {'status': 'VERIFIED', 'windows': [{'open': '09:00', 'close': '22:00'}]},
+        }
+        stamp = int(datetime(2026, 12, 5, 17, 10, tzinfo=ZoneInfo('America/Mazatlan')).timestamp())
+        for text in ('El túnel cierra hoy a las 5 pm', 'El túnel cierra hoy a las 17:00'):
+            with self.subTest(text=text):
+                ids, (rule,) = parse_instruction(text, stamp, strict_branches=True)
+                self.assertEqual(ids, [self.branches['EL_TUNEL'].pk])
+                self.assertEqual(rule, {'kind': 'date', 'start_date': '2026-12-05',
+                                        'closed_all_day': False,
+                                        'time_windows': [{'open': '09:00', 'close': '17:00'}]})
+
+    def test_natural_range_and_weekly_instructions_have_different_vigencias(self):
+        for text, kind, start, end in (
+            ('Habrá un horario temporal del 4 al 6 de diciembre Las Glorias abre de 10 a 6',
+             'range', '2026-12-04', '2026-12-06'),
+            ('Las Glorias los domingos de 10 a 6', 'weekly', '2026-11-22', None),
+        ):
+            with self.subTest(text=text):
+                ids, (rule,) = parse_instruction(text, STAMP)
+                self.assertEqual(ids, [self.branches['LAS_GLORIAS'].pk])
+                self.assertEqual((rule['kind'], rule['start_date'], rule.get('end_date')), (kind, start, end))
+                self.assertEqual(rule['time_windows'], [{'open': '10:00', 'close': '18:00'}])
+
+    @patch('horarios_especiales.services.effective_hours.read_effective_hours')
+    def test_closing_without_verified_opening_requests_clarification(self, read_hours):
+        read_hours.return_value = {'effective': {'status': 'UNKNOWN'}}
+        client = FakeTelegram([self.update('Hoy Las Glorias cierra a las seis')])
+        poll_once(self.config, client)
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertIsNone(row.request_id)
+        self.assertEqual(len(client.sent), 1)
+        self.assertIn('Indica apertura y cierre', client.sent[0]['text'])
+
     @patch('horarios_especiales.services.telegram_reasoning.enabled', return_value=True)
     def test_telegram_previews_two_weekly_blocks_for_one_branch(self, _enabled):
         message = 'plaza Nio de lunes a sábado 11:00 a 21:00 y domingo de 13:00 a 21:00'
@@ -203,6 +275,34 @@ class TelegramHoursTests(TestCase):
             with self.subTest(message=message), self.assertRaises(ValueError):
                 parse_instruction(message, STAMP)
 
+
+    @patch('horarios_especiales.services.telegram_reasoning.enabled', return_value=True)
+    def test_telegram_bare_plural_weekday_previews_only_named_branch(self, _enabled):
+        branch = self.branches['LAS_GLORIAS']
+        SucursalAlias.objects.create(sucursal=branch, alias='Plaza Las Glorias')
+        client = FakeTelegram([self.update('Plaza Las Glorias domingos de 10 am a 6 pm')])
+
+        poll_once(self.config, client)
+
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW', row.receipt)
+        self.assertIsNone(row.request.approved_at)
+        self.assertEqual([location['branch_id'] for location in row.request.canonical_payload['locations']], [branch.pk])
+        self.assertEqual(row.request.canonical_payload['rules'], [{
+            'kind': 'weekly', 'start_date': '2026-11-22', 'weekdays': [6],
+            'closed_all_day': False, 'time_windows': [{'open': '10:00', 'close': '18:00'}],
+        }])
+        self.assertEqual(len(client.sent), 1)
+        self.assertIn('NO aplicada', client.sent[0]['text'])
+        self.assertIn('10:00–18:00', client.sent[0]['text'])
+
+    def test_bare_weekend_does_not_imply_multiple_branches_or_an_undated_singular(self):
+        for message, error in (
+            ('Todas las sucursales domingos de 10 am a 6 pm', 'una sola sucursal'),
+            ('Plaza Las Glorias domingo de 10 am a 6 pm', 'recurrencia inequívoca'),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, error):
+                parse_instruction(message, STAMP, strict_branches=True)
 
     def test_one_preview_and_approval_for_notice_with_exceptions(self):
         from horarios_especiales.services.consumer_receipts import consumer_receipts
