@@ -7,6 +7,12 @@ no autoriza cambiar cuentas, permisos, contraseñas, servicios o configuración.
 
 ## Elegir la ruta según el documento
 
+Para búsquedas delegadas por nombre/persona/empresa, usar primero el
+[lector documental automático](yesenia-busqueda-delegada.md). Devuelve evidencia
+compacta, comprueba los PDF y usa el router de IA local sin leer listados completos
+en el chat. Su cobertura es acotada; conservar las rutas siguientes para casos
+que el lector no cubre.
+
 | Fuente | Ruta existente | Comprobación mínima |
 |---|---|---|
 | Administración del NAS | En el VPS: `/opt/pastelerias-erp/storage/nas/compartidos/administracion/` | Listar el montaje configurado en modo lectura; no inferir su estado desde SSH del NAS |
