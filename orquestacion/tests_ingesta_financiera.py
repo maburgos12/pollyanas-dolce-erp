@@ -1,6 +1,4 @@
-"""Regresiones del lector incremental del NAS: NO se ejecutaron contra PG16 en
-esta entrega (ver nota de entrega); se dejan completas para que Codex las
-corra sobre PostgreSQL real antes de aceptar el cambio.
+"""Regresiones del lector incremental del NAS sobre PostgreSQL.
 
 Cobertura exigida: repetido = 0 duplicados, fichero modificado = revisión sin
 borrar la anterior, symlink/path traversal rechazados, documento mayor al
@@ -15,11 +13,14 @@ desactivado no produce ninguna llamada externa).
 import hashlib
 import json
 import os
+from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -28,6 +29,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from conciliacion.models import ImportacionBancaria, CuentaBancariaPropia, CuentaContableConciliacion
+from conciliacion.services.importador import MovimientoNormalizado, PreviewImportacion, confirmar_importacion
 from orquestacion.models import AgentTask, OrchestrationRun
 from orquestacion.services import ingesta_financiera as svc
 from reportes.models import DocumentoCedulaIMSS, ExpedienteCedulaIMSS
@@ -62,6 +64,129 @@ def _xml_cfdi(uuid: str) -> bytes:
         '<Emisor Rfc="GEF211230KR2"/><Receptor Rfc="XAXX010101000"/>'
         f'<TimbreFiscalDigital UUID="{uuid}"/></Comprobante>'
     ).encode("utf-8")
+
+
+class IngestaEvidenciaCsvPdfTests(TestCase):
+    def setUp(self):
+        self.actor = get_user_model().objects.create_superuser('evidencia_csv', password='x')
+        self.cuenta = CuentaBancaria.objects.create(banco='banbajio', nombre_display='Cuenta sintética',
+            id_site_syncfy='sintetico-evidencia', activa=True)
+        self.propia = _cuenta_propia(self.cuenta)
+        self.propia.clabe = '030180000000000005'
+        self.propia.save(update_fields=['clabe'])
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raiz = Path(self.tmp.name)
+        (self.raiz / 'CONCILIACIONES2026').mkdir()
+        self.archivo = self.raiz / 'CONCILIACIONES2026' / 'documento.pdf'
+        self.archivo.write_bytes(b'%PDF evidencia sintetica')
+        zona = ZoneInfo('America/Mazatlan')
+        self.movs = [MovimientoNormalizado(datetime(2026, 1, 1, 18, tzinfo=zona), 'PDF abono',
+            Decimal('150.00'), MovimientoBancario.TIPO_ABONO, 'MXN', 'PDF1', Decimal('1000.00'), 1, {}),
+            MovimientoNormalizado(datetime(2026, 1, 2, 18, tzinfo=zona), 'PDF cargo',
+            Decimal('50.00'), MovimientoBancario.TIPO_CARGO, 'MXN', 'PDF2', Decimal('950.00'), 2, {})]
+        self.preview = PreviewImportacion(self.cuenta.pk, self.archivo.name,
+            hashlib.sha256(self.archivo.read_bytes()).hexdigest(), 'manual_pdf', self.movs, [],
+            {'formato': 'banbajio_conecta_ocr_v1', 'cabecera': {'clabe': self.propia.clabe},
+             'empresa_rfc_catalogo': self.propia.empresa_rfc,
+             'document_sha256': hashlib.sha256(self.archivo.read_bytes()).hexdigest()})
+        viejos = [replace(m, fecha=m.fecha.replace(hour=0), descripcion='Otra descripción CSV', referencia='CSV') for m in self.movs]
+        viejos.append(replace(viejos[-1], monto=Decimal('100.00'), tipo=MovimientoBancario.TIPO_ABONO,
+            saldo=Decimal('1050.00'), descripcion='Otro movimiento fuera del PDF', fila=3))
+        confirmar_importacion(preview=PreviewImportacion(self.cuenta.pk, 'sintetico.csv', 'a'*64,
+            'manual_csv', viejos, []), user=self.actor)
+        self.config = {'empresa': 'POLLYANAS_DOLCE', 'fuentes': [{'clave': 'conecta_sintetico',
+            'raiz': str(self.raiz), 'subdirectorios': ['CONCILIACIONES2026'], 'archivos': ['CONCILIACIONES2026/documento.pdf'],
+            'tipo_documento': svc.TIPO_ESTADO_CUENTA, 'cuenta_banco': 'banbajio'}]}
+
+    def test_documento_representado_en_csv_registra_evidencia_sin_importar_otra_vez(self):
+        antes = list(MovimientoBancario.objects.order_by('pk').values())
+        with patch.object(svc, 'generar_preview', return_value=self.preview), patch.object(svc, 'confirmar_importacion') as importar:
+            plan = svc.planificar(self.config)
+            self.assertEqual(plan['documentos'][0]['estado'], 'nuevo')
+            self.assertEqual(len(plan['documentos'][0]['detalle']['enlace_csv_documentado']['ids']), 2)
+            resultado = svc.aplicar(actor=self.actor, config=self.config, plan_digest=plan['plan_digest'])
+            self.assertEqual(resultado['documentos'][0]['accion'], 'evidencia_enlazada')
+            self.assertEqual(resultado['documentos'][0]['movimientos_nuevos'], 0)
+            nuevo = svc.planificar(self.config)
+            repetir = svc.aplicar(actor=self.actor, config=self.config, plan_digest=nuevo['plan_digest'])
+            self.assertEqual(repetir['documentos'][0]['accion'], 'repetido')
+            importar.assert_not_called()
+        self.assertEqual(list(MovimientoBancario.objects.order_by('pk').values()), antes)
+        self.assertEqual(ImportacionBancaria.objects.count(), 1)
+        self.assertEqual(AgentTask.objects.count(), 1)
+
+    def test_saldo_cero_es_valido_y_sin_solapamiento_conserva_importador_nativo(self):
+        m = MovimientoBancario.objects.order_by('pk').first()
+        m.extra_raw = {**m.extra_raw, 'saldo': '0.00'}
+        m.save(update_fields=['extra_raw'])
+        cero = replace(self.preview, movimientos=[replace(self.movs[0], saldo=Decimal('0.00'))])
+        self.assertEqual(svc._enlace_csv_documentado(cero, self.cuenta)['ids'], [m.pk])
+        sin_solape = replace(self.preview, movimientos=[replace(x, fecha=x.fecha.replace(month=2)) for x in self.movs])
+        with patch.object(svc, 'generar_preview', return_value=sin_solape):
+            plan = svc.planificar(self.config)
+            self.assertNotIn('enlace_csv_documentado', plan['documentos'][0]['detalle'])
+            resultado = svc.aplicar(actor=self.actor, config=self.config, plan_digest=plan['plan_digest'])
+        self.assertEqual(resultado['documentos'][0]['accion'], 'importado')
+        self.assertEqual(MovimientoBancario.objects.count(), 5)
+        self.assertEqual(ImportacionBancaria.objects.count(), 2)
+
+    def test_clabe_ajena_no_permite_registrar_evidencia(self):
+        ajena = replace(self.preview, evidencia_documental={**self.preview.evidencia_documental,
+            'cabecera': {'clabe': '030180000000000999'}})
+        with patch.object(svc, 'generar_preview', return_value=ajena), patch.object(svc, 'confirmar_importacion') as importar:
+            plan = svc.planificar(self.config)
+            self.assertNotEqual(plan['documentos'][0]['estado'], 'nuevo')
+            self.assertNotIn('enlace_csv_documentado', plan['documentos'][0].get('detalle', {}))
+            importar.assert_not_called()
+        self.assertFalse(AgentTask.objects.exists())
+
+    def test_fecha_documental_mazatlan_no_depende_de_timezone_del_proceso(self):
+        with timezone.override('UTC'):
+            self.assertEqual(len(svc._enlace_csv_documentado(self.preview, self.cuenta)['ids']), 2)
+
+    def test_saldo_diferente_ambiguo_y_reuso_se_bloquean(self):
+        cambiados = [replace(self.movs[0], saldo=Decimal('1001.00')), self.movs[1]]
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._enlace_csv_documentado(replace(self.preview, movimientos=cambiados), self.cuenta)
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._enlace_csv_documentado(replace(self.preview, movimientos=[self.movs[0], self.movs[0]]), self.cuenta)
+        m = MovimientoBancario.objects.order_by('pk').first()
+        m.pk = None
+        m.id_transaction = 'manual:copia-ambigua'
+        m.save()
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._enlace_csv_documentado(self.preview, self.cuenta)
+
+    def test_identidad_financiera_incompleta_no_se_considera_correspondencia(self):
+        for valor in (None, '', True, 'NaN', 'Infinity', '0.001'):
+            with self.subTest(valor=valor), self.assertRaises(svc.IngestaFinancieraError):
+                svc._enlace_csv_documentado(replace(self.preview, movimientos=[replace(self.movs[0], saldo=valor)]), self.cuenta)
+
+    def test_procedencia_y_recibo_csv_son_obligatorios(self):
+        m = MovimientoBancario.objects.order_by('pk').first()
+        original = dict(m.extra_raw)
+        for cambio in ({'source': 'manual_pdf'}, {'archivo_hash': 'invalido'}, {'archivo_hash': 'b'*64}):
+            m.extra_raw = {**original, **cambio}
+            m.save(update_fields=['extra_raw'])
+            with self.subTest(cambio=cambio), self.assertRaises(svc.IngestaFinancieraError):
+                svc._enlace_csv_documentado(self.preview, self.cuenta)
+        m.extra_raw = original
+        m.save(update_fields=['extra_raw'])
+        ImportacionBancaria.objects.all().delete()
+        with self.assertRaises(svc.IngestaFinancieraError):
+            svc._enlace_csv_documentado(self.preview, self.cuenta)
+
+    def test_cambio_despues_del_plan_no_confirma_importacion(self):
+        with patch.object(svc, 'generar_preview', return_value=self.preview):
+            plan = svc.planificar(self.config)
+            fuente = svc._validar_config(self.config)['fuentes'][0]
+            m = MovimientoBancario.objects.order_by('pk').first()
+            m.extra_raw = {**m.extra_raw, 'archivo_hash': 'b'*64}
+            m.save(update_fields=['extra_raw'])
+            with patch.object(svc, 'confirmar_importacion') as importar, self.assertRaises(svc.IngestaFinancieraError):
+                svc._aplicar_estado_cuenta(actor=self.actor, fuente=fuente, datos=self.archivo.read_bytes(), doc=plan['documentos'][0])
+            importar.assert_not_called()
 
 
 class IngestaFinancieraBancariaTests(TestCase):

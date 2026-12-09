@@ -42,13 +42,15 @@ import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from core.access import ROLE_DG, can_manage_module, has_any_role
@@ -429,7 +431,11 @@ def _vista_previa_regla(*, fuente: FuenteConfig, datos: bytes, nombre: str, cuen
         _validar_filas_completas(preview)
         _validar_control_saldo(preview)
         _validar_solapamiento_bancario(preview, cuenta)
-        return {"movimientos": len(preview.movimientos), "errores_fila": len(preview.errores)}
+        detalle = {"movimientos": len(preview.movimientos), "errores_fila": len(preview.errores)}
+        enlace = _enlace_csv_documentado(preview, cuenta)
+        if enlace is not None:
+            detalle['enlace_csv_documentado'] = enlace
+        return detalle
     if fuente.tipo_documento == TIPO_CFDI:
         try:
             parsed = parse_cfdi_xml(datos)
@@ -531,6 +537,69 @@ def _validar_solapamiento_bancario(preview, cuenta):
             fecha_transaccion__date__lte=max(fechas).date()).exclude(id_transaction__startswith='manual:').exists():
         raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: el conector ya tiene movimientos en este intervalo; '
             'se requiere cruce por identidad bancaria antes de incorporar otra representación. No se duplicó ni omitió como conciliado.')
+
+
+def _enlace_csv_documentado(preview, cuenta, *, bloquear=False):
+    """Reconoce evidencia Conecta sobre CSV existente; nunca modifica el libro bancario."""
+    if (cuenta.banco != 'banbajio' or preview.evidencia_documental.get('formato') != 'banbajio_conecta_ocr_v1'):
+        return None
+    zona = ZoneInfo('America/Mazatlan')
+
+    def clave(fecha, tipo, monto, moneda, saldo):
+        try:
+            if not isinstance(monto, (Decimal, str)) or not isinstance(saldo, (Decimal, str)):
+                raise ValueError
+            importe, balance = Decimal(monto), Decimal(saldo)
+            if (not importe.is_finite() or not balance.is_finite() or importe <= 0
+                    or importe != importe.quantize(Decimal('.01'))
+                    or balance != balance.quantize(Decimal('.01'))
+                    or tipo not in (MovimientoBancario.TIPO_ABONO, MovimientoBancario.TIPO_CARGO)
+                    or moneda != 'MXN' or timezone.is_naive(fecha)):
+                raise ValueError
+            return (timezone.localtime(fecha, zona).date(), tipo, importe, moneda, balance)
+        except (ValueError, TypeError, InvalidOperation):
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: identidad financiera incompleta; requiere revisión.') from None
+
+    claves = [clave(m.fecha, m.tipo, m.monto, m.moneda, m.saldo) for m in preview.movimientos]
+    if not claves:
+        raise IngestaFinancieraError('El documento bancario no contiene movimientos verificables.')
+    qs = MovimientoBancario.objects.annotate(dia_documento=TruncDate('fecha_transaccion', tzinfo=zona)).filter(
+        cuenta=cuenta, dia_documento__gte=min(c[0] for c in claves), dia_documento__lte=max(c[0] for c in claves))
+    if bloquear:
+        qs = qs.select_for_update()
+    filas = list(qs.order_by('pk').values('id', 'fecha_transaccion', 'tipo', 'monto', 'moneda', 'extra_raw')[:3001])
+    if not filas:
+        return None
+    if len(filas) > 3000 or len(set(claves)) != len(claves):
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: alcance excesivo o filas repetidas en el documento.')
+    por_clave = {}
+    for fila in filas:
+        raw = fila['extra_raw'] if isinstance(fila['extra_raw'], dict) else {}
+        k = clave(fila['fecha_transaccion'], fila['tipo'], fila['monto'], fila['moneda'], raw.get('saldo'))
+        por_clave.setdefault(k, []).append((fila, raw))
+    emparejados, fuentes, huellas = [], set(), []
+    for k in claves:
+        candidatos = por_clave.get(k, [])
+        if len(candidatos) != 1:
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: faltan correspondencias únicas con el CSV; no se importó.')
+        fila, raw = candidatos[0]
+        sha = raw.get('archivo_hash')
+        if raw.get('source') != 'manual_csv' or not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha):
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: la procedencia CSV no está acreditada.')
+        emparejados.append(fila['id'])
+        fuentes.add(sha)
+        huellas.append([fila['id'], *map(str, k), sha])
+    if len(fuentes) != 1 or len(set(emparejados)) != len(emparejados):
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: el emparejamiento mezcla fuentes o reutiliza movimientos.')
+    from conciliacion.models import ImportacionBancaria
+    origen = fuentes.pop()
+    importaciones = list(ImportacionBancaria.objects.filter(cuenta=cuenta, fuente='manual_csv',
+        estado=ImportacionBancaria.ESTADO_IMPORTADA, archivo_hash=origen).order_by('pk').values_list('pk', flat=True)[:101])
+    if not importaciones or len(importaciones) > 100:
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: falta un recibo de importación CSV verificable.')
+    return {'contrato': 'enlace-csv-documentado-v1', 'cuenta_id': cuenta.pk, 'ids': emparejados,
+            'archivo_csv_sha256': origen, 'importacion_csv_ids': importaciones,
+            'origen_sha256': hashlib.sha256(json.dumps(huellas, separators=(',', ':')).encode()).hexdigest()}
 
 
 def _clasificar_huella(*, empresa: str, huella: str, fuente_clave: str, ruta_relativa: str, sha256_archivo: str) -> tuple[str, dict[str, Any]]:
@@ -710,6 +779,12 @@ def _aplicar_estado_cuenta(*, actor, fuente: FuenteConfig, datos: bytes, doc: di
     _validar_filas_completas(preview)
     _validar_control_saldo(preview)
     _validar_solapamiento_bancario(preview, cuenta)
+    enlace = _enlace_csv_documentado(preview, cuenta, bloquear=True)
+    if enlace != doc.get('detalle', {}).get('enlace_csv_documentado'):
+        raise IngestaFinancieraError('La correspondencia bancaria cambió desde el plan; requiere nueva revisión.')
+    if enlace is not None:
+        return {'status': AgentTask.STATUS_RESOLVED, 'output': {
+            'accion': 'evidencia_enlazada', 'movimientos_nuevos': 0, 'enlace_csv_documentado': enlace}}
     importacion = confirmar_importacion(preview=preview, user=actor)
     salida = {
         "accion": "importado",
