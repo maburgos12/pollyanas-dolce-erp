@@ -148,3 +148,7 @@ Preparar corte, simular, guardar alternativa y registrar dictamen reutilizan `da
 QA local en Chrome con datos sintéticos: edición y recarga 40000→41000; cálculo tipado 2×20600=41200 guardado y recargado; corte #2 y simulación +10% dieron ingresos110000, operativo43800 y resultado después de ISR40800. Mes y doce meses se verificaron con navegación común. Reales ausentes permanecen Sin datos; parciales no se publican como cierre completo.
 
 Límites: esta entrada no acredita despliegue, ejecución mensual real, cobertura completa de enlaces de fuentes ni iPhone físico. La aceptación productiva queda registrada en el expediente de la tarea tras su publicación.
+
+### Orquestación · Point y Excel bajo demanda (9 de diciembre de 2026)
+
+`/orquestacion/point-excel/` registra un UUID por intento con `data-async-action`, toast global y bloqueo exclusivo del botón enviado. Error async conserva período/UUID y permite reintentar sin otro trabajo; fallback HTML conserva ambos. Éxito vuelve a `#point-excel-jobs` con el mismo UUID. GET sólo consulta recibos saneados, sin llamar Point ni encolar. Pruebas: `orquestacion.tests_point_excel_jobs`; navegador real y publicación pendientes hasta aceptación del coordinador. Modern Web Guidance forms: etiquetas visibles, formulario POST/CSRF, botón nativo y resultado textual accesible, sin JS específico.

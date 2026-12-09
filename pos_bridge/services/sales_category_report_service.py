@@ -196,25 +196,28 @@ class PointSalesCategoryReportService:
             )
         return branches
 
-    def parse_report(self, *, report_path: str) -> PointSalesCategoryParsedReport:
+    @classmethod
+    def parse_report(cls, *, report_path: str) -> PointSalesCategoryParsedReport:
         with open_source(report_path) as source:
             path = source.local_path
             with pd.ExcelFile(path) as workbook:
-                detail_rows = self._parse_detail_sheet(path=path, sheet_names=workbook.sheet_names)
-                summary = self._parse_summary_sheet(path=path, sheet_names=workbook.sheet_names)
+                detail_rows = cls._parse_detail_sheet(path=path, sheet_names=workbook.sheet_names)
+                summary = cls._parse_summary_sheet(path=path, sheet_names=workbook.sheet_names)
             return PointSalesCategoryParsedReport(rows=detail_rows, summary=summary, report_path=str(source.logical_path))
 
-    def _parse_detail_sheet(self, *, path: Path, sheet_names: list[str]) -> list[dict]:
+    @classmethod
+    def _parse_detail_sheet(cls, *, path: Path, sheet_names: list[str]) -> list[dict]:
         for sheet_name in sheet_names:
-            dataframe = pd.read_excel(path, sheet_name=sheet_name, header=None)
-            rows = self._extract_detail_rows_from_dataframe(dataframe)
+            dataframe = pd.read_excel(path, sheet_name=sheet_name, header=None, dtype=object)
+            rows = cls._extract_detail_rows_from_dataframe(dataframe)
             if rows:
                 return rows
         return []
 
-    def _parse_summary_sheet(self, *, path: Path, sheet_names: list[str]) -> dict:
+    @staticmethod
+    def _parse_summary_sheet(*, path: Path, sheet_names: list[str]) -> dict:
         for sheet_name in sheet_names:
-            dataframe = pd.read_excel(path, sheet_name=sheet_name, header=None)
+            dataframe = pd.read_excel(path, sheet_name=sheet_name, header=None, dtype=object)
             for _, row in dataframe.iterrows():
                 values = [value for value in row.tolist() if pd.notna(value)]
                 if values and str(values[0]).strip() == "Total Ventas":
@@ -233,7 +236,8 @@ class PointSalesCategoryReportService:
             "venta_neta": decimal_from_value(0),
         }
 
-    def _extract_detail_rows_from_dataframe(self, dataframe: pd.DataFrame) -> list[dict]:
+    @staticmethod
+    def _extract_detail_rows_from_dataframe(dataframe: pd.DataFrame) -> list[dict]:
         rows: list[dict] = []
         current_category = ""
         header_found = False

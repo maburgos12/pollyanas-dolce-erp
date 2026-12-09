@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Point y Excel | ERP{% endblock %}
+{% block page_title %}Cotejo de ventas Point y Excel{% endblock %}
+{% block content %}
+<p><a href="{% url 'orquestacion:dashboard' %}">Volver a Orquestación</a></p>
+<section class="card" aria-labelledby="point-excel-title">
+  <div class="card-header"><h2 id="point-excel-title">Completar y verificar noviembre 2026</h2></div>
+  <p>Consulta las ventas de Point de las diez sucursales, conserva un respaldo y verifica el libro de ventas autorizado antes de guardar. Si el mes ya coincide, entrega el cotejo sin duplicar ventas.</p>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{% url 'orquestacion:point_excel' %}" data-async-action aria-labelledby="point-excel-title">
+    {% csrf_token %}
+    <input type="hidden" name="request_id" value="{{ request_id }}">
+    <input type="hidden" name="profile" value="ventas2026">
+    <div class="form-group">
+      <label for="point-period">Mes habilitado</label>
+      <input class="input-field" id="point-period" name="period" value="2026-11" readonly aria-describedby="point-period-help">
+      <p class="muted" id="point-period-help">Noviembre de 2026. Los demás meses se habilitarán cuando su estructura esté verificada.</p>
+    </div>
+    <button class="btn btn-primary" type="submit">Completar y cotejar noviembre</button>
+  </form>
+</section>
+<section class="card" id="point-excel-jobs" aria-labelledby="point-jobs-title">
+  <div class="card-header"><h2 id="point-jobs-title">Solicitudes y recibos</h2></div>
+  <p>Actualiza esta página para consultar el avance. Si el ejecutor ya pudo guardar y el resultado es incierto, se bloquea otra publicación hasta revisar el recibo.</p>
+  <a class="btn btn-secondary" href="{% url 'orquestacion:point_excel' %}?request_id={{ request_id }}#point-excel-jobs">Actualizar estado</a>
+  {% for job in jobs %}
+  <article>
+    <h3>Noviembre 2026 · {{ job.status_display }}</h3>
+    <p class="muted">Solicitud {{ job.job_id }} · {{ job.created_at_display }}</p>
+    {% if job.status == "resolved" or job.status == "blocked" %}<p><a href="{% url 'orquestacion:point_excel' %}#point-excel-title">Preparar nuevo cotejo</a></p>{% endif %}
+    {% if job.error %}<p>{{ job.error }}</p>{% endif %}
+    {% if job.receipt.error %}<p>Motivo: {{ job.receipt.error }}</p>{% endif %}
+    {% if job.receipt.totals %}
+      <p>Venta Point: ${{ job.receipt.totals.point_amount }} · Venta Excel: ${{ job.receipt.totals.excel_amount }}</p>
+      <p>Piezas Point: {{ job.receipt.totals.point_quantity }} · Piezas Excel: {{ job.receipt.totals.excel_quantity }}</p>
+      <details><summary>Ver recibo de verificación</summary>
+        <dl><dt>Archivo verificado</dt><dd>{{ job.receipt.workbook_after_sha256 }}</dd><dt>Respaldo</dt><dd>{{ job.receipt.backup_sha256 }}</dd></dl>
+        <div class="table-responsive"><table class="table"><caption>Cotejo por sucursal</caption><thead><tr><th scope="col">Sucursal</th><th scope="col">Point</th><th scope="col">Excel</th></tr></thead><tbody>
+        {% for branch in job.receipt.branches %}<tr><th scope="row">{{ branch.branch }}</th><td>{{ branch.point_amount }}</td><td>{{ branch.excel_amount }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      </details>
+    {% endif %}
+  </article>
+  {% empty %}<p>No hay solicitudes. Completar y cotejar crea un intento con recibo propio.</p>{% endfor %}
+</section>
+{% endblock %}

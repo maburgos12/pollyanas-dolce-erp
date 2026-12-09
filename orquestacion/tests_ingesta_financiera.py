@@ -93,6 +93,49 @@ class IngestaFinancieraBancariaTests(TestCase):
         destino.write_bytes(contenido)
         return destino
 
+    def test_seleccion_exacta_no_abre_otros_documentos_del_directorio(self):
+        elegido = self._escribir('estado.csv', CSV_CONTENIDO)
+        self._escribir('otro.csv', b'no debe abrirse')
+        config = self._config(archivos=['CONCILIACIONES2026/estado.csv'])
+        with patch.object(svc, '_leer_archivo_seguro', wraps=svc._leer_archivo_seguro) as leer:
+            plan = svc.planificar(config)
+        self.assertEqual([d['ruta_relativa'] for d in plan['documentos']], ['CONCILIACIONES2026/estado.csv'])
+        self.assertEqual([Path(c.args[0]).resolve() for c in leer.call_args_list], [elegido.resolve()])
+        self.assertFalse(plan['faltantes'])
+
+    def test_seleccion_faltante_o_symlink_se_declara_incompleta(self):
+        self._escribir('otro.csv', CSV_CONTENIDO)
+        config = self._config(archivos=['CONCILIACIONES2026/estado.csv'])
+        for symlink in (False, True):
+            if symlink:
+                (self.sub / 'estado.csv').symlink_to(self.sub / 'otro.csv')
+            with self.subTest(symlink=symlink):
+                plan = svc.planificar(config)
+                self.assertEqual(plan['documentos'], [])
+                self.assertTrue(plan['faltantes'])
+
+    def test_seleccion_rechaza_escapes_comodines_y_coerciones(self):
+        invalidos = [[], None, 'estado.csv', ['../estado.csv'], ['/estado.csv'],
+            ['OTRO/estado.csv'], ['CONCILIACIONES2026/../estado.csv'],
+            ['CONCILIACIONES2026/*.csv'], ['CONCILIACIONES2026//estado.csv'],
+            ['CONCILIACIONES2026/sub/estado.csv'], ['CONCILIACIONES2026/estado.exe'],
+            ['CONCILIACIONES2026/estado.csv'] * 2]
+        for valor in invalidos:
+            with self.subTest(valor=valor), patch.object(svc, '_planificar_fuente') as leer:
+                with self.assertRaises(svc.IngestaFinancieraError):
+                    svc.planificar(self._config(archivos=valor))
+                leer.assert_not_called()
+
+    def test_seleccion_recursiva_no_recorre_subarboles_ajenos(self):
+        (self.sub / 'elegido').mkdir()
+        (self.sub / 'elegido' / 'estado.csv').write_bytes(CSV_CONTENIDO)
+        (self.sub / 'ajeno').mkdir()
+        config = self._config(recursivo=True, archivos=['CONCILIACIONES2026/elegido/estado.csv'])
+        with patch.object(svc.os, 'scandir', wraps=svc.os.scandir) as listar:
+            plan = svc.planificar(config)
+        self.assertEqual(len(plan['documentos']), 1)
+        self.assertNotIn((self.sub / 'ajeno').resolve(), [Path(c.args[0]).resolve() for c in listar.call_args_list])
+
     def test_plan_no_escribe_y_aplicar_importa_una_vez(self):
         self._escribir("estado.csv", CSV_CONTENIDO)
         plan = svc.planificar(self._config())
