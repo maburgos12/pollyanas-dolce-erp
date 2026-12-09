@@ -1,5 +1,8 @@
 # Actualización de noviembre de 2026 desde Point
 
+Esta guía describe la preparación manual de una copia. Para ejecutar desde el ERP,
+usar el [ejecutor bajo demanda](../../ops/point-excel-local/README.md).
+
 Propietario: Proyección de ventas / Mauricio. El ejecutor corre en la Mac de
 gestión, donde está el archivo. Reutiliza el parser oficial de Point y el router
 local. Qwen remoto revisa un resumen; no ejecuta código ni modifica archivos.
@@ -8,7 +11,8 @@ local. Qwen remoto revisa un resumen; no ejecuta código ni modifica archivos.
 
 `scripts/point_excel_month.py` prepara el plan de sustitución del mes completo,
 no suma noviembre completo al parcial existente. Admite exclusivamente la tabla
-2026 de `PRODUCTOS POINT`, filas 5374–7236, columnas AB/AC. Las fórmulas por
+2026 de `PRODUCTOS POINT`, desde la fila 5374 hasta el final validado de la tabla
+(7242 en el cierre actual), columnas AB/AC. Las fórmulas por
 sucursal, otras tablas históricas y los demás meses se conservan.
 
 Antes de ejecutarlo, un operador autorizado descarga el reporte oficial de
@@ -63,7 +67,7 @@ router ya devolvió un trabajo pendiente/bloqueado, ni crear UUID nuevos.
   documentada en el Excel; sin aproximaciones ni equivalencias nuevas. Un mismo
   código puede pertenecer a productos distintos: no se fusionan por código solo.
 - Archivo fuente y reportes con SHA256 fijados; importes finitos y decimales exactos.
-- Total de detalle igual al total de venta del reporte; identidades repetidas,
+- Total de detalle redondeado al final igual al total de venta del reporte; identidades repetidas,
   ausentes del catálogo o sin fila de destino impiden crear la copia.
 - Se sustituye el mes; productos del catálogo ausentes del reporte completo se
   llevan a cero sólo dentro de la sucursal incluida.
