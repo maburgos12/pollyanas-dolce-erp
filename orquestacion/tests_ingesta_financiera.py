@@ -556,3 +556,77 @@ class IngestaFinancieraCommandTests(TestCase):
         config_malo.write_text("{no-es-json")
         with self.assertRaises(CommandError):
             call_command("ingesta_financiera", "--plan", "--config", str(config_malo))
+
+
+class IngestaReconocimientoServicioTests(TestCase):
+    def setUp(self):
+        from reportes.tests_cfdi_gastos import ReconocerPasaTests
+        ReconocerPasaTests.setUp(self)
+        self.actor.is_superuser = True
+        self.actor.save(update_fields=['is_superuser'])
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raiz = Path(self.tmp.name)
+        self.sub = self.raiz / 'SERVICIOS'
+        self.sub.mkdir()
+        (self.sub / 'factura.xml').write_bytes(self.xml)
+        (self.sub / 'factura.pdf').write_bytes(self.pdf)
+        self.cfg = {'empresa': 'POLLYANAS_DOLCE', 'fuentes': [{
+            'clave': 'pasa_qa', 'raiz': str(self.raiz), 'subdirectorios': ['SERVICIOS'],
+            'tipo_documento': svc.TIPO_CFDI, 'rfc_empresa': 'GEF211230KR2',
+            'reconocer_servicio': self.config}]}
+        self.lector = patch('reportes.services_cfdi_gastos.leer_pdf_acotado', side_effect=lambda datos: {
+            'texto': self.texto, 'sha256': hashlib.sha256(datos).hexdigest()})
+        self.lector.start()
+        self.addCleanup(self.lector.stop)
+
+    def aplicar(self):
+        plan = svc.planificar(self.cfg)
+        return svc.aplicar(actor=self.actor, config=self.cfg, plan_digest=plan['plan_digest'])
+
+    def test_nas_a_gasto_y_repeticion_sin_doble_reconocimiento(self):
+        from reportes.models import GastoOperativoMensual, ObligacionGasto, PagoObligacionGasto
+        doc = self.aplicar()['documentos'][0]
+        self.assertEqual(doc['accion'], 'gasto_reconocido', doc.get('motivo'))
+        repetido = self.aplicar()['documentos'][0]
+        self.assertEqual(repetido['task_id'], doc['task_id'])
+        self.assertFalse(repetido['created'])
+        self.assertEqual(GastoOperativoMensual.objects.count(), 1)
+        self.assertEqual(ObligacionGasto.objects.count(), 1)
+        self.assertFalse(PagoObligacionGasto.objects.exists())
+        self.cfdi.estatus = 'cancelado'
+        self.cfdi.save(update_fields=['estatus'])
+        cancelado = self.aplicar()['documentos'][0]
+        self.assertEqual(cancelado['accion'], 'reconocimiento_pendiente')
+        self.assertEqual(AgentTask.objects.get(pk=doc['task_id']).status, AgentTask.STATUS_BLOCKED)
+
+    def test_recibo_solo_sat_no_oculta_reconocimiento_nuevo(self):
+        cfg = json.loads(json.dumps(self.cfg))
+        del cfg['fuentes'][0]['reconocer_servicio']
+        plan = svc.planificar(cfg)
+        svc.aplicar(actor=self.actor, config=cfg, plan_digest=plan['plan_digest'])
+        doc = self.aplicar()['documentos'][0]
+        self.assertEqual(doc['accion'], 'gasto_reconocido', doc.get('motivo'))
+
+    def test_pdf_ausente_ambiguo_y_symlink_no_crean_gasto(self):
+        from reportes.models import GastoOperativoMensual
+        archivo = self.sub / 'factura.pdf'
+        archivo.unlink()
+        self.assertEqual(svc.planificar(self.cfg)['documentos'][0]['estado'], 'rechazado')
+        fuera = self.raiz / 'ajeno.pdf'
+        fuera.write_bytes(self.pdf)
+        archivo.symlink_to(fuera)
+        self.assertEqual(svc.planificar(self.cfg)['documentos'][0]['estado'], 'rechazado')
+        archivo.unlink()
+        archivo.write_bytes(self.pdf)
+        (self.sub / 'otro.pdf').write_bytes(self.pdf + b' otra evidencia')
+        self.assertEqual(svc.planificar(self.cfg)['documentos'][0]['estado'], 'rechazado')
+        self.assertFalse(GastoOperativoMensual.objects.exists())
+
+    def test_pdf_cambiado_invalida_plan_antes_de_efectos(self):
+        from reportes.models import GastoOperativoMensual
+        plan = svc.planificar(self.cfg)
+        (self.sub / 'factura.pdf').write_bytes(self.pdf + b' cambiado')
+        with self.assertRaises(ValidationError):
+            svc.aplicar(actor=self.actor, config=self.cfg, plan_digest=plan['plan_digest'])
+        self.assertFalse(GastoOperativoMensual.objects.exists())
