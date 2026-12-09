@@ -17,6 +17,39 @@ from django.test import TestCase
 from conciliacion.services.importador import confirmar_importacion
 from conciliacion.models import CuentaBancariaPropia, CuentaContableConciliacion, ImportacionBancaria
 from syncfy_client.models import CuentaBancaria, MovimientoBancario
+from conciliacion.services.importador import _read_pdf_dataframe
+
+
+class PDFSinCaracteresTests(unittest.TestCase):
+    def pagina(self, texto, caracteres):
+        pagina = Mock()
+        pagina.extract_text.return_value = texto
+        pagina.chars = caracteres
+        return pagina
+
+    def test_paginas_sin_caracteres_no_buscan_tablas_y_liberan_cache(self):
+        paginas = [self.pagina('', []) for _ in range(6)]
+        pdf = Mock(pages=paginas)
+        with patch('pdfplumber.open') as abrir, \
+                patch('conciliacion.services.importador._pdf_rows_from_tables', return_value=[]) as tablas:
+            abrir.return_value.__enter__.return_value = pdf
+            with self.assertRaises(PDFSinMovimientosError):
+                _read_pdf_dataframe(b'pdf-sintetico')
+        tablas.assert_not_called()
+        for pagina in paginas:
+            pagina.close.assert_called()
+
+    def test_pdf_mixto_conserva_tablas_de_paginas_con_caracteres(self):
+        vacia = self.pagina('', [])
+        textual = self.pagina('Fecha Descripcion Cargo', [{'text': 'F'}])
+        fila = {'fecha': '02/01/2026', 'descripcion': 'Sintetica', 'cargo': '10.00'}
+        with patch('pdfplumber.open') as abrir, \
+                patch('conciliacion.services.importador._pdf_rows_from_tables', return_value=[fila]) as tablas:
+            abrir.return_value.__enter__.return_value = Mock(pages=[vacia, textual])
+            resultado = _read_pdf_dataframe(b'pdf-sintetico')
+        self.assertEqual(resultado.to_dict('records'), [fila])
+        tablas.assert_called_once_with(textual, page_number=2)
+        textual.close.assert_called()
 
 
 class TestOCRLimites(unittest.TestCase):

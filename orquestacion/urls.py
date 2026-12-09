@@ -6,6 +6,7 @@ app_name = "orquestacion"
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
+    path("point-excel/", views.point_excel, name="point_excel"),
     path("chat/", chat_views.chat_home, name="chat_home"),
     path("chat/api/conversations/", chat_views.conversations_api, name="chat_conversations_api"),
     path('chat/api/conversations/<uuid:conversation_id>/messages/<uuid:message_id>/audio/',
