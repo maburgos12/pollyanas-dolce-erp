@@ -34,6 +34,12 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(result['limited'])
         self.assertEqual(result['depth'], 0)
 
+    def test_credential_is_not_displaced_by_newer_policies(self):
+        rows = [{'name':f'poliza Mauricio Burgos {i}.pdf','path':str(i),'modified':'2026'} for i in range(20)]
+        rows.append({'name':'credencial Mauricio.pdf','path':'credential','modified':'2025'})
+        result = service.select_candidates(rows, service.reader.parse_query('INE Mauricio Burgos'))
+        self.assertEqual([r['path'] for r in result['candidates']], ['credential'])
+
     def test_unexpected_listing_fails_closed(self):
         with self.assertRaises(RuntimeError):
             service.parse_listing('NT_STATUS_ACCESS_DENIED listing \\*', service.reader.ROOTS[0])

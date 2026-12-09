@@ -89,11 +89,14 @@ def parse_listing(text, root):
 
 
 def select_candidates(rows, query):
+    pattern = {'identity': r'credencial|identifica|\bine\b|\bife\b', 'fiscal': r'constancia|situaci.n|idcgenera|\bcsf\b|^sat', 'document': r'.'}[query['kind']]
+    scanned = len(rows)
+    rows = [r for r in rows if re.search(pattern, reader.normalize(r['name']))]
     direct = sorted(rows, key=lambda r: (sum(t in reader.normalize(r['name']) for t in query['terms']), r['modified']), reverse=True)
     direct = [r for r in direct if any(t in reader.normalize(r['name']) for t in query['terms'])][:8]
-    generic = sorted((r for r in rows if re.search(r'constancia|idcgenera|\bcsf\b', reader.normalize(r['name']))), key=lambda r: r['modified'], reverse=True)[:8]
+    generic = sorted((r for r in rows if not any(t in reader.normalize(r['name']) for t in query['terms'])), key=lambda r: r['modified'], reverse=True)[:8]
     selected = {r['path']: r for r in direct + (generic if query['kind'] == 'fiscal' else [])}
-    return {'candidates': list(selected.values()), 'candidate_count': len(rows), 'errors': 0, 'limited': True,
+    return {'candidates': list(selected.values()), 'candidate_count': len(rows), 'scanned': scanned, 'errors': 0, 'limited': True,
             'depth': 0, 'source_transport': 'vps_nas_smb',
             'scope': 'Solo PDF directamente en Downloads, OneDrive/Documentos y OneDrive/Escritorio; sin subcarpetas ni nube.'}
 
