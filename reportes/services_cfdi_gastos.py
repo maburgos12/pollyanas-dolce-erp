@@ -28,6 +28,40 @@ def validar_config(config):
     return dict(config)
 
 
+def _mismo_xml_fiscal(doc, texto_sat):
+    from lxml import etree
+
+    if not isinstance(texto_sat, str) or not 0 < len(texto_sat) <= 2 * 1024 * 1024:
+        return False
+    try:
+        datos = texto_sat.encode('utf-8')
+        if (len(datos) > 2 * 1024 * 1024 or b'<!DOCTYPE' in datos.upper()
+                or b'<!ENTITY' in datos.upper()):
+            return False
+        sat = etree.fromstring(datos, etree.XMLParser(
+            resolve_entities=False, no_network=True, recover=False))
+
+        def contenido(texto):
+            return texto if texto and texto.strip() else None
+
+        def arbol(elemento, raiz=False):
+            if not isinstance(elemento.tag, str):
+                raise ValueError
+            hijos = list(elemento)
+            if raiz:
+                addendas = [h for h in hijos if h.tag == '{http://www.sat.gob.mx/cfd/4}Addenda']
+                if len(addendas) > 1 or any(contenido(h.tail) for h in addendas):
+                    raise ValueError
+                hijos = [h for h in hijos if h not in addendas]
+            return (elemento.tag, sorted(elemento.attrib.items()), contenido(elemento.text),
+                    contenido(elemento.tail), [arbol(h) for h in hijos])
+
+        # SAT omite la Addenda del proveedor; sellos y todo el árbol fiscal siguen siendo exactos.
+        return arbol(doc, True) == arbol(sat, True)
+    except (etree.XMLSyntaxError, UnicodeEncodeError, ValueError):
+        return False
+
+
 def periodo_residuos(texto):
     if not isinstance(texto, str) or len(texto) > 100000:
         raise ErrorCfdiGasto('Texto de servicio ausente o excesivo.')
@@ -116,7 +150,7 @@ def reconocer_pasa(*, usuario, cfdi_id, xml, pdf, config, rfc_empresa):
             or b'<!DOCTYPE' in xml.upper() or b'<!ENTITY' in xml.upper()):
         raise ErrorCfdiGasto('XML de servicio inválido.')
     try:
-        xml_texto = xml.decode('utf-8-sig')
+        xml.decode('utf-8-sig')
         doc = etree.fromstring(xml, etree.XMLParser(resolve_entities=False, no_network=True, recover=False))
         ns = {'c': 'http://www.sat.gob.mx/cfd/4'}
         conceptos = doc.findall('c:Conceptos/c:Concepto', ns)
@@ -150,7 +184,7 @@ def reconocer_pasa(*, usuario, cfdi_id, xml, pdf, config, rfc_empresa):
                 or uuids != {cfdi.uuid.upper()}
                 or not all(re.search(r'(?<![A-Z0-9])' + re.escape(rfc) + r'(?![A-Z0-9])', texto, re.I)
                            for rfc in (cfdi.rfc_emisor, cfdi.rfc_receptor))
-                or not cfdi.xml_raw or xml_texto.strip() != cfdi.xml_raw.strip()):
+                or not _mismo_xml_fiscal(doc, cfdi.xml_raw)):
             raise ErrorCfdiGasto('XML, PDF y CFDI SAT no acreditan la misma identidad y empresa.')
         validar_cfdi_soporte(GastoOperativoMensual(monto=cfdi.total), cfdi)
         reglas = list(ReglaFuenteRubro.objects.select_for_update().filter(rubro=rubro, activa=True))

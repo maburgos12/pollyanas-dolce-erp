@@ -59,12 +59,13 @@ class ReconocerPasaTests(TestCase):
         self.uuid = '11111111-2222-4333-8444-555555555555'
         self.xml = f'''<cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" Version="4.0"
             Fecha="2026-01-03T10:00:00" Total="116.00" SubTotal="100.00" Moneda="MXN"
-            TipoDeComprobante="I" MetodoPago="PPD" FormaPago="99" CondicionesDePago="15 días">
+            TipoDeComprobante="I" MetodoPago="PPD" FormaPago="99" CondicionesDePago="15 días"
+            Sello="QA-SELLO" Certificado="QA-CERTIFICADO">
             <cfdi:Emisor Rfc="PAL940723AG1"/><cfdi:Receptor Rfc="GEF211230KR2"/>
             <cfdi:Conceptos><cfdi:Concepto ClaveProdServ="76121500" NoIdentificacion="RM00056"
                 Cantidad="1" Importe="100.00"/></cfdi:Conceptos>
             <cfdi:Complemento><tfd:TimbreFiscalDigital xmlns:tfd="http://www.sat.gob.mx/TimbreFiscalDigital"
-                UUID="{self.uuid}"/></cfdi:Complemento></cfdi:Comprobante>'''.encode()
+                UUID="{self.uuid}" SelloSAT="QA-SAT"/></cfdi:Complemento></cfdi:Comprobante>'''.encode()
         self.cfdi = CfdiDescargado.objects.create(uuid=self.uuid, rfc_emisor='PAL940723AG1',
             rfc_receptor='GEF211230KR2', subtotal=100, total=116, moneda='MXN', tipo_comprobante='I',
             tipo_cfdi='recibido', estatus='vigente', xml_raw=self.xml.decode(),
@@ -112,6 +113,57 @@ class ReconocerPasaTests(TestCase):
             with self.assertRaises(ValidationError):
                 self.reconocer()
         self.assertEqual(antes, (ObligacionGasto.objects.count(), GastoOperativoMensual.objects.count(), AuditLog.objects.count()))
+
+    def test_xml_proveedor_con_addenda_y_sat_sin_addenda_reconoce_una_sola_vez(self):
+        from lxml import etree
+        sat = etree.fromstring(self.xml, etree.XMLParser(remove_blank_text=True))
+        self.cfdi.xml_raw = '\ufeff' + etree.tostring(sat, encoding='unicode')
+        self.cfdi.save(update_fields=['xml_raw'])
+        proveedor = self.xml.replace(b'</cfdi:Comprobante>',
+            b'<cfdi:Addenda><qa:Contrato xmlns:qa="urn:qa" Codigo="QA-001"/></cfdi:Addenda></cfdi:Comprobante>')
+        proveedor = proveedor.replace(b'cfdi:', b'c:').replace(b'xmlns:cfdi=', b'xmlns:c=')
+        creado = self.reconocer(xml=proveedor)
+        self.assertTrue(creado['created'])
+        auditorias = AuditLog.objects.count()
+        for variante, xml in enumerate((proveedor, self.xml, b'\xef\xbb\xbf' + proveedor)):
+            with self.subTest(variante=variante):
+                self.assertEqual(self.reconocer(xml=xml), {**creado, 'created': False})
+                self.assertEqual(AuditLog.objects.count(), auditorias)
+        self.assertEqual(ObligacionGasto.objects.count(), 1)
+        self.assertEqual(GastoOperativoMensual.objects.count(), 1)
+        self.assertFalse(PagoObligacionGasto.objects.exists())
+
+    def test_xml_fiscal_distinto_no_crea_gastos_ni_auditorias(self):
+        antes = (ObligacionGasto.objects.count(), GastoOperativoMensual.objects.count(), AuditLog.objects.count())
+        cambios = [
+            (b'Importe="100.00"', b'Importe="101.00"'),
+            (b'Total="116.00"', b'Total="117.00"'),
+            (b'Sello="QA-SELLO"', b'Sello="OTRO"'),
+            (b'Certificado="QA-CERTIFICADO"', b'Certificado="OTRO"'),
+            (b'SelloSAT="QA-SAT"', b'SelloSAT="OTRO"'),
+            (self.uuid.encode(), b'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'),
+            (b'</cfdi:Comprobante>', b'<cfdi:Otro/></cfdi:Comprobante>'),
+            (b'</cfdi:Comprobante>', b'<Addenda xmlns="urn:otro"/></cfdi:Comprobante>'),
+            (b'</cfdi:Comprobante>', b'<cfdi:Addenda/><cfdi:Addenda/></cfdi:Comprobante>'),
+            (b'</cfdi:Comprobante>', b'<cfdi:Addenda/> texto </cfdi:Comprobante>'),
+            (b'<cfdi:Emisor ', b'contenido<cfdi:Emisor '),
+        ]
+        for original, reemplazo in cambios:
+            with self.subTest(cambio=reemplazo), self.assertRaises(ErrorCfdiGasto):
+                self.reconocer(xml=self.xml.replace(original, reemplazo))
+            self.assertEqual(antes, (ObligacionGasto.objects.count(), GastoOperativoMensual.objects.count(), AuditLog.objects.count()))
+
+    def test_xml_sat_invalido_entidades_o_excesivo_rechazado(self):
+        for raw in ('<corrupto>', '<!DOCTYPE x [<!ENTITY e "valor">]><x>&e;</x>',
+                    'x' * (2 * 1024 * 1024 + 1), '\ud800'):
+            with self.subTest(caso=raw[:20]), self.assertRaises(ErrorCfdiGasto):
+                # El caso Unicode inválido no puede almacenarse en PostgreSQL; usa el objeto ya bloqueado.
+                with patch('sat_client.models.CfdiDescargado.objects.select_for_update') as locked:
+                    locked.return_value.get.return_value = self.cfdi
+                    self.cfdi.xml_raw = raw
+                    self.reconocer()
+        self.assertFalse(ObligacionGasto.objects.exists())
+        self.assertFalse(GastoOperativoMensual.objects.exists())
 
     def test_pdf_otro_uuid_contrato_empresa_o_mes_rechazado(self):
         for texto in [self.texto.replace(self.uuid, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'),
