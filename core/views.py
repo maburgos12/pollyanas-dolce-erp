@@ -3236,7 +3236,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
         )
         ctx["daily_sales_snapshot"] = _dashboard_cached_value(
             runtime_cache=dashboard_runtime_cache,
-            section="daily-sales-snapshot",
+            section="daily-sales-snapshot-hours-v1",
             builder=_build_dashboard_daily_sales_snapshot,
             parts=(today_key,),
         )
