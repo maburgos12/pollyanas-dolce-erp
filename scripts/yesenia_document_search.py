@@ -4,6 +4,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -162,13 +163,20 @@ def remote(request):
     time.sleep(1)
     packet = base64.b64encode(json.dumps(request).encode()).decode()
     script = "$request=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + packet + "'))|ConvertFrom-Json\n" + REMOTE
-    # Fixed bootstrap avoids Windows' command-line limit; stdin is our own source.
-    bootstrap = '& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))'
-    encoded = base64.b64encode(bootstrap.encode('utf-16le')).decode()
-    proc = subprocess.run(['ssh', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oServerAliveInterval=10', '-oServerAliveCountMax=2', 'yesenia', 'powershell -NoProfile -NonInteractive -EncodedCommand ' + encoded], input=script.encode('ascii'), capture_output=True, timeout=55)
+    # Gzip avoids both Windows' command-line limit and its SSH stdin EOF handling.
+    packed = base64.b64encode(gzip.compress(script.encode('ascii'))).decode()
+    bootstrap = "& ([ScriptBlock]::Create([IO.StreamReader]::new([IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('" + packed + "')),[IO.Compression.CompressionMode]::Decompress)).ReadToEnd()))"
+    command = 'powershell -NoProfile -NonInteractive -Command "' + bootstrap + '"'
+    if len(command) > 7000:
+        raise ValueError('Solicitud demasiado larga para Windows')
+    for attempt in range(3):
+        proc = subprocess.run(['ssh', '-n', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oServerAliveInterval=10', '-oServerAliveCountMax=2', 'yesenia', command], capture_output=True, timeout=55)
+        if proc.returncode != 255 or b'cliente VPN en uso' not in proc.stderr or attempt == 2:
+            break
+        time.sleep(attempt + 1)
     if proc.returncode:
         error = proc.stderr.decode('utf-8', errors='replace')
-        reason = next((code for code in ('cloud_only', 'filesystem_link', 'outside_roots', 'invalid_file', 'search_limit') if code in error), 'ssh_read_failed')
+        reason = next((code for code in ('cloud_only', 'filesystem_link', 'outside_roots', 'invalid_file', 'search_limit') if code in error), 'vpn_busy' if 'cliente VPN en uso' in error else 'ssh_read_failed')
         raise RuntimeError(reason)
     if len(proc.stdout) > 12_000_000:
         raise ValueError('Respuesta demasiado grande')

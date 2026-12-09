@@ -64,8 +64,26 @@ class DocumentSearchTests(unittest.TestCase):
     def test_windows_command_line_stays_short_and_query_is_data(self):
         with patch.object(self.reader.time, 'sleep'), patch.object(self.reader.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'{}', b'')) as run:
             self.reader.remote({'action': 'list', 'terms': ['fonsma']})
-            self.assertLess(len(run.call_args.args[0][-1]), 2000)
-            self.assertIn('input', run.call_args.kwargs)
+            command = run.call_args.args[0][-1]
+            self.assertLess(len(command), 7000)
+            self.assertIn('GZipStream', command)
+            self.assertNotIn('ReadLine', command)
+            self.assertNotIn('input', run.call_args.kwargs)
+            self.assertNotIn('fonsma', command)
+
+    def test_waits_only_for_known_vpn_cleanup_contention(self):
+        busy = subprocess.CompletedProcess([], 255, b'', b'Yesenia: ya existe un cliente VPN en uso; espera a que termine.')
+        ok = subprocess.CompletedProcess([], 0, b'{}', b'')
+        with patch.object(self.reader.time, 'sleep'), patch.object(self.reader.subprocess, 'run', side_effect=[busy, ok]) as run:
+            self.assertEqual(self.reader.remote({'action': 'list'}), {})
+            self.assertEqual(run.call_count, 2)
+
+    def test_authentication_error_does_not_retry_or_switch_actor(self):
+        denied = subprocess.CompletedProcess([], 255, b'', b'Permission denied (publickey)')
+        with patch.object(self.reader.time, 'sleep'), patch.object(self.reader.subprocess, 'run', return_value=denied) as run:
+            with self.assertRaises(RuntimeError):
+                self.reader.remote({'action': 'list'})
+            self.assertEqual(run.call_count, 1)
 
     def test_does_not_overwrite_existing_output(self):
         with tempfile.TemporaryDirectory() as directory:
