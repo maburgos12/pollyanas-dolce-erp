@@ -22,7 +22,10 @@
 <section class="card" id="point-excel-jobs" aria-labelledby="point-jobs-title">
   <div class="card-header"><h2 id="point-jobs-title">Solicitudes y recibos</h2></div>
   <p>Actualiza esta página para consultar el avance. Si el ejecutor ya pudo guardar y el resultado es incierto, se bloquea otra publicación hasta revisar el recibo.</p>
-  <a class="btn btn-secondary" href="{% url 'orquestacion:point_excel' %}?request_id={{ request_id }}#point-excel-jobs">Actualizar estado</a>
+  <form method="get" action="{% url 'orquestacion:point_excel' %}#point-excel-jobs" aria-labelledby="point-jobs-title">
+    <input type="hidden" name="request_id" value="{{ request_id }}">
+    <button class="btn btn-secondary" type="submit">Actualizar estado</button>
+  </form>
   {% for job in jobs %}
   <article>
     <h3>Noviembre 2026 · {{ job.status_display }}</h3>
@@ -32,7 +35,7 @@
     {% if job.receipt.error %}<p>Motivo: {{ job.receipt.error }}</p>{% endif %}
     {% if job.receipt.totals %}
       <p>Venta Point: ${{ job.receipt.totals.point_amount }} · Venta Excel: ${{ job.receipt.totals.excel_amount }}</p>
-      <p>Piezas Point: {{ job.receipt.totals.point_quantity }} · Piezas Excel: {{ job.receipt.totals.excel_quantity }}</p>
+      <p>Unidades Point: {{ job.receipt.totals.point_quantity }} · Unidades Excel: {{ job.receipt.totals.excel_quantity }}</p>
       <details><summary>Ver recibo de verificación</summary>
         <dl><dt>Archivo verificado</dt><dd>{{ job.receipt.workbook_after_sha256 }}</dd><dt>Respaldo</dt><dd>{{ job.receipt.backup_sha256 }}</dd></dl>
         <div class="table-responsive"><table class="table"><caption>Cotejo por sucursal</caption><thead><tr><th scope="col">Sucursal</th><th scope="col">Point</th><th scope="col">Excel</th></tr></thead><tbody>

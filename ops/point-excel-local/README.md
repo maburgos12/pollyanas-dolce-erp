@@ -12,6 +12,10 @@ campo Venta. Los reportes oficiales son obtenidos por el ERP, con actor y permis
 vigentes; el Mac recibe datos verificados mediante SSH saliente con clave propia y
 comando forzado `point_excel_job`. No se reutiliza una clave administrativa.
 
+El ERP conserva los XLS bajo `raw_exports_dir/point_excel_jobs/UUID`, dentro del
+almacenamiento existente de exportaciones Point. Cada hoja debe identificar la
+misma sucursal y período; los encabezados repetidos entre hojas son válidos.
+
 ## Preparación e instalación
 
 La instalación requiere aprobación operativa y permisos Automation de macOS para
