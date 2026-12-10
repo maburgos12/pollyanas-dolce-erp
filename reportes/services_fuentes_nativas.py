@@ -76,7 +76,8 @@ LECTOR_GASTOS = "GASTOS_DOCUMENTADOS"
 LECTOR_VENTAS = "VENTAS_POS_PARTICION"
 LECTOR_NO_ADITIVO = "NO_ADITIVO"
 LECTOR_RETENCIONES = "CFDI_RETENCIONES_RUBROS"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES}
+LECTOR_COMISIONES = "COMISIONES_BANCARIAS"
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -122,6 +123,27 @@ def validar_contrato_fuente_erp(contrato) -> dict:
         raise ContratoInvalido("filtros debe ser un objeto.")
     if lector == LECTOR_NOMINA_CONCEPTOS:
         _validar_filtros_nomina_conceptos(filtros)
+    elif lector == LECTOR_COMISIONES:
+        claves = {'cuenta_id', 'cuenta_documento', 'rfc_empresa', 'grupo',
+                  'afiliaciones_sucursales', 'afiliaciones_ecommerce'}
+        if (set(filtros) != claves or type(filtros['cuenta_id']) is not int
+                or filtros['cuenta_id'] < 1 or not isinstance(filtros['grupo'], str)
+                or filtros['grupo'] not in {'CENTRAL', 'SUCURSALES'}
+                or not isinstance(filtros['cuenta_documento'], str)
+                or re.fullmatch(r'[0-9]{10,18}', filtros['cuenta_documento']) is None
+                or not isinstance(filtros['rfc_empresa'], str)
+                or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
+            raise ContratoInvalido('Comisiones requiere cuenta, RFC, grupo e identidades explícitas.')
+        conjuntos = []
+        for clave in ('afiliaciones_sucursales', 'afiliaciones_ecommerce'):
+            valores = filtros[clave]
+            if (not isinstance(valores, list) or not 1 <= len(valores) <= 50
+                    or any(not isinstance(v, str) or re.fullmatch(r'[0-9]{7}', v) is None for v in valores)
+                    or len(set(valores)) != len(valores)):
+                raise ContratoInvalido('Afiliaciones requiere identidades de siete dígitos distintas.')
+            conjuntos.append(set(valores))
+        if conjuntos[0] & conjuntos[1]:
+            raise ContratoInvalido('Una afiliación no puede ser sucursal y comercio electrónico.')
     elif lector == LECTOR_VENTAS:
         from .services_presupuesto_maestro import normalize_header_text
         if set(filtros) != {'grupo','complementos_nombres','separados_nombres'} or filtros['grupo'] not in {'POSTRES','COMPLEMENTOS'}:
@@ -457,6 +479,7 @@ def _corte_no_aditivo(linea, contrato):
 
 
 _LECTORES_CONTRATO = {
+    LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[0],
@@ -469,6 +492,7 @@ _LECTORES_CONTRATO = {
     LECTOR_RCV_PATRONAL: leer_rcv_patronal_contrato,
 }
 _REFERENCIAS_CONTRATO = {
+    LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[1],
@@ -485,6 +509,9 @@ _REFERENCIAS_CONTRATO = {
 def leer_corte_contrato(linea, contrato):
     """Importe y referencias del mismo corte SQL, sin firmar una segunda lectura."""
     contrato=validar_contrato_fuente_erp(contrato)
+    if contrato['lector'] == LECTOR_COMISIONES:
+        from .services_comisiones_bancarias import corte_comisiones
+        return corte_comisiones(linea, contrato)
     if contrato['lector'] == LECTOR_RETENCIONES:
         from .services_retenciones_cfdi import corte_retenciones
         return corte_retenciones(linea, contrato)
@@ -661,6 +688,7 @@ def estado_conexiones(periodo, version):
                 fuente, configurada = {'NOMINA_CONCEPTOS':'Nómina por conceptos',
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
+                    'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
                     'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
