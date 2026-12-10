@@ -401,7 +401,29 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             continue
         reparto_incompleto = False
         asignacion_mensualizada = False
-        if not candidatas and len(contratos) == 1:
+        reparto_alce = False
+        if any('cuenta_alce' in (r.filtros or {}) for r in candidatas):
+            from .services_reparto_alce import ALCE_RFC, asignaciones_alce, leer_montos_por_cuenta
+            try:
+                if (not gasto or gasto.es_estimado or inicio != periodo or fin != periodo
+                        or not gasto.cfdi_soporte_id or not referencia_cfdi
+                        or gasto.cfdi_soporte.rfc_emisor != ALCE_RFC):
+                    raise ValueError("Falta un CFDI de ALCE válido para un único mes de servicio.")
+                if (obligacion and obligacion.monto_reconocido != monto) or (
+                        GastoOperativoMensual.objects.filter(cfdi_soporte_id=gasto.cfdi_soporte_id)
+                        .exclude(pk=gasto.pk).exists()):
+                    raise ValueError("El CFDI de ALCE tiene un reconocimiento duplicado o no conciliado.")
+                cuentas = leer_montos_por_cuenta(
+                    gasto.cfdi_soporte.xml_raw, total_esperado=monto, periodo=periodo)
+                asignaciones = asignaciones_alce(cuentas, candidatas, monto)
+            except ValueError as exc:
+                _pendiente_destinos(resultado, fila, str(exc), candidatas)
+                continue
+            reparto_alce = True
+            vistas_reglas.update(r.pk for r in candidatas)
+            resultado.setdefault('rubros_alce_sin_cargo', set()).update(
+                r.rubro_id for r in candidatas if r.filtros['cuenta_alce'] not in cuentas)
+        elif not candidatas and len(contratos) == 1:
             contrato = contratos[0].gasto_recurrente
             fila.update(area=contrato.area.codigo, sucursal_id=contrato.rubro.sucursal_id or centro.sucursal_id)
             asignaciones = [(None, Decimal("100"), monto, fila["area"], fila["sucursal_id"])]
@@ -420,6 +442,8 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             salida = {**fila, "area": area, "sucursal_id": sucursal_id,
                       "regla_id": regla.pk if regla else None, "porcentaje": porcentaje,
                       "clave": f"{fila['clave']}:REGLA:{regla.pk if regla else 'CONTRATO'}"}
+            if reparto_alce:
+                salida.update(concepto=regla.rubro.concepto, cuenta_servicio_alce=regla.filtros['cuenta_alce'])
             if area == "produccion":
                 salida["sucursal_id"] = None
             elif area == "gastos-venta" and sucursal_id is None:
@@ -561,4 +585,6 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                      area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
                      monto=version.monto, inicio=periodo, fin=periodo)
         _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
+    if 'rubros_alce_sin_cargo' in resultado:
+        resultado['rubros_alce_sin_cargo'] = sorted(resultado['rubros_alce_sin_cargo'])
     return resultado

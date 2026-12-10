@@ -286,6 +286,17 @@ class PresupuestoRealConsolidacionService:
         if regla.tipo_fuente == ReglaFuenteRubro.FUENTE_GASTO_OPERATIVO:
             if not _vigente(regla, periodo):
                 return (Decimal("0"), False)
+            if 'cuenta_alce' in (regla.filtros or {}):
+                from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+                if 'gasto_alce' not in indices:
+                    indices['gasto_alce'] = leer_gastos_mensuales(periodo)
+                corte = indices['gasto_alce']
+                filas = [f for f in corte['filas'] if f.get('regla_id') == regla.pk]
+                if (any(f.get('regla_id') == regla.pk for f in corte['pendientes'])
+                        or not filas or any(f['estado'] != 'COMPLETO' for f in filas)):
+                    return Decimal('0'), False
+                return sum((f['monto_mensual'] for f in filas), Decimal('0')), True
             if regla.modo_asignacion == ReglaFuenteRubro.MODO_DISTRIBUCION:
                 return self._monto_gasto_distribuido(regla, periodo, indices)
             if "gasto" not in indices:
