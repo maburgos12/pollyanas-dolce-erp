@@ -51,6 +51,7 @@ Para módulos no listados, aplicar este archivo y las guías transversales sigui
 | Despliegue, migraciones o diagnóstico productivo | [Producción](docs/agents/deployment.md) |
 | UI, formularios, navegación, autenticación, PWA, móvil, diseño, branding, tienda online o marketing | [Validación UI](docs/agents/ui.md), [PRODUCT](PRODUCT.md) y [DESIGN_STACK](DESIGN_STACK.md) |
 | Capturar, importar o calcular datos compartidos | [Skill erp-data-reuse](.agents/skills/erp-data-reuse/SKILL.md) y [ficha de fuentes](docs/data-reuse/ficha-fuentes-template.md) |
+| Trabajar archivos o contratos que otra tarea abierta podría tocar, o un cambio que depende del orden de publicación | [Buzón de coordinación entre agentes](docs/agents/buzon-agentes.md) |
 | Tarea inscrita explícitamente en el piloto de fábrica | [Software factory](docs/software-factory.md) |
 
 Las guías son instrucciones obligatorias bajo su disparador, no lecturas de todas
