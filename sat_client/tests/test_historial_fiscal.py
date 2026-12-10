@@ -10,13 +10,13 @@ from sat_client.models import DocumentoFiscal, OperacionFiscal
 from sat_client.services.historial import importar_documento_fiscal
 
 
-def pdf_sintetico(operacion='10001', rfc='AAA010101AAA', periodo='Marzo', clase='acuse', tipo='Normal'):
+def pdf_sintetico(operacion='10001', rfc='AAA010101AAA', periodo='Marzo', clase='acuse', tipo='Normal', lineas_conceptos=()):
     out = BytesIO()
     c = canvas.Canvas(out, invariant=1)
     title = 'ACUSE DE RECIBO' if clase == 'acuse' else 'DECLARACIÓN DEL EJERCICIO'
     for n, line in enumerate([title, f'RFC: {rfc}', f'Tipo de declaración: {tipo}',
                               f'Período de la declaración: {periodo} Ejercicio: 2026',
-                              f'Número de operación: {operacion}', '20/04/2026 10:00']):
+                              f'Número de operación: {operacion}', '20/04/2026 10:00'] + list(lineas_conceptos)):
         c.drawString(50, 800 - n * 30, line)
     c.save()
     return out.getvalue()
@@ -164,10 +164,13 @@ class HistorialFiscalTests(TestCase):
                                   '20/04/2026 10:00', 'Concepto de pago 1: IVA retenciones']):
             c.drawString(50, 800-i*30, line)
         c.showPage()
-        c.drawString(50, 800, 'Cantidad a pagar: 23,129')
+        c.drawString(50, 800, 'Impuesto a cargo: 23,000')
+        c.drawString(50, 770, 'Recargos: 129')
+        c.drawString(50, 740, 'Cantidad a pagar: 23,129')
         c.save()
         doc, _ = self.importar(out.getvalue())
-        self.assertEqual(doc.conceptos, [{'concepto': 'IVA retenciones', 'por_pagar': '23129'}])
+        self.assertEqual(doc.conceptos, [{'concepto': 'IVA retenciones', 'por_pagar': '23129',
+                                        'impuesto_a_cargo': '23000', 'recargos': '129'}])
 
     def test_complementaria_conserva_normal_y_lote_revierte_conflicto(self):
         import hashlib
@@ -198,3 +201,49 @@ class HistorialFiscalTests(TestCase):
                              usuario_id=self.dg.pk, apply=True, stdout=StringIO())
             self.assertEqual(OperacionFiscal.objects.count(), 2)
             self.assertEqual(DocumentoFiscal.objects.count(), 2)
+
+    def test_desglose_por_concepto_no_confunde_total_con_impuesto(self):
+        pdf = pdf_sintetico(lineas_conceptos=[
+            'Concepto de pago 1: ISR personas morales', 'Impuesto a cargo: 1,000.00',
+            'Parte actualizada: 0.00', 'Cantidad a pagar: 1,000.00',
+            'Concepto de pago 2: IVA', 'Cantidad a cargo: 205.00',
+            'Recargos: 5.00', 'Cantidad a pagar: 205.00'])
+        doc, _ = self.importar(pdf)
+        self.assertEqual(doc.conceptos, [
+            {'concepto': 'ISR personas morales', 'por_pagar': '1000.00',
+             'impuesto_a_cargo': '1000.00', 'parte_actualizada': '0.00'},
+            {'concepto': 'IVA', 'por_pagar': '205.00', 'recargos': '5.00'}])
+        self.assertIsNone(doc.importe_pagado)
+        self.assertIsNone(doc.fecha_pago)
+
+    def test_desglose_ausente_no_equivale_a_cero_y_pago_no_es_devengo(self):
+        doc, _ = self.importar(pdf_sintetico(lineas_conceptos=[
+            'Concepto de pago 1: ISR personas morales', 'Cantidad a pagar: 500']))
+        self.assertEqual(doc.conceptos, [{'concepto': 'ISR personas morales', 'por_pagar': '500'}])
+        self.assertIsNone(doc.importe_pagado)
+
+    def test_desglose_ambiguo_rechaza_el_documento_sin_escrituras(self):
+        for campos in [
+            ['Recargos: 5.00', 'Recargos: 5.00'],
+            ['Recargos: -5.00'], ['Parte actualizada: 1,23.00'],
+            ['Impuesto a cargo: 100.00X'], ['Recargos: 1.234'],
+        ]:
+            pdf = pdf_sintetico(lineas_conceptos=[
+                'Concepto de pago 1: ISR personas morales', *campos, 'Cantidad a pagar: 100'])
+            with self.subTest(campos=campos), self.assertRaises(ValidationError):
+                self.importar(pdf)
+        self.assertEqual(OperacionFiscal.objects.count(), 0)
+        self.assertEqual(DocumentoFiscal.objects.count(), 0)
+
+    def test_normal_y_complementaria_conservan_componentes_sin_sumarse(self):
+        normal, _ = self.importar(pdf_sintetico(lineas_conceptos=[
+            'Concepto de pago 1: ISR personas morales', 'Recargos: 10', 'Cantidad a pagar: 110']))
+        complementaria, _ = self.importar(pdf_sintetico(operacion='20002', tipo='Complementaria',
+            lineas_conceptos=['Concepto de pago 1: ISR personas morales',
+                'A cargo: 50.00', 'Recargos: 0.00', 'Cantidad a pagar: 50.00']),
+            numero_operacion='20002', tipo_declaracion='Complementaria')
+        self.assertNotEqual(normal.operacion_id, complementaria.operacion_id)
+        self.assertEqual(normal.conceptos[0]['recargos'], '10')
+        self.assertEqual(complementaria.conceptos[0]['recargos'], '0.00')
+        self.assertEqual(complementaria.conceptos[0]['impuesto_a_cargo'], '50.00')
+        self.assertEqual(DocumentoFiscal.objects.count(), 2)
