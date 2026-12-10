@@ -124,3 +124,13 @@ Cada entrada lleva:
 - **Qué espera del otro**: nada para los archivos nuevos. Los cambios previos de retenciones #1900 ya están integrados en la base de esta continuidad; se preservan. No se edita el importador ni el worktree de #1218, cuyo parser pendiente se consultó como contexto.
 - **Orden de publicación**: #1907 ya publicado sobre #1900/#1904 y fiscal #1901. Publicar la corrección tras revisión y CI vigentes, sin repetir los enlaces aplicados. La aplicación de fuentes exige controles y datos del mes, sin presumir que la cobertura bancaria es completa.
 - **Estado**: abierto; evidencia privada en `rentabilidad-erp-nas-completa-20261208/BANCOS-1839-1879-10DIC`. Octubre original escaneado fuera del límite del importador; no se amplía ni se genera otra captura para eludirlo.
+
+### 2026-12-10 — BBVA documental sin servicio Syncfy (America/Mazatlan)
+
+- **Quién**: Codex/Claude Code, `codex/ingesta-bbva-documental`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Archivos reclamados**: `orquestacion/services/ingesta_financiera.py`, nuevo `orquestacion/services/identidad_bbva.py`, nuevo `orquestacion/tests_identidad_bbva.py`.
+- **Qué entrega**: identidad estricta para encabezado PDF BBVA original. Reutiliza cuentas/movimientos documentales existentes, sin llamar servicio Syncfy ni borrar historia.
+- **Autorización**: Mauricio confirma estados de cuenta de carpetas/correos como fuente y permite retirar dependencia del servicio Syncfy; continúa ajuste acotado BBVA y posterior ingesta nativa de octubre.
+- **Qué espera del otro**: conservar estos archivos durante la implementación; nada adicional.
+- **Orden**: pruebas, revisión, CI y publicación antes de catálogo/ingesta; después plan nativo aprobado por recibo y verificación de 33 movimientos sin duplicación. Capital/interés separados; no afecta reales2027.
+- **Estado**: en curso.
