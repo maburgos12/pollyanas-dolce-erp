@@ -61,6 +61,7 @@ from conciliacion.services.importador import (
 )
 from orquestacion.models import AgentDefinition, AgentTask, OrchestrationRun
 from orquestacion.services import local_router
+from orquestacion.services.identidad_bbva import validar_identidad_bbva_maestra_pyme
 from sat_client.models import CfdiDescargado
 from sat_client.services.base import SatServiceError
 from sat_client.services.descarga import parse_cfdi_xml
@@ -489,6 +490,14 @@ def _validar_identidad_bancaria(cuenta, fuente, datos, nombre, *, propia=None, p
                 texto = pdf.pages[0].extract_text() or ''
         except Exception as exc:
             raise IngestaFinancieraError('No se pudo comprobar la identidad del encabezado bancario.') from exc
+        if cuenta.banco == 'bbva':
+            try:
+                reconocido = validar_identidad_bbva_maestra_pyme(
+                    texto, cuenta=cuenta, propia=propia, rfc_fuente=fuente.rfc_empresa)
+            except ValueError as exc:
+                raise IngestaFinancieraError(f'Identidad BBVA inválida: {exc}') from exc
+            if reconocido:
+                return
         lineas = [normalizar(s) for s in texto.splitlines() if s.strip()][:60]
         cabecera = []
         for linea in lineas:
