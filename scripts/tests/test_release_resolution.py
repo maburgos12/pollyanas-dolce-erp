@@ -42,6 +42,7 @@ class ResolutionTests(unittest.TestCase):
                    'merged': True, 'merge_commit_sha': OLD}
         self.parents = [BASE, HEAD]
         self.tree = TREE
+        self.head_tree = TREE
         self.compare_status = None
         self.production = patch.object(c, 'production_sha', return_value=LIVE)
         self.production.start(); self.addCleanup(self.production.stop)
@@ -54,7 +55,7 @@ class ResolutionTests(unittest.TestCase):
         if '/pulls/' in path: return copy.deepcopy(self.pr)
         if path.endswith('/git/commits/' + OLD):
             return {'parents': [{'sha': p} for p in self.parents], 'tree': {'sha': self.tree}}
-        if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': TREE}}
+        if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': self.head_tree}}
         if '/compare/' in path:
             older, newer = path.split('/compare/')[1].split('...')
             status = self.compare_status or ('identical' if older == newer else 'ahead')
@@ -93,6 +94,13 @@ class ResolutionTests(unittest.TestCase):
     def test_squash_merge_rejects_malformed_tree_sha(self):
         self.parents = [BASE]
         self.tree = 'not-a-sha'
+        with self.assertRaisesRegex(ValueError, 'historical_merge_shape_changed'):
+            self.resolve()
+        self.assertFalse(self.path.exists())
+
+    def test_squash_merge_rejects_malformed_head_tree_sha(self):
+        self.parents = [BASE]
+        self.head_tree = 'not-a-sha'
         with self.assertRaisesRegex(ValueError, 'historical_merge_shape_changed'):
             self.resolve()
         self.assertFalse(self.path.exists())

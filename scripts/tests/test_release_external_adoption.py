@@ -36,6 +36,7 @@ class ExternalAdoptionTests(unittest.TestCase):
         self.active = False
         self.merge_parents = [BASE, HEAD]
         self.merge_tree = TREE
+        self.head_tree = TREE
         self.path = self.ledger.directory / 'supervision/resolutions' / ('external-' + LIVE + '.json')
         self.number = 0
 
@@ -48,7 +49,7 @@ class ExternalAdoptionTests(unittest.TestCase):
                     'base': {'sha': BASE, 'repo': {'full_name': r.canonical.REPO}}}
         if path.endswith('/git/commits/' + LIVE):
             return {'parents': [{'sha': p} for p in self.merge_parents], 'tree': {'sha': self.merge_tree}}
-        if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': TREE}}
+        if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': self.head_tree}}
         if '/compare/' in path:
             older, newer = path.split('/compare/')[1].split('...')
             return {'status': 'ahead', 'ahead_by': 1, 'behind_by': 0,
@@ -82,6 +83,12 @@ class ExternalAdoptionTests(unittest.TestCase):
         self.assertTrue(r.external_publication_verified(LIVE, self.api, self.ledger))
         self.merge_tree = NEXT
         with self.assertRaises(ValueError): r.external_publication_verified(LIVE, self.api, self.ledger)
+
+    def test_squash_merge_rejects_malformed_head_tree_sha(self):
+        self.merge_parents = [BASE]
+        self.head_tree = 'not-a-sha'
+        with self.assertRaises(ValueError): self.adopt()
+        self.assertFalse(self.path.exists())
 
     def test_missing_authorization_runtime_receipts_or_anchor_rejected(self):
         for change in ('authorization', 'runtime', 'receipts', 'anchor'):
