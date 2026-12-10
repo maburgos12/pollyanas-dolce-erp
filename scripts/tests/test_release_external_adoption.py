@@ -90,6 +90,17 @@ class ExternalAdoptionTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.adopt()
         self.assertFalse(self.path.exists())
 
+    def test_squash_merge_rejects_malformed_merge_tree_sha(self):
+        self.merge_parents = [BASE]
+        self.merge_tree = 'not-a-sha'
+        with self.assertRaises(ValueError): self.adopt()
+        self.assertFalse(self.path.exists())
+
+    def test_squash_merge_rejects_wrong_parent(self):
+        self.merge_parents = [NEXT]
+        with self.assertRaises(ValueError): self.adopt()
+        self.assertFalse(self.path.exists())
+
     def test_missing_authorization_runtime_receipts_or_anchor_rejected(self):
         for change in ('authorization', 'runtime', 'receipts', 'anchor'):
             with self.subTest(change=change):
