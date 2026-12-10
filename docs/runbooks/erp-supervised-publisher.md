@@ -87,7 +87,10 @@ Los registros antiguos `uncertain` no se eliminan ni se convierten artificialmen
 en `published`. Si requieren conciliación, el operador añade explícitamente
 `--reconcile-uncertain NONCE_HISTORICO` por registro al comando anterior. Exige
 la publicación nueva aprobada y comprobada, el estado real del PR histórico y,
-si hubo merge, padres, árbol y ascendencia. Guarda un certificado privado separado:
+si hubo merge, padres, árbol y ascendencia. Acepta un merge de dos padres
+`[base, head]` o un squash de un padre `[base]`, siempre que el árbol completo sea
+idéntico al de `head`; otros formatos permanecen bloqueados. Guarda un certificado
+privado separado:
 `no_merge_verified` o `superseded_verified`. Esto no acredita retrospectivamente
 un despliegue antiguo ni permite volver a ejecutarlo. Una fila `executing` nunca
 se exime con este mecanismo. Cada ciclo valida que el certificado siga vinculado
@@ -121,8 +124,9 @@ retrospectiva ficticia del despliegue original.
 
 El procedimiento toma los candados de despliegue y publicador, exige servicio
 inactivo y runtime comprobado por el verificador existente, compara GitHub main,
-PR mergeado, padres/árbol y ascendencia desde una publicación canónica. Revalida
-evidencia, ancla, servicio y candados antes de escribir un recibo exclusivo0600
+PR mergeado, padres/árbol (merge o squash exacto) y ascendencia desde una
+publicación canónica. Revalida evidencia, ancla, servicio y candados antes de
+escribir un recibo exclusivo0600
 `supervision/resolutions/external-SHA.json`, con journal durable. No modifica
 decisiones, certificados históricos, permisos de consumidores ni servicios.
 El lector exige además `external-commit-SHA.json`, ligado al hash del recibo y
