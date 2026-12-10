@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+import re
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -273,6 +274,10 @@ class ImportadorBancarioTests(TestCase):
                     "Estado de Cuenta",
                     "MAESTRA PYME BBVA",
                     "Periodo DEL 01/05/2026 AL 31/05/2026",
+                    "Saldo de Liquidación Inicial 6,160.46",
+                    "Depósitos / Abonos (+) 2 4,000.27",
+                    "Retiros / Cargos (-) 1 250.00",
+                    "Saldo Final (+) 9,910.73",
                     "Detalle de Movimientos Realizados",
                     "FECHA SALDO",
                     "OPER LIQ COD. DESCRIPCIÓN REFERENCIA CARGOS ABONOS OPERACIÓN LIQUIDACIÓN",
@@ -312,6 +317,10 @@ class ImportadorBancarioTests(TestCase):
                     "Estado de Cuenta",
                     "MAESTRA PYME BBVA",
                     "Periodo DEL 01/06/2026 AL 30/06/2026",
+                    "Saldo de Liquidación Inicial 1,000.00",
+                    "Depósitos / Abonos (+) 2 150,335.00",
+                    "Retiros / Cargos (-) 2 8,777.85",
+                    "Saldo Final (+) 142,557.15",
                     "Detalle de Movimientos Realizados",
                     "FECHA SALDO",
                     "OPER LIQ COD. DESCRIPCIÓN REFERENCIA CARGOS ABONOS OPERACIÓN LIQUIDACIÓN",
@@ -323,7 +332,7 @@ class ImportadorBancarioTests(TestCase):
                     "Ref. TDC",
                     "14/JUN 16/JUN T17 SPEI ENVIADO BANCOPPEL 6,457.85 3,030.91 -287,559.68",
                     "Ref. NOMINA",
-                ]
+                ], bbva_n06_column="abono"
             ),
             content_type="application/pdf",
         )
@@ -338,6 +347,35 @@ class ImportadorBancarioTests(TestCase):
         negativo = [m for m in preview.movimientos if m.monto == Decimal("6457.85")]
         self.assertEqual(len(negativo), 1)
         self.assertEqual(negativo[0].tipo, MovimientoBancario.TIPO_CARGO)
+
+    def test_generar_preview_n06_cargo_por_columna_y_control_original(self):
+        lines = ['Estado de Cuenta', 'MAESTRA PYME BBVA',
+                 'Periodo DEL 01/10/2026 AL 31/10/2026',
+                 'Saldo de Liquidación Inicial 10,000.00',
+                 'Depósitos / Abonos (+) 0 0.00',
+                 'Retiros / Cargos (-) 1 4,844.71',
+                 'Saldo Final (+) 5,155.29', 'Detalle de Movimientos Realizados',
+                 'OPER LIQ COD. DESCRIPCIÓN REFERENCIA CARGOS ABONOS OPERACIÓN LIQUIDACIÓN',
+                 '26/OCT 26/OCT N06 PAGO CUENTA DE TERCERO 4,844.71 5,155.29 5,155.29']
+        raw = _minimal_text_pdf(lines, bbva_n06_column='cargo')
+        preview = generar_preview(cuenta=self.cuenta, uploaded_file=SimpleUploadedFile('bbva.pdf', raw))
+        self.assertEqual(len(preview.movimientos), 1)
+        self.assertEqual(preview.movimientos[0].tipo, MovimientoBancario.TIPO_CARGO)
+        self.assertEqual(preview.movimientos[0].monto, Decimal('4844.71'))
+        self.assertEqual(preview.errores, [])
+        invalid_variants = [lines[:5] + ['Retiros / Cargos (-) 1 4,844.70'] + lines[6:],
+                            lines[:4] + ['Depósitos / Abonos (+) 1 4,844.71'] + lines[5:],
+                            [l for l in lines if not l.startswith('Saldo Final')]]
+        for bad in invalid_variants:
+            with self.subTest(control=bad), self.assertRaises(ImportacionBancariaError):
+                generar_preview(cuenta=self.cuenta, uploaded_file=SimpleUploadedFile(
+                    'bbva.pdf', _minimal_text_pdf(bad, bbva_n06_column='cargo')))
+
+    def test_bbva_reconocido_incompleto_no_usa_parser_generico(self):
+        with self.assertRaises(ImportacionBancariaError):
+            generar_preview(cuenta=self.cuenta, uploaded_file=SimpleUploadedFile('bbva.pdf',
+                _minimal_text_pdf(['Estado de Cuenta', 'MAESTRA PYME BBVA',
+                                   '09/06/2026 SPEI RECIBIDO REF ABC123 1,500.50 2,000.00'])))
 
     def test_generar_preview_reads_american_express_pdf_statement(self):
         amex, _ = CuentaBancaria.objects.update_or_create(
@@ -529,22 +567,31 @@ class ImportadorBancarioTests(TestCase):
         self.assertEqual(movimiento.extra_raw["source"], ImportacionBancaria.FUENTE_MANUAL_CSV)
 
 
-def _minimal_text_pdf(lines: list[str]) -> bytes:
+def _minimal_text_pdf(lines: list[str], *, bbva_n06_column: str | None = None) -> bytes:
     def escape(value: str) -> str:
         return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
-    text_commands = ["BT", "/F1 10 Tf", "50 760 Td"]
+    text_commands = ["BT", "/F1 10 Tf"]
     for index, line in enumerate(lines):
-        if index:
-            text_commands.append("0 -16 Td")
-        text_commands.append(f"({escape(line)}) Tj")
+        y = 760 - 16 * index
+        pieces = [(50, line)]
+        if bbva_n06_column and line.startswith('OPER LIQ COD.'):
+            pieces = [(10, 'OPER LIQ COD. DESCRIPCIÓN REFERENCIA'), (377, 'CARGOS'),
+                      (434, 'ABONOS'), (485, 'OPERACIÓN'), (548, 'LIQUIDACIÓN')]
+        elif bbva_n06_column and ' N06 ' in line:
+            match = re.fullmatch(r'(.*?N06.*?) ([0-9,.]+) ([0-9,.]+) ([-0-9,.]+)', line)
+            assert match
+            pieces = [(10, match[1]), (377 if bbva_n06_column == 'cargo' else 434, match[2]),
+                      (485, match[3]), (548, match[4])]
+        for x, text in pieces:
+            text_commands.append(f'1 0 0 1 {x} {y} Tm ({escape(text)}) Tj')
     text_commands.append("ET")
     stream = "\n".join(text_commands).encode("latin-1")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"\nendstream",
     ]
     pdf = bytearray(b"%PDF-1.4\n")
