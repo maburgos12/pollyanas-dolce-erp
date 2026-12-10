@@ -144,6 +144,28 @@ def ancestor(api, older, newer):
             'resolution_compare_inconsistent')
 
 
+def exact_merge_tree(commit, candidate, base, head):
+    """Accept GitHub merge or squash only when its complete tree is the PR head."""
+    parents = commit.get('parents')
+    if not isinstance(parents, list):
+        return False
+    parent_shas = []
+    for parent in parents:
+        if not isinstance(parent, dict) or not isinstance(parent.get('sha'), str):
+            return False
+        parent_shas.append(parent['sha'])
+    merge_tree = commit.get('tree')
+    candidate_tree = candidate.get('tree')
+    if not isinstance(merge_tree, dict) or not isinstance(candidate_tree, dict):
+        return False
+    merge_tree_sha = merge_tree.get('sha')
+    candidate_tree_sha = candidate_tree.get('sha')
+    return (parent_shas in ([base, head], [base])
+            and isinstance(merge_tree_sha, str) and canonical.SHA.fullmatch(merge_tree_sha)
+            and isinstance(candidate_tree_sha, str) and canonical.SHA.fullmatch(candidate_tree_sha)
+            and merge_tree_sha == candidate_tree_sha)
+
+
 def resolve_legacy(nonce, current_nonce, api, ledger, *, runtime_verify, production=canonical.production_sha):
     """Operator-only, under worker+deploy locks; no mutation of canonical rows."""
     require(nonce != current_nonce, 'distinct_current_publication_required')
@@ -168,8 +190,8 @@ def resolve_legacy(nonce, current_nonce, api, ledger, *, runtime_verify, product
         require(pr['merged'] is True and pr['merge_commit_sha'] == old['release_sha'], 'historical_merge_changed')
         commit = api('GET', canonical.PREFIX + '/git/commits/' + old['release_sha'])
         candidate = api('GET', canonical.PREFIX + '/git/commits/' + old['head_sha'])
-        require([p['sha'] for p in commit['parents']] == [old['base_sha'], old['head_sha']]
-                and commit['tree']['sha'] == candidate['tree']['sha'], 'historical_merge_shape_changed')
+        require(exact_merge_tree(commit, candidate, old['base_sha'], old['head_sha']),
+                'historical_merge_shape_changed')
         ancestor(api, old['release_sha'], release)
         outcome = 'superseded_verified'
     runtime_receipt = runtime_verify(release)
@@ -296,8 +318,7 @@ def _external_git(evidence, anchor, api):
             and pr['base']['repo']['full_name'] == canonical.REPO, 'external_pr_changed')
     merge = api('GET', canonical.PREFIX + '/git/commits/' + release)
     head = api('GET', canonical.PREFIX + '/git/commits/' + evidence['head'])
-    require([p['sha'] for p in merge['parents']] == [evidence['base'], evidence['head']]
-            and merge['tree']['sha'] == head['tree']['sha'], 'external_merge_changed')
+    require(exact_merge_tree(merge, head, evidence['base'], evidence['head']), 'external_merge_changed')
     ancestor(api, anchor['release_sha'], release)
 
 
