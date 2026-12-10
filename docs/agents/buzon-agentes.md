@@ -78,3 +78,20 @@ Cada entrada lleva:
   no se cambió. Decidir juntos al cerrar la etapa integral.
 - **Estado**: abierto. Pendiente la verificación conjunta de la marca «Parcial» y
   una prueba con datos productivos; ninguno de los dos la da por hecha.
+
+### 2026-12-10 09:33 — Continuidad del desglose fiscal #1901 (America/Mazatlan)
+
+- **Quién**: Codex, `codex/sat-desglose-fiscal-continuidad`, chat
+  `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad de
+  `rentabilidad-desglose-fiscal` y del chat `01a24dd6-b53c-7bf3-80b9-04b440092746`.
+- **Archivos reclamados**: `sat_client/services/historial.py` y
+  `sat_client/tests/test_historial_fiscal.py`.
+- **Qué entregó**: PR #1901 existente; actualización de base en curso. Conserva
+  el cambio de `5ffd6c5f` y los acuses ya cotejados, sin nuevas capturas.
+- **Qué espera del otro**: nada; el checkout anterior queda de sólo lectura y
+  su tarea fue entregada a esta continuidad con el mismo responsable.
+- **Orden de publicación**: ALCE #1905 ya publicado y partida 1831 verificada.
+  Desplegar el parser fiscal tras CI vigente; después verificar componentes en
+  el lector real antes de conectar recargos. Conservar principal, actualización,
+  recargos y pagos como conceptos distintos; no convertir provisiones en pagos.
+- **Estado**: abierto; pendiente validación, publicación y verificación fiscal.

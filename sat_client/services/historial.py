@@ -84,6 +84,16 @@ def validar_documento_fiscal(*, contenido, datos):
                 match = re.search(pattern, block[2], re.I)
                 if match:
                     fields[key] = match[1].replace(',', '')
+            importe = r'((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)'
+            for key, label in [('impuesto_a_cargo', r'Impuesto a cargo|A cargo'),
+                               ('parte_actualizada', 'Parte actualizada'), ('recargos', 'Recargos')]:
+                etiqueta = rf'(?m)^[ \t]*(?:{label})[ \t]*:'
+                etiquetas = re.findall(etiqueta, block[2], re.I)
+                valores = re.findall(etiqueta + rf'\s*{importe}[ \t]*$', block[2], re.I)
+                if len(etiquetas) != len(valores) or len(valores) > 1:
+                    raise ValidationError('El desglose fiscal contiene importes ambiguos; revisar el documento.')
+                if valores:
+                    fields[key] = valores[0].replace(',', '')
             if 'por_pagar' not in fields:
                 raise ValidationError('No se pudo extraer completo el importe por concepto; revisar el PDF antes de incorporarlo.')
             conceptos.append(fields)
