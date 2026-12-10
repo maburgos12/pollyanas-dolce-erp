@@ -51,7 +51,9 @@ def _control_cfdi(cfdi, periodo, filtros):
         if not conceptos:
             raise ValueError('Sin conceptos')
         # Intereses de crédito se conservan en su fuente, fuera de comisiones.
-        if all((c.get('Descripcion') or '').upper().startswith('INTERESES') for c in conceptos):
+        if all(re.fullmatch(
+                r'(?:Total Intereses|Intereses Devengados) de la linea de credito [0-9]{10}',
+                c.get('Descripcion') or '', flags=re.IGNORECASE) for c in conceptos):
             return None
         for c in conceptos:
             descripcion = c.get('Descripcion', '')

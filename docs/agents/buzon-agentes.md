@@ -101,7 +101,7 @@ Cada entrada lleva:
 
 - **Quién**: Codex, `codex/reportes-comisiones-bancarias`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad autorizada de Implementación ERP.
 - **Archivos reclamados**: `reportes/services_comisiones_bancarias.py`, `reportes/tests_comisiones_bancarias.py`, `reportes/services_fuentes_nativas.py`, `reportes/services_presupuesto_nativo.py`.
-- **Qué entregó**: en curso; lector de movimientos/CFDI existentes para separar cuenta y comercio electrónico de terminales físicas; presupuesto y ponderadores no son reales.
+- **Qué entregó**: #1907 publicado y enlaces de 1839/1879 verificados. La comprobación productiva posterior detectó que los CFDI puros «Total Intereses de la linea de credito» bloqueaban comisiones; corrección acotada en los dos archivos bancarios, con regresión y controles de facturas mixtas e identidad SAT.
 - **Qué espera del otro**: nada para los archivos nuevos. Los cambios previos de retenciones #1900 ya están integrados en la base de esta continuidad; se preservan. No se edita el importador ni el worktree de #1218, cuyo parser pendiente se consultó como contexto.
-- **Orden de publicación**: #1900/#1904 y fiscal #1901 ya integrados; lector nuevo tras pruebas y CI vigentes. La aplicación de fuentes exige controles y datos del mes, sin presumir que la cobertura bancaria es completa.
+- **Orden de publicación**: #1907 ya publicado sobre #1900/#1904 y fiscal #1901. Publicar la corrección tras revisión y CI vigentes, sin repetir los enlaces aplicados. La aplicación de fuentes exige controles y datos del mes, sin presumir que la cobertura bancaria es completa.
 - **Estado**: abierto; evidencia privada en `rentabilidad-erp-nas-completa-20261208/BANCOS-1839-1879-10DIC`. Octubre original escaneado fuera del límite del importador; no se amplía ni se genera otra captura para eludirlo.
