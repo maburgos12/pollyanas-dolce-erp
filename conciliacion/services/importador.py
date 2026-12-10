@@ -18,6 +18,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from conciliacion.models import CfdiSucursalResolucion, ImportacionBancaria
+from conciliacion.services.bbva_control_documental import (
+    ControlDocumentalError,
+    extraer_control_bbva_maestra,
+    importe_a_decimal,
+    resolver_direccion_n06,
+    verificar_control_bbva_maestra,
+)
 from conciliacion.services.reglas_fiscales import (
     matriz_reglas_conciliacion,
     es_reversion_comprobada,
@@ -74,10 +81,12 @@ PDF_MONTH_ABBR = {
     "NOV": 11,
     "DEC": 12,
 }
-# BS3 = disposicion de plan de pagos fijos (credito depositado en cuenta);
-# N06 = pago recibido de cuenta de tercero. Ambos confirmados como abono contra
-# los totales de control de estados de cuenta reales (feb/jun 2026).
-BBVA_ABONO_CODES = {"T20", "W02", "Y45", "BS3", "N06"}
+# BS3 = disposicion de plan de pagos fijos (credito depositado en cuenta),
+# confirmado como abono contra los totales de control de estados de cuenta
+# reales (feb/jun 2026). N06 ("pago cuenta de tercero") aparece como cargo o
+# como abono según el estado de cuenta: se resuelve por posición de columna
+# en bbva_control_documental.resolver_direccion_n06, no por constante fija.
+BBVA_ABONO_CODES = {"T20", "W02", "Y45", "BS3"}
 # P12 = pago de tarjeta de credito hecho desde la cuenta (retiro; abr 2026).
 BBVA_CARGO_CODES = {"P12", "P14", "R01", "R15", "S39", "S40", "T17"}
 
@@ -1369,13 +1378,16 @@ def _read_pdf_dataframe(content: bytes) -> pd.DataFrame:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
             pages_text = []
             pages_with_chars = []
+            pages_words = []
             for page in pdf.pages:
                 try:
                     pages_text.append(page.extract_text(x_tolerance=1, y_tolerance=3) or "")
                     pages_with_chars.append(bool(page.chars))
+                    pages_words.append((page.extract_words(x_tolerance=1, y_tolerance=3) or [])
+                                       if any('MAESTRA PYME BBVA' in t for t in pages_text) else [])
                 finally:
                     page.close()
-            rows.extend(_pdf_rows_from_bbva_maestra(pages_text))
+            rows.extend(_pdf_rows_from_bbva_maestra(pages_text, pages_words))
             rows.extend(_pdf_rows_from_amex_business(pages_text))
             if rows:
                 return pd.DataFrame(rows)
@@ -1388,6 +1400,8 @@ def _read_pdf_dataframe(content: bytes) -> pd.DataFrame:
                     rows.extend(_pdf_rows_from_text(pages_text[page_number - 1], page_number=page_number))
                 finally:
                     page.close()
+    except ControlDocumentalError as exc:
+        raise ImportacionBancariaError(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise ImportacionBancariaError("No se pudo leer el PDF del estado de cuenta.") from exc
 
@@ -1399,11 +1413,16 @@ def _read_pdf_dataframe(content: bytes) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _pdf_rows_from_bbva_maestra(pages_text: list[str]) -> list[dict[str, Any]]:
+def _pdf_rows_from_bbva_maestra(
+    pages_text: list[str], pages_words: list[list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
     full_text = "\n".join(pages_text)
-    if "MAESTRA PYME BBVA" not in full_text or "DETALLE DE MOVIMIENTOS" not in _normalize_text(full_text):
+    if "MAESTRA PYME BBVA" not in full_text:
         return []
+    if 'DETALLE DE MOVIMIENTOS' not in _normalize_text(full_text):
+        raise ControlDocumentalError('Falta el detalle del estado de cuenta BBVA reconocido.')
 
+    control = extraer_control_bbva_maestra(full_text)
     year = _bbva_pdf_year(full_text)
     parsed_rows: list[dict[str, Any]] = []
     row_pattern = re.compile(
@@ -1436,7 +1455,13 @@ def _pdf_rows_from_bbva_maestra(pages_text: list[str]) -> list[dict[str, Any]]:
                 "fecha_liquidacion": _bbva_pdf_fecha_liquidacion(match=match, year=year),
             }
             amount = match.group("amount")
-            if _bbva_pdf_tipo(match.group("code"), match.group("description")) == MovimientoBancario.TIPO_ABONO:
+            code = match.group("code")
+            if code == "N06":
+                direccion = resolver_direccion_n06(pages_words[page_number - 1], amount, line_text=line)
+                tipo = MovimientoBancario.TIPO_CARGO if direccion == "cargo" else MovimientoBancario.TIPO_ABONO
+            else:
+                tipo = _bbva_pdf_tipo(code, match.group("description"))
+            if tipo == MovimientoBancario.TIPO_ABONO:
                 row["abono"] = amount
             else:
                 row["cargo"] = amount
@@ -1444,6 +1469,12 @@ def _pdf_rows_from_bbva_maestra(pages_text: list[str]) -> list[dict[str, Any]]:
             if saldo:
                 row["saldo"] = saldo
             parsed_rows.append(row)
+
+    verificar_control_bbva_maestra(
+        control=control,
+        cargos=[importe_a_decimal(row["cargo"]) for row in parsed_rows if "cargo" in row],
+        abonos=[importe_a_decimal(row["abono"]) for row in parsed_rows if "abono" in row],
+    )
     return parsed_rows
 
 

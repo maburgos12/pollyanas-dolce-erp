@@ -134,3 +134,12 @@ Cada entrada lleva:
 - **Qué espera del otro**: conservar estos archivos durante la implementación; nada adicional.
 - **Orden**: pruebas, revisión, CI y publicación antes de catálogo/ingesta; después plan nativo aprobado por recibo y verificación de 33 movimientos sin duplicación. Capital/interés separados; no afecta reales2027.
 - **Estado**: en curso.
+
+### 2026-12-10 16:25 — Dirección documental BBVA y control de totales (America/Mazatlan)
+
+- **Quién**: Codex/Claude Sonnet, `codex/ingesta-bbva-direccion`, tarea `ingesta-bbva-direccion-20261210`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Archivos reclamados**: `conciliacion/services/importador.py`, nuevo `conciliacion/services/bbva_control_documental.py`, nuevo `conciliacion/tests/test_bbva_control_documental.py`, pruebas BBVA de `conciliacion/tests/test_importador.py`.
+- **Qué entrega**: corrección del incidente descubierto tras #1910 publicado: el original de octubre contiene un N06 en CARGOS, mientras el código global lo declara abono. Resolver por columna del documento, conservar casos de abono y cotejar conteos/importes/saldos de control; sin cambiar CSV/Bajío/Amex ni el alcance del parser pendiente #1218.
+- **Qué espera del otro**: conservar estos cambios acotados; no se modifica ni integra el worktree ajeno de #1218. No hay reclamación previa de estas rutas en este buzón al corte.
+- **Orden**: #1910 desplegado y catálogo/importación nativos auditados; pruebas, revisión y CI de esta corrección antes de publicar. Después recuperación auditada del movimiento exacto ya importado, sin borrar/reimportar el lote ni declarar capital conectado antes de su desglose.
+- **Estado**: abierto; 33 movimientos sin conciliar, discrepancia de dirección localizada; importes 2027 preservados. Expediente privado `rentabilidad-erp-nas-completa-20261208/BBVA-N06-10DIC`.
