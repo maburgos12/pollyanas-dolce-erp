@@ -195,6 +195,42 @@ class ComisionesLectorBancarioTests(TestCase):
         from reportes.services_fuentes_nativas import leer_corte_contrato
         return leer_corte_contrato(self.linea,self.contrato)
 
+    def agregar_cfdi_credito(self, descripciones):
+        from sat_client.models import CfdiDescargado
+        uid = str(uuid4()).upper()
+        total = Decimal('29.74') * len(descripciones)
+        conceptos = ''.join(f'<c:Concepto Descripcion="{d}" Importe="29.74"/>' for d in descripciones)
+        xml = (f'<c:Comprobante xmlns:c="http://www.sat.gob.mx/cfd/4" Version="4.0" Moneda="MXN" '
+               f'TipoDeComprobante="I" SubTotal="{total}" Total="{total}">'
+               '<c:Emisor Rfc="BBA940707IE1"/><c:Receptor Rfc="BBB010101BBB"/>'
+               f'<c:Conceptos>{conceptos}</c:Conceptos><c:Complemento>'
+               f'<t:TimbreFiscalDigital xmlns:t="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{uid}"/>'
+               '</c:Complemento></c:Comprobante>')
+        return CfdiDescargado.objects.create(uuid=uid, rfc_emisor='BBA940707IE1',
+            rfc_receptor='BBB010101BBB', subtotal=total, total=total, moneda='MXN',
+            tipo_comprobante='I', tipo_cfdi='recibido',
+            fecha_emision=datetime(2028,3,5,tzinfo=timezone.utc), xml_raw=xml)
+
+    def test_intereses_de_credito_documentados_no_bloquean_comisiones(self):
+        self.agregar_cfdi_credito(['Total Intereses de la linea de credito 0000000001'])
+        self.agregar_cfdi_credito(['Intereses Devengados de la linea de credito 0000000001'])
+        self.assertEqual(self.leer()[0], Decimal('100'))
+
+    def test_factura_mixta_no_se_excluye_como_intereses(self):
+        from reportes.services_fuentes_nativas import CoberturaIncompletaFuente
+        self.agregar_cfdi_credito(['Total Intereses de la linea de credito 0000000001',
+                                  'COMISION DE CREDITO'])
+        with self.assertRaises(CoberturaIncompletaFuente):
+            self.leer()
+
+    def test_intereses_no_omiten_incoherencia_sat(self):
+        from reportes.services_fuentes_nativas import CoberturaIncompletaFuente
+        cfdi = self.agregar_cfdi_credito(['Total Intereses de la linea de credito 0000000001'])
+        cfdi.xml_raw = cfdi.xml_raw.replace(cfdi.uuid, str(uuid4()).upper())
+        cfdi.save(update_fields=['xml_raw'])
+        with self.assertRaises(CoberturaIncompletaFuente):
+            self.leer()
+
     def test_fuente_real_conciliada_sin_modificar_banco_ni_sat(self):
         with CaptureQueriesContext(connection) as queries:
             try: monto,ref=self.leer()
