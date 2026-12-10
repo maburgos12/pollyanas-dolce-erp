@@ -42,13 +42,15 @@ import time
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from core.access import ROLE_DG, can_manage_module, has_any_role
@@ -118,6 +120,8 @@ class FuenteConfig:
     rubro: str
     ia_extraccion: tuple[str, ...]
     max_bytes: int
+    archivos: tuple[str, ...] = ()
+    reconocer_servicio: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -156,7 +160,7 @@ def _validar_config(config: Any) -> dict[str, Any]:
 def _validar_fuente(raw: Any) -> FuenteConfig:
     llaves_validas = {
         "clave", "raiz", "subdirectorios", "tipo_documento", "extensiones", "recursivo",
-        "cuenta_banco", "rfc_empresa", "contrato", "rubro", "ia_extraccion", "max_bytes",
+        "cuenta_banco", "rfc_empresa", "contrato", "rubro", "ia_extraccion", "max_bytes", "archivos", "reconocer_servicio",
     }
     if not isinstance(raw, dict) or not raw.get("clave") or set(raw) - llaves_validas:
         raise IngestaFinancieraError("Fuente con llaves desconocidas o sin clave.")
@@ -178,15 +182,43 @@ def _validar_fuente(raw: Any) -> FuenteConfig:
     tipo_documento = raw.get("tipo_documento")
     if tipo_documento not in TIPOS_DOCUMENTO:
         raise IngestaFinancieraError(f"Fuente {clave}: tipo_documento inválido: {tipo_documento!r}")
+    reconocer_servicio = None
+    if 'reconocer_servicio' in raw:
+        from reportes.services_cfdi_gastos import ErrorCfdiGasto, validar_config
+        if tipo_documento != TIPO_CFDI:
+            raise IngestaFinancieraError('El reconocimiento de servicio sólo aplica a CFDI.')
+        try:
+            reconocer_servicio = validar_config(raw['reconocer_servicio'])
+        except ErrorCfdiGasto as exc:
+            raise IngestaFinancieraError(str(exc)) from exc
     permitidas = EXTENSIONES_POR_TIPO[tipo_documento]
+    if reconocer_servicio:
+        permitidas = {'xml', 'pdf'}
     extensiones_raw = raw.get("extensiones", sorted(permitidas))
     if (not isinstance(extensiones_raw, list) or not extensiones_raw
             or any(not isinstance(e, str) or e.lower() not in permitidas for e in extensiones_raw)):
         raise IngestaFinancieraError(f"Fuente {clave}: extensiones fuera del contrato soportado para {tipo_documento}.")
     extensiones = tuple(sorted({e.lower() for e in extensiones_raw}))
+    if reconocer_servicio and set(extensiones) != {'xml', 'pdf'}:
+        raise IngestaFinancieraError('El servicio requiere XML y PDF dentro del mismo alcance explícito.')
     recursivo = raw.get("recursivo", False)
     if type(recursivo) is not bool:
         raise IngestaFinancieraError(f"Fuente {clave}: recursivo debe ser true o false, sin conversiones.")
+    archivos = raw.get('archivos', [])
+    if 'archivos' in raw:
+        if (not isinstance(archivos, list) or not 1 <= len(archivos) <= 100
+                or any(not isinstance(p, str) or not 1 <= len(p) <= 500 for p in archivos)
+                or len(set(archivos)) != len(archivos)):
+            raise IngestaFinancieraError('archivos requiere de 1 a 100 rutas relativas únicas.')
+        for ruta in archivos:
+            partes = ruta.split('/')
+            if (any(c in ruta for c in '\\\x00*?[]')
+                    or len(partes) < 2 or any(p in {'', '.', '..'} for p in partes)
+                    or partes[0] not in subdirectorios
+                    or (not recursivo and len(partes) != 2)
+                    or len(partes) > MAX_DEPTH + 2
+                    or partes[-1].rsplit('.', 1)[-1].lower() not in extensiones):
+                raise IngestaFinancieraError('Archivo fuera del alcance literal autorizado.')
     cuenta_banco = raw.get("cuenta_banco") or ""
     if tipo_documento == TIPO_ESTADO_CUENTA:
         if cuenta_banco not in dict(CuentaBancaria.BANCO_CHOICES):
@@ -209,13 +241,16 @@ def _validar_fuente(raw: Any) -> FuenteConfig:
             or len(set(ia_extraccion_raw)) != len(ia_extraccion_raw)):
         raise IngestaFinancieraError(f"Fuente {clave}: ia_extraccion inválida o con campos prohibidos.")
     ia_extraccion = tuple(ia_extraccion_raw)
-    max_bytes = raw.get("max_bytes", MAX_FILE_BYTES)
+    max_bytes = raw.get("max_bytes", 2 * 1024 * 1024 if reconocer_servicio else MAX_FILE_BYTES)
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 1 <= max_bytes <= MAX_FILE_BYTES:
         raise IngestaFinancieraError(f"Fuente {clave}: max_bytes fuera de límite permitido (1-{MAX_FILE_BYTES}).")
+    if reconocer_servicio and max_bytes > 2 * 1024 * 1024:
+        raise IngestaFinancieraError('El reconocimiento de servicio admite documentos de hasta dos MiB.')
     return FuenteConfig(
         clave=clave, raiz=raiz, subdirectorios=tuple(subdirectorios), tipo_documento=tipo_documento,
         extensiones=extensiones, recursivo=recursivo, cuenta_banco=cuenta_banco, rfc_empresa=rfc_empresa, contrato=contrato,
-        rubro=rubro, ia_extraccion=ia_extraccion, max_bytes=max_bytes,
+        rubro=rubro, ia_extraccion=ia_extraccion, max_bytes=max_bytes, archivos=tuple(archivos),
+        reconocer_servicio=reconocer_servicio,
     )
 
 
@@ -264,8 +299,11 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
         if entrada.is_symlink():
             # Nunca se sigue un symlink, sea archivo o directorio.
             continue
+        relativa = os.path.relpath(entrada.path, raiz_real)
         if entrada.is_dir(follow_symlinks=False):
             if not fuente.recursivo:
+                continue
+            if fuente.archivos and not any(p.startswith(relativa + '/') for p in fuente.archivos):
                 continue
             if profundidad >= MAX_DEPTH:
                 raise IngestaFinancieraError("La inspección recursiva del NAS quedó incompleta por profundidad máxima.")
@@ -277,6 +315,8 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
             continue
         if not entrada.is_file(follow_symlinks=False):
             continue
+        if fuente.archivos and relativa not in fuente.archivos:
+            continue
         if len(candidatos) >= MAX_FILES_PER_FUENTE:
             raise IngestaFinancieraError(
                 f"La fuente {fuente.clave} supera el máximo de {MAX_FILES_PER_FUENTE} archivos por corrida."
@@ -285,7 +325,7 @@ def _escanear_directorio(raiz_real: str, dir_abs: str, *, fuente: FuenteConfig, 
         nombre = entrada.name
         extension = nombre.rsplit(".", 1)[-1].lower() if "." in nombre else ""
         candidatos.append(CandidatoArchivo(
-            ruta_relativa=os.path.relpath(entrada.path, raiz_real),
+            ruta_relativa=relativa,
             ruta_absoluta=entrada.path,
             tamano=info.st_size,
             mtime=info.st_mtime,
@@ -391,7 +431,11 @@ def _vista_previa_regla(*, fuente: FuenteConfig, datos: bytes, nombre: str, cuen
         _validar_filas_completas(preview)
         _validar_control_saldo(preview)
         _validar_solapamiento_bancario(preview, cuenta)
-        return {"movimientos": len(preview.movimientos), "errores_fila": len(preview.errores)}
+        detalle = {"movimientos": len(preview.movimientos), "errores_fila": len(preview.errores)}
+        enlace = _enlace_csv_documentado(preview, cuenta)
+        if enlace is not None:
+            detalle['enlace_csv_documentado'] = enlace
+        return detalle
     if fuente.tipo_documento == TIPO_CFDI:
         try:
             parsed = parse_cfdi_xml(datos)
@@ -495,6 +539,69 @@ def _validar_solapamiento_bancario(preview, cuenta):
             'se requiere cruce por identidad bancaria antes de incorporar otra representación. No se duplicó ni omitió como conciliado.')
 
 
+def _enlace_csv_documentado(preview, cuenta, *, bloquear=False):
+    """Reconoce evidencia Conecta sobre CSV existente; nunca modifica el libro bancario."""
+    if (cuenta.banco != 'banbajio' or preview.evidencia_documental.get('formato') != 'banbajio_conecta_ocr_v1'):
+        return None
+    zona = ZoneInfo('America/Mazatlan')
+
+    def clave(fecha, tipo, monto, moneda, saldo):
+        try:
+            if not isinstance(monto, (Decimal, str)) or not isinstance(saldo, (Decimal, str)):
+                raise ValueError
+            importe, balance = Decimal(monto), Decimal(saldo)
+            if (not importe.is_finite() or not balance.is_finite() or importe <= 0
+                    or importe != importe.quantize(Decimal('.01'))
+                    or balance != balance.quantize(Decimal('.01'))
+                    or tipo not in (MovimientoBancario.TIPO_ABONO, MovimientoBancario.TIPO_CARGO)
+                    or moneda != 'MXN' or timezone.is_naive(fecha)):
+                raise ValueError
+            return (timezone.localtime(fecha, zona).date(), tipo, importe, moneda, balance)
+        except (ValueError, TypeError, InvalidOperation):
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: identidad financiera incompleta; requiere revisión.') from None
+
+    claves = [clave(m.fecha, m.tipo, m.monto, m.moneda, m.saldo) for m in preview.movimientos]
+    if not claves:
+        raise IngestaFinancieraError('El documento bancario no contiene movimientos verificables.')
+    qs = MovimientoBancario.objects.annotate(dia_documento=TruncDate('fecha_transaccion', tzinfo=zona)).filter(
+        cuenta=cuenta, dia_documento__gte=min(c[0] for c in claves), dia_documento__lte=max(c[0] for c in claves))
+    if bloquear:
+        qs = qs.select_for_update()
+    filas = list(qs.order_by('pk').values('id', 'fecha_transaccion', 'tipo', 'monto', 'moneda', 'extra_raw')[:3001])
+    if not filas:
+        return None
+    if len(filas) > 3000 or len(set(claves)) != len(claves):
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: alcance excesivo o filas repetidas en el documento.')
+    por_clave = {}
+    for fila in filas:
+        raw = fila['extra_raw'] if isinstance(fila['extra_raw'], dict) else {}
+        k = clave(fila['fecha_transaccion'], fila['tipo'], fila['monto'], fila['moneda'], raw.get('saldo'))
+        por_clave.setdefault(k, []).append((fila, raw))
+    emparejados, fuentes, huellas = [], set(), []
+    for k in claves:
+        candidatos = por_clave.get(k, [])
+        if len(candidatos) != 1:
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: faltan correspondencias únicas con el CSV; no se importó.')
+        fila, raw = candidatos[0]
+        sha = raw.get('archivo_hash')
+        if raw.get('source') != 'manual_csv' or not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{64}', sha):
+            raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: la procedencia CSV no está acreditada.')
+        emparejados.append(fila['id'])
+        fuentes.add(sha)
+        huellas.append([fila['id'], *map(str, k), sha])
+    if len(fuentes) != 1 or len(set(emparejados)) != len(emparejados):
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: el emparejamiento mezcla fuentes o reutiliza movimientos.')
+    from conciliacion.models import ImportacionBancaria
+    origen = fuentes.pop()
+    importaciones = list(ImportacionBancaria.objects.filter(cuenta=cuenta, fuente='manual_csv',
+        estado=ImportacionBancaria.ESTADO_IMPORTADA, archivo_hash=origen).order_by('pk').values_list('pk', flat=True)[:101])
+    if not importaciones or len(importaciones) > 100:
+        raise IngestaFinancieraError('SOLAPAMIENTO_BANCARIO: falta un recibo de importación CSV verificable.')
+    return {'contrato': 'enlace-csv-documentado-v1', 'cuenta_id': cuenta.pk, 'ids': emparejados,
+            'archivo_csv_sha256': origen, 'importacion_csv_ids': importaciones,
+            'origen_sha256': hashlib.sha256(json.dumps(huellas, separators=(',', ':')).encode()).hexdigest()}
+
+
 def _clasificar_huella(*, empresa: str, huella: str, fuente_clave: str, ruta_relativa: str, sha256_archivo: str) -> tuple[str, dict[str, Any]]:
     exacto = AgentTask.objects.filter(task_type=TASK_TYPE, run__run_key=f'{TASK_TYPE}:{huella}').first()
     if exacto:
@@ -518,7 +625,7 @@ def _clasificar_huella(*, empresa: str, huella: str, fuente_clave: str, ruta_rel
 
 
 def _evaluar_candidato(*, empresa: str, fuente: FuenteConfig, crudo: CandidatoArchivo,
-                        cuenta: CuentaBancaria | None, error_cuenta: str) -> dict[str, Any]:
+                        cuenta: CuentaBancaria | None, error_cuenta: str, soportes=None) -> dict[str, Any]:
     base = {
         "fuente_clave": fuente.clave,
         "ruta_relativa": crudo.ruta_relativa,
@@ -542,15 +649,44 @@ def _evaluar_candidato(*, empresa: str, fuente: FuenteConfig, crudo: CandidatoAr
         return {**base, "estado": "rechazado", "motivo": str(exc)}
     sha256_archivo = hashlib.sha256(datos).hexdigest()
     identidad = fuente.cuenta_banco or fuente.tipo_documento
-    huella = _huella(empresa=empresa, fuente_clave=fuente.clave, identidad=identidad, sha256_archivo=sha256_archivo)
     nombre = os.path.basename(crudo.ruta_relativa)
     try:
         detalle = _vista_previa_regla(fuente=fuente, datos=datos, nombre=nombre, cuenta=cuenta)
     except IngestaFinancieraError as exc:
         return {**base, "estado": "rechazado", "sha256_archivo": sha256_archivo, "motivo": str(exc)}
+    if fuente.reconocer_servicio:
+        candidatos = (soportes or {}).get(str(detalle.get('uuid', '')).upper(), [])
+        if not candidatos or len({s['sha256'] for s in candidatos}) != 1:
+            return {**base, 'estado': 'rechazado', 'sha256_archivo': sha256_archivo,
+                    'motivo': 'Falta un PDF de servicio inequívoco emparejado por UUID.'}
+        base['soporte_pdf'] = sorted(candidatos, key=lambda s: s['ruta_relativa'])[0]
+        firma = json.dumps(fuente.reconocer_servicio, sort_keys=True, separators=(',', ':'))
+        identidad += ':' + hashlib.sha256(firma.encode()).hexdigest() + ':' + base['soporte_pdf']['sha256']
+    huella = _huella(empresa=empresa, fuente_clave=fuente.clave, identidad=identidad, sha256_archivo=sha256_archivo)
     estado, extra = _clasificar_huella(empresa=empresa, huella=huella,
         fuente_clave=fuente.clave, ruta_relativa=crudo.ruta_relativa, sha256_archivo=sha256_archivo)
     return {**base, "estado": estado, "sha256_archivo": sha256_archivo, "huella": huella, "detalle": detalle, **extra}
+
+
+def _soportes_servicio(crudos, fuente, faltantes, deadline):
+    from reportes.services_cfdi_gastos import ErrorCfdiGasto, leer_pdf_acotado
+    pdfs = [c for c in crudos if c.extension == 'pdf']
+    if len(pdfs) > 20:
+        raise IngestaFinancieraError('El servicio supera veinte PDF por corte; delimitar el alcance.')
+    soportes = {}
+    for c in pdfs:
+        if time.monotonic() > deadline:
+            raise IngestaFinancieraError('El cotejo de soportes de servicio excedió su plazo.')
+        try:
+            d = leer_pdf_acotado(_leer_archivo_seguro(c.ruta_absoluta, fuente.max_bytes))
+            ids = {s.upper() for s in re.findall(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', d['texto'], re.I)}
+            if len(ids) != 1:
+                raise ErrorCfdiGasto('El soporte no acredita un solo UUID.')
+            soportes.setdefault(ids.pop(), []).append({
+                'ruta_relativa': c.ruta_relativa, 'sha256': d['sha256'], 'tamano': c.tamano})
+        except (ErrorCfdiGasto, IngestaFinancieraError) as exc:
+            faltantes.append({'fuente_clave': fuente.clave, 'ruta_relativa': c.ruta_relativa, 'motivo': str(exc)})
+    return soportes
 
 
 def _planificar_fuente(*, empresa: str, fuente: FuenteConfig, faltantes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -568,13 +704,21 @@ def _planificar_fuente(*, empresa: str, fuente: FuenteConfig, faltantes: list[di
             faltantes.append({"fuente_clave": fuente.clave, "subdirectorio": subdir, "motivo": str(exc)})
             continue
         _escanear_directorio(raiz_real, base_real, fuente=fuente, profundidad=0, candidatos=crudos, deadline=deadline)
+    encontrados = {c.ruta_relativa for c in crudos}
+    for ruta in sorted(set(fuente.archivos) - encontrados):
+        faltantes.append({'fuente_clave': fuente.clave, 'ruta_relativa': ruta,
+                          'motivo': 'Archivo autorizado no encontrado como archivo regular sin symlinks.'})
+    soportes = None
+    if fuente.reconocer_servicio:
+        soportes = _soportes_servicio(crudos, fuente, faltantes, deadline)
+        crudos = [c for c in crudos if c.extension == 'xml']
     cuenta = None
     error_cuenta = ""
     if fuente.tipo_documento == TIPO_ESTADO_CUENTA:
         cuenta = CuentaBancaria.objects.filter(banco=fuente.cuenta_banco, activa=True).first()
         if cuenta is None:
             error_cuenta = "Cuenta bancaria configurada inexistente o inactiva para esta fuente; identidad de cuenta ajena."
-    return [_evaluar_candidato(empresa=empresa, fuente=fuente, crudo=crudo, cuenta=cuenta, error_cuenta=error_cuenta)
+    return [_evaluar_candidato(empresa=empresa, fuente=fuente, crudo=crudo, cuenta=cuenta, error_cuenta=error_cuenta, soportes=soportes)
             for crudo in crudos]
 
 
@@ -635,6 +779,12 @@ def _aplicar_estado_cuenta(*, actor, fuente: FuenteConfig, datos: bytes, doc: di
     _validar_filas_completas(preview)
     _validar_control_saldo(preview)
     _validar_solapamiento_bancario(preview, cuenta)
+    enlace = _enlace_csv_documentado(preview, cuenta, bloquear=True)
+    if enlace != doc.get('detalle', {}).get('enlace_csv_documentado'):
+        raise IngestaFinancieraError('La correspondencia bancaria cambió desde el plan; requiere nueva revisión.')
+    if enlace is not None:
+        return {'status': AgentTask.STATUS_RESOLVED, 'output': {
+            'accion': 'evidencia_enlazada', 'movimientos_nuevos': 0, 'enlace_csv_documentado': enlace}}
     importacion = confirmar_importacion(preview=preview, user=actor)
     salida = {
         "accion": "importado",
@@ -646,7 +796,7 @@ def _aplicar_estado_cuenta(*, actor, fuente: FuenteConfig, datos: bytes, doc: di
     return {"status": AgentTask.STATUS_RESOLVED, "output": salida}
 
 
-def _aplicar_cfdi(*, datos: bytes, fuente: FuenteConfig) -> dict[str, Any]:
+def _aplicar_cfdi(*, datos: bytes, fuente: FuenteConfig, actor=None, doc=None) -> dict[str, Any]:
     try:
         parsed = parse_cfdi_xml(datos)
     except SatServiceError as exc:
@@ -660,6 +810,29 @@ def _aplicar_cfdi(*, datos: bytes, fuente: FuenteConfig) -> dict[str, Any]:
             "motivo": "UUID no encontrado en CfdiDescargado; requiere la descarga SAT autorizada antes de enlazar evidencia.",
         }
         return {"status": AgentTask.STATUS_BLOCKED, "output": salida}
+    if fuente.reconocer_servicio:
+        from reportes.services_cfdi_gastos import ErrorCfdiGasto, reconocer_pasa
+        try:
+            soporte = doc['soporte_pdf'] if isinstance(doc, dict) else {}
+            partes = soporte.get('ruta_relativa', '').split('/')
+            if (len(partes) < 2 or partes[0] not in fuente.subdirectorios
+                    or any(p in {'', '.', '..'} or '\\' in p for p in partes)
+                    or (not fuente.recursivo and len(partes) != 2)
+                    or not partes[-1].lower().endswith('.pdf')):
+                raise IngestaFinancieraError('Soporte PDF fuera del alcance explícito.')
+            raiz_real = _raiz_real(fuente.raiz)
+            _subdir_real(raiz_real, fuente.raiz, partes[0])
+            pdf = _leer_archivo_seguro(os.path.join(raiz_real, *partes), fuente.max_bytes)
+            if hashlib.sha256(pdf).hexdigest() != soporte.get('sha256'):
+                raise IngestaFinancieraError('El soporte PDF cambió desde el plan.')
+            resultado = reconocer_pasa(usuario=actor, cfdi_id=cfdi.pk, xml=datos, pdf=pdf,
+                config=fuente.reconocer_servicio, rfc_empresa=fuente.rfc_empresa)
+        except (ErrorCfdiGasto, ValidationError, KeyError) as exc:
+            return {'status': AgentTask.STATUS_BLOCKED, 'output': {
+                'accion': 'reconocimiento_pendiente', 'uuid': parsed.uuid, 'motivo': str(exc)}}
+        return {'status': AgentTask.STATUS_RESOLVED, 'output': {
+            'accion': 'gasto_reconocido', 'uuid': parsed.uuid, 'cfdi_id': cfdi.pk,
+            'pdf_sha256': soporte['sha256'], **resultado}}
     salida = {"accion": "enlazado", "uuid": parsed.uuid, "cfdi_id": cfdi.pk, "tipo_cfdi": cfdi.tipo_cfdi}
     return {"status": AgentTask.STATUS_RESOLVED, "output": salida}
 
@@ -747,7 +920,7 @@ def _ejecutar_regla(*, actor, fuente: FuenteConfig, datos: bytes, doc: dict[str,
     if fuente.tipo_documento == TIPO_ESTADO_CUENTA:
         return _aplicar_estado_cuenta(actor=actor, fuente=fuente, datos=datos, doc=doc)
     if fuente.tipo_documento == TIPO_CFDI:
-        return _aplicar_cfdi(datos=datos, fuente=fuente)
+        return _aplicar_cfdi(datos=datos, fuente=fuente, actor=actor, doc=doc)
     if fuente.tipo_documento == TIPO_IMSS_ISN:
         return _aplicar_imss_isn(datos=datos, doc=doc)
     return _aplicar_otro(fuente=fuente, datos=datos, doc=doc)
@@ -787,6 +960,8 @@ def _procesar_nuevo_o_revision(*, actor, agente: AgentDefinition, empresa: str, 
             "empresa": empresa, "fuente_clave": fuente.clave, "ruta_relativa": doc["ruta_relativa"],
             "tipo_documento": fuente.tipo_documento, "sha256_archivo": sha_actual, "tamano": doc["tamano"],
             "huella": doc["huella"], "version_lector": LECTOR_VERSION, "revision_de": doc.get("revision_de"),
+            **({'reconocer_servicio': fuente.reconocer_servicio, 'soporte_pdf': doc['soporte_pdf']}
+               if fuente.reconocer_servicio else {}),
         },
     )
     try:
@@ -813,30 +988,34 @@ def _procesar_nuevo_o_revision(*, actor, agente: AgentDefinition, empresa: str, 
 
 
 @transaction.atomic
-def _revalidar_evidencia(*, tarea_id, empresa, fuente, doc):
+def _revalidar_evidencia(*, tarea_id, empresa, fuente, doc, actor=None):
     tarea = AgentTask.objects.select_for_update().select_related('run').get(pk=tarea_id)
     identidad = {'empresa': empresa, 'huella': doc['huella'],
         'sha256_archivo': doc['sha256_archivo'], 'tipo_documento': fuente.tipo_documento}
     if (tarea.task_type != TASK_TYPE or tarea.run.run_key != f"{TASK_TYPE}:{doc['huella']}"
             or any(tarea.input_payload.get(k) != v for k, v in identidad.items())):
         raise IngestaFinancieraError('La identidad del recibo difiere; no se revalidó otra evidencia.')
-    if tarea.status != AgentTask.STATUS_BLOCKED:
+    if fuente.reconocer_servicio and (tarea.input_payload.get('reconocer_servicio') != fuente.reconocer_servicio
+                                     or tarea.input_payload.get('soporte_pdf') != doc.get('soporte_pdf')):
+        raise IngestaFinancieraError('La clasificación o el soporte del reconocimiento difieren del recibo.')
+    if tarea.status != AgentTask.STATUS_BLOCKED and not fuente.reconocer_servicio:
         return None
     datos = _leer_archivo_seguro(doc['ruta_absoluta'], fuente.max_bytes)
     if hashlib.sha256(datos).hexdigest() != doc['sha256_archivo']:
         raise IngestaFinancieraError('La evidencia cambió desde el plan; no se revalidó el recibo.')
     if fuente.tipo_documento == TIPO_CFDI:
-        resultado = _aplicar_cfdi(datos=datos, fuente=fuente)
+        resultado = _aplicar_cfdi(datos=datos, fuente=fuente, actor=actor, doc=doc)
     else:
         resultado = _aplicar_imss_isn(datos=datos, doc=doc)
-    # Sólo enlaza documentos ya materializados por SAT/Reportes; no reimporta bancos ni IA.
-    if resultado['status'] != AgentTask.STATUS_RESOLVED:
+    # Revalidar también los servicios resueltos permite detectar cancelaciones posteriores.
+    if resultado['status'] != AgentTask.STATUS_RESOLVED and not fuente.reconocer_servicio:
         return None
     salida = {**resultado['output'], 'pendiente_anterior': tarea.output_payload.get('accion')}
-    tarea.status = AgentTask.STATUS_RESOLVED
+    tarea.status = resultado['status']
     tarea.output_payload = salida
     tarea.save(update_fields=['status', 'output_payload', 'updated_at'])
-    tarea.run.status = OrchestrationRun.STATUS_SUCCESS
+    tarea.run.status = (OrchestrationRun.STATUS_SUCCESS if resultado['status'] == AgentTask.STATUS_RESOLVED
+                        else OrchestrationRun.STATUS_PARTIAL)
     tarea.run.finished_at = timezone.now()
     tarea.run.result_summary_json = salida
     tarea.run.save(update_fields=['status', 'finished_at', 'result_summary_json'])
@@ -849,7 +1028,7 @@ def _aplicar_documento(*, actor, agente: AgentDefinition, empresa: str, fuente: 
         return {**doc, "accion": "rechazado"}
     if doc["estado"] == "duplicado":
         if fuente.tipo_documento in (TIPO_CFDI, TIPO_IMSS_ISN):
-            revalidado = _revalidar_evidencia(tarea_id=doc['tarea_previa_id'], empresa=empresa, fuente=fuente, doc=doc)
+            revalidado = _revalidar_evidencia(tarea_id=doc['tarea_previa_id'], empresa=empresa, fuente=fuente, doc=doc, actor=actor)
             if revalidado is not None:
                 return revalidado
         tarea = AgentTask.objects.filter(pk=doc["tarea_previa_id"]).first()

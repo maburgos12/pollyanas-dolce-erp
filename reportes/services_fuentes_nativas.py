@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+import re
 
 from django.db.models import Sum, Count, Q
 
@@ -74,7 +75,8 @@ LECTOR_OBLIGACIONES = "OBLIGACIONES_RUBROS"
 LECTOR_GASTOS = "GASTOS_DOCUMENTADOS"
 LECTOR_VENTAS = "VENTAS_POS_PARTICION"
 LECTOR_NO_ADITIVO = "NO_ADITIVO"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO}
+LECTOR_RETENCIONES = "CFDI_RETENCIONES_RUBROS"
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -149,13 +151,20 @@ def validar_contrato_fuente_erp(contrato) -> dict:
                 or not isinstance(ids,list) or not 1 <= len(ids) <= 20
                 or any(type(pk) is not int or pk < 1 for pk in ids) or len(ids) != len(set(ids))):
             raise ContratoInvalido('El tratamiento no aditivo requiere motivo y partidas de destino explícitas.')
-    elif lector in {LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_LINEAS}:
+    elif lector in {LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_LINEAS, LECTOR_RETENCIONES}:
         if lector == LECTOR_LINEAS and filtros.get('version') not in {'ORIGINAL','REVISADO'}:
             raise ContratoInvalido('El lector de líneas requiere versión de origen explícita.')
         ids = filtros.get('rubro_ids')
-        if (set(filtros) != ({'rubro_ids','version'} if lector == LECTOR_LINEAS else {'rubro_ids'}) or not isinstance(ids,list) or not 1 <= len(ids) <= 200
+        claves = ({'rubro_ids', 'version'} if lector == LECTOR_LINEAS else
+                  {'rubro_ids', 'rubro_neto_id', 'rfc_empresa'} if lector == LECTOR_RETENCIONES else {'rubro_ids'})
+        if (set(filtros) != claves or not isinstance(ids,list) or not 1 <= len(ids) <= 200
                 or any(type(pk) is not int or pk < 1 for pk in ids) or len(ids) != len(set(ids))):
             raise ContratoInvalido('Obligaciones requiere 1–200 rubro_ids explícitos, positivos y distintos.')
+        if lector == LECTOR_RETENCIONES and (
+                type(filtros['rubro_neto_id']) is not int or filtros['rubro_neto_id'] < 1
+                or not isinstance(filtros['rfc_empresa'], str)
+                or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
+            raise ContratoInvalido('Retenciones requiere el destino neto y el RFC de empresa explícitos.')
     elif filtros:
         raise ContratoInvalido(f"{lector} no admite filtros: usa el perímetro patronal autorizado.")
     evidencia = contrato.get("evidencia")
@@ -444,6 +453,7 @@ def _corte_no_aditivo(linea, contrato):
 
 
 _LECTORES_CONTRATO = {
+    LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[0],
     LECTOR_LINEAS: leer_lineas_reales,
@@ -455,6 +465,7 @@ _LECTORES_CONTRATO = {
     LECTOR_RCV_PATRONAL: leer_rcv_patronal_contrato,
 }
 _REFERENCIAS_CONTRATO = {
+    LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[1],
     LECTOR_LINEAS: lambda linea, contrato: _lineas_reales_origen(linea,contrato)[1],
@@ -470,6 +481,9 @@ _REFERENCIAS_CONTRATO = {
 def leer_corte_contrato(linea, contrato):
     """Importe y referencias del mismo corte SQL, sin firmar una segunda lectura."""
     contrato=validar_contrato_fuente_erp(contrato)
+    if contrato['lector'] == LECTOR_RETENCIONES:
+        from .services_retenciones_cfdi import corte_retenciones
+        return corte_retenciones(linea, contrato)
     if contrato['lector'] == LECTOR_NO_ADITIVO:
         return _corte_no_aditivo(linea,contrato)
     if contrato['lector'] == LECTOR_VENTAS:
@@ -643,7 +657,7 @@ def estado_conexiones(periodo, version):
                 fuente, configurada = {'NOMINA_CONCEPTOS':'Nómina por conceptos',
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
-                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado'}[contrato['lector']], True
+                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
         except FuenteNativaError as exc:

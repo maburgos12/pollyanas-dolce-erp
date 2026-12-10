@@ -1367,14 +1367,27 @@ def _read_pdf_dataframe(content: bytes) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     try:
         with pdfplumber.open(io.BytesIO(content)) as pdf:
-            pages_text = [page.extract_text(x_tolerance=1, y_tolerance=3) or "" for page in pdf.pages]
+            pages_text = []
+            pages_with_chars = []
+            for page in pdf.pages:
+                try:
+                    pages_text.append(page.extract_text(x_tolerance=1, y_tolerance=3) or "")
+                    pages_with_chars.append(bool(page.chars))
+                finally:
+                    page.close()
             rows.extend(_pdf_rows_from_bbva_maestra(pages_text))
             rows.extend(_pdf_rows_from_amex_business(pages_text))
             if rows:
                 return pd.DataFrame(rows)
             for page_number, page in enumerate(pdf.pages, start=1):
-                rows.extend(_pdf_rows_from_tables(page, page_number=page_number))
-                rows.extend(_pdf_rows_from_text(pages_text[page_number - 1], page_number=page_number))
+                # Sin caracteres, la geometría de tablas no puede aportar celdas textuales.
+                if not pages_with_chars[page_number - 1]:
+                    continue
+                try:
+                    rows.extend(_pdf_rows_from_tables(page, page_number=page_number))
+                    rows.extend(_pdf_rows_from_text(pages_text[page_number - 1], page_number=page_number))
+                finally:
+                    page.close()
     except Exception as exc:  # noqa: BLE001
         raise ImportacionBancariaError("No se pudo leer el PDF del estado de cuenta.") from exc
 
