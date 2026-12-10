@@ -688,6 +688,7 @@ def estado_conexiones(periodo, version):
                 fuente, configurada = {'NOMINA_CONCEPTOS':'Nómina por conceptos',
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
+                    'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
                     'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True

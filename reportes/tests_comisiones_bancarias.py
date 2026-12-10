@@ -266,3 +266,20 @@ class ComisionesLectorBancarioTests(TestCase):
         from reportes.services_fuentes_nativas import CoberturaIncompletaFuente
         self.movimientos[0].extra_raw={'raw':['invalido']};self.movimientos[0].save(update_fields=['extra_raw'])
         with self.assertRaises(CoberturaIncompletaFuente):self.leer()
+
+
+class ComisionesEstadoConexionesTests(TestCase):
+    def test_contrato_bancario_se_muestra_sin_inventar_real_del_mes(self):
+        from reportes.models import AreaPresupuesto, RubroPresupuesto, LineaPresupuestoMensual
+        from reportes.services_fuentes_nativas import estado_conexiones
+        area = AreaPresupuesto.objects.create(codigo='banco_fixture', nombre='Banco fixture')
+        rubro = RubroPresupuesto.objects.create(area=area, concepto='Comisiones fixture', tipo='EGRESO')
+        LineaPresupuestoMensual.objects.create(rubro=rubro, periodo=date(2027, 1, 1), version='REVISADO',
+            monto_presupuesto=Decimal('10'), metadata={
+                'presupuesto_nativo': {'naturaleza': 'OPERACION'},
+                'fuente_nativa': ComisionesBancariasContratoTests().contrato()})
+        estado = estado_conexiones(date(2027, 1, 1), 'REVISADO')
+        self.assertEqual(estado['conectadas'], 1)
+        self.assertEqual(estado['documentadas'], 0)
+        self.assertEqual(estado['filas'][0]['fuente'], 'Comisiones bancarias documentadas')
+        self.assertEqual(estado['filas'][0]['estado'], 'Fuente conectada · falta real del mes')
