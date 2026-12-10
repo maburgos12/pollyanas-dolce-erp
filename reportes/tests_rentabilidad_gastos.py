@@ -571,3 +571,65 @@ class RepartoDocumentadoCosteoTests(LectorGastosMensualesTests):
         linea.metadata['sin_datos_fuente'] = True
         linea.save(update_fields=['metadata'])
         self.assertEqual(leer_gastos_mensuales(self.mes, usar_reparto_consolidado=True)['filas'], [])
+
+
+class RepartoAlcePostgreSQLTests(TestCase):
+    def test_lector_distribuye_cuentas_facturadas_y_preserva_total(self):
+        from uuid import uuid4
+
+        from sat_client.models import CfdiDescargado
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        from .services_reparto_alce import ALCE_RFC
+        from .tests_reparto_alce import _xml
+
+        mes = date(2026, 10, 1)
+        folio = str(uuid4()).upper()
+        receptor = 'AAA010101AAA'
+        xml = _xml('2382', '2130', '2416').replace(
+            '</Comprobante>',
+            f'<Receptor Rfc="{receptor}"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{folio}"/>'
+            '</Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=folio, rfc_emisor=ALCE_RFC, rfc_receptor=receptor, subtotal=1200, total=1392,
+            tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        centro = CentroCosto.objects.create(codigo='TEST-ALCE', nombre='ALCE', tipo='COMPARTIDO')
+        categoria = CategoriaGasto.objects.create(codigo='RENTA', nombre='ALCE', capa_objetivo='SUCURSAL')
+        adm = AreaPresupuesto.objects.create(codigo='administracion', nombre='Administración')
+        ventas = AreaPresupuesto.objects.create(codigo='gastos-venta', nombre='Ventas')
+        colosio = Sucursal.objects.create(codigo='TEST-COLOSIO', nombre='Colosio')
+        sinaloa = Sucursal.objects.create(codigo='TEST-SINALOA', nombre='Sinaloa')
+        sin_cargo = None
+        for cuenta, area, sucursal, concepto in (
+            ('2382', ventas, colosio, 'Alarmas Colosio'),
+            ('2130', adm, None, 'Alarmas oficina'),
+            ('2416', adm, None, 'Gastos personales'),
+            ('2496', ventas, sinaloa, 'Alarmas Sinaloa'),
+        ):
+            rubro = RubroPresupuesto.objects.create(area=area, sucursal=sucursal, concepto=concepto, tipo='EGRESO')
+            regla = ReglaFuenteRubro(
+                rubro=rubro, modo_asignacion='DISTRIBUCION', tipo_fuente='GASTO_OPERATIVO',
+                centro_costo=centro, categoria_gasto=categoria,
+                filtros={'desde': '2026-10', 'cuenta_alce': cuenta})
+            regla.full_clean()
+            regla.save()
+            if cuenta == '2496':
+                sin_cargo = rubro.pk
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro, categoria_gasto=categoria,
+            monto=1392, cfdi_soporte=cfdi)
+        resultado = leer_gastos_mensuales(mes)
+        filas = {f['cuenta_servicio_alce']: f for f in resultado['filas'] if f['registro_id'] == gasto.pk}
+        self.assertEqual(set(filas), {'2382', '2130', '2416'})
+        self.assertEqual(sum(f['monto_mensual'] for f in filas.values()), Decimal('1392'))
+        self.assertTrue(all(f['estado'] == 'COMPLETO' for f in filas.values()))
+        self.assertEqual(filas['2382']['sucursal_id'], colosio.pk)
+        self.assertEqual((filas['2130']['area'], filas['2130']['sucursal_id']), ('administracion', None))
+        self.assertEqual((filas['2416']['area'], filas['2416']['sucursal_id'], filas['2416']['concepto']),
+                         ('administracion', None, 'Gastos personales'))
+        self.assertEqual(resultado['rubros_alce_sin_cargo'], [sin_cargo])
+        from .services_presupuesto_real import PresupuestoRealConsolidacionService
+
+        regla = ReglaFuenteRubro.objects.get(pk=filas['2416']['regla_id'])
+        self.assertEqual(PresupuestoRealConsolidacionService()._monto_regla(regla, mes, {}),
+                         (Decimal('464'), True))

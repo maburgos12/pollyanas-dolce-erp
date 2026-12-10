@@ -1248,7 +1248,7 @@ class ReglaFuenteRubro(models.Model):
         filtros.pop("porcentaje", None)
         filtros.pop("desde", None)
         filtros_identidad = {
-            self.FUENTE_GASTO_OPERATIVO: {"centro_tipo"},
+            self.FUENTE_GASTO_OPERATIVO: {"centro_tipo", "cuenta_alce"},
             self.FUENTE_OBLIGACION_GASTO: set(),
             self.FUENTE_NOMINA: {"campo_monto", "departamento"},
             self.FUENTE_NOMINA_CONCEPTO: {
@@ -1367,10 +1367,28 @@ class ReglaFuenteRubro(models.Model):
         ):
             self.modo_asignacion = self.MODO_CONTROL
         self.clave_fuente = self.calcular_clave_fuente()
+        filtros = self.filtros or {}
+        if "cuenta_alce" in filtros:
+            import re
+
+            from .services_reparto_alce import CUENTAS_ADMINISTRACION
+
+            cuenta = filtros["cuenta_alce"]
+            area = self.rubro.area.codigo
+            sucursal = self.sucursal_efectiva()
+            if (self.tipo_fuente != self.FUENTE_GASTO_OPERATIVO or self.signo != 1
+                    or self.modo_asignacion != self.MODO_DISTRIBUCION
+                    or not self.centro_costo_id or not self.categoria_gasto_id
+                    or not isinstance(cuenta, str) or not re.fullmatch(r"[0-9]{4}", cuenta)
+                    or "porcentaje" in filtros
+                    or (cuenta in CUENTAS_ADMINISTRACION and (area != "administracion" or sucursal))
+                    or (cuenta not in CUENTAS_ADMINISTRACION and (area != "gastos-venta" or not sucursal))):
+                raise ValidationError({"filtros": "Cuenta ALCE, centro, categoría o destino inválido."})
+            return
         if self.modo_asignacion != self.MODO_DISTRIBUCION or not self.activa:
             return
         try:
-            porcentaje = Decimal(str((self.filtros or {}).get("porcentaje")))
+            porcentaje = Decimal(str(filtros.get("porcentaje")))
         except (TypeError, ValueError, ArithmeticError):
             raise ValidationError({"filtros": "Una distribución requiere porcentaje numérico."})
         if porcentaje <= 0 or porcentaje > 100:

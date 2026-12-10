@@ -380,9 +380,13 @@ def _corte_gastos_documentados(linea, contrato):
     if not completas:
         raise CoberturaIncompletaFuente('No hay gastos mensuales respaldados en los rubros aprobados; contratos o capturas sin soporte no equivalen a real cero.')
     cubiertos = {destino(f) for f in completas}
-    faltantes = ids - cubiertos | {destino(f) for f in filas if f['estado'] != 'COMPLETO'} | {destino(f) for f in pendientes}
+    sin_cargo = set(corte.get('rubros_alce_sin_cargo', ())) & ids
+    faltantes = ids - cubiertos - sin_cargo | {destino(f) for f in filas if f['estado'] != 'COMPLETO'} | {destino(f) for f in pendientes}
+    evidencia = {'filas': filas, 'pendientes': pendientes}
+    if sin_cargo:
+        evidencia['rubros_alce_sin_cargo'] = sorted(sin_cargo)
     return sum((f['monto_mensual'] for f in completas), Decimal('0')).quantize(CENT), {
-        'origen_sha256':digest({'filas':filas, 'pendientes':pendientes}),
+        'origen_sha256':digest(evidencia),
         'documentos':[{'origen':f['origen'], 'registro_id':f['registro_id'], 'regla_id':f['regla_id']} for f in completas],
         'pendientes':sorted(faltantes),
         'motivo':'Hay gastos o contratos sin respaldo completo del mes.' if faltantes else ''}
