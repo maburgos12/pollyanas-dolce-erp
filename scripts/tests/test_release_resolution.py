@@ -77,6 +77,26 @@ class ResolutionTests(unittest.TestCase):
         self.assertTrue(r.resolved(self.old, self.api, self.ledger))
         with self.assertRaises(FileExistsError): self.resolve()
 
+    def test_squash_merge_requires_exact_head_tree(self):
+        self.parents = [BASE]
+        certificate = self.resolve()
+        self.assertEqual(certificate['outcome'], 'superseded_verified')
+        self.assertTrue(r.resolved(self.old, self.api, self.ledger))
+
+    def test_squash_merge_rejects_tree_drift(self):
+        self.parents = [BASE]
+        self.tree = NEXT
+        with self.assertRaisesRegex(ValueError, 'historical_merge_shape_changed'):
+            self.resolve()
+        self.assertFalse(self.path.exists())
+
+    def test_squash_merge_rejects_malformed_tree_sha(self):
+        self.parents = [BASE]
+        self.tree = 'not-a-sha'
+        with self.assertRaisesRegex(ValueError, 'historical_merge_shape_changed'):
+            self.resolve()
+        self.assertFalse(self.path.exists())
+
     def test_no_merge_requires_exact_unmerged_pr(self):
         self.old['release_sha'] = None; self.ledger.write(self.old)
         self.pr.update(merged=False, merge_commit_sha=None)
@@ -173,7 +193,9 @@ class ResolutionTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.resolve()
 
     def test_merge_commit_parent_tree_ancestry_drift(self):
-        variants = [('merge', NEXT), ('parents', [HEAD, BASE]), ('tree', NEXT), ('status', 'diverged')]
+        variants = [('merge', NEXT), ('parents', [HEAD, BASE]), ('parents', [BASE, NEXT]),
+                    ('parents', [NEXT]),
+                    ('tree', NEXT), ('status', 'diverged')]
         for what, value in variants:
             original = (copy.deepcopy(self.pr), list(self.parents), self.tree, self.compare_status)
             if what == 'merge': self.pr['merge_commit_sha'] = value

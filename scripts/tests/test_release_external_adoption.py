@@ -34,6 +34,8 @@ class ExternalAdoptionTests(unittest.TestCase):
         self.live = LIVE
         self.main = LIVE
         self.active = False
+        self.merge_parents = [BASE, HEAD]
+        self.merge_tree = TREE
         self.path = self.ledger.directory / 'supervision/resolutions' / ('external-' + LIVE + '.json')
         self.number = 0
 
@@ -45,7 +47,7 @@ class ExternalAdoptionTests(unittest.TestCase):
                     'head': {'sha': HEAD, 'repo': {'full_name': r.canonical.REPO}},
                     'base': {'sha': BASE, 'repo': {'full_name': r.canonical.REPO}}}
         if path.endswith('/git/commits/' + LIVE):
-            return {'parents': [{'sha': BASE}, {'sha': HEAD}], 'tree': {'sha': TREE}}
+            return {'parents': [{'sha': p} for p in self.merge_parents], 'tree': {'sha': self.merge_tree}}
         if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': TREE}}
         if '/compare/' in path:
             older, newer = path.split('/compare/')[1].split('...')
@@ -73,6 +75,13 @@ class ExternalAdoptionTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertTrue(r.external_publication_verified(LIVE, self.api, self.ledger))
         with self.assertRaises(FileExistsError): self.adopt()
+
+    def test_squash_merge_requires_exact_head_tree(self):
+        self.merge_parents = [BASE]
+        self.adopt()
+        self.assertTrue(r.external_publication_verified(LIVE, self.api, self.ledger))
+        self.merge_tree = NEXT
+        with self.assertRaises(ValueError): r.external_publication_verified(LIVE, self.api, self.ledger)
 
     def test_missing_authorization_runtime_receipts_or_anchor_rejected(self):
         for change in ('authorization', 'runtime', 'receipts', 'anchor'):
