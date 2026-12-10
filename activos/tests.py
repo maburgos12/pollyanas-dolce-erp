@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
-from django.db.migrations.executor import MigrationExecutor
+from scripts.migration_test_executor import MigrationTestExecutor as MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from openpyxl import Workbook, load_workbook

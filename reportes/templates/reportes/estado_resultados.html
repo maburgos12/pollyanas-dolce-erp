@@ -28,7 +28,7 @@
 
 {% block content %}
 
-{% include "reportes/_module_tabs.html" with module_tabs=module_tabs report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True only %}
+{% include "reportes/_module_tabs.html" with module_tabs=module_tabs report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True ui_financial_navigation=ui_financial_navigation only %}
 
 <section class="card">
   <div class="card-header">Estado de resultados · {{ selected_year }}</div>
@@ -72,9 +72,11 @@
   </div>
   <div class="kpi-card">
     <div class="kpi-number {% if kpis.resultado_final_real is not None and kpis.resultado_final_real < 0 %}is-danger{% else %}is-success{% endif %}">{% if kpis.resultado_final_real is not None %}${{ kpis.resultado_final_real|floatformat:0|intcomma }}{% else %}—{% endif %}</div>
-    <div class="kpi-label">Resultado final (después de inversiones)</div>
+    <div class="kpi-label">{% if estado_integral %}Saldo analítico después de inversión y deuda{% else %}Resultado final (después de inversiones){% endif %}</div>
   </div>
 </section>
+
+{% if estado_integral %}<p>El saldo analítico separa intereses, provisión ISR, inversión y principal. No acredita cobros, pagos ni flujo bancario conciliado.</p>{% endif %}
 
 <section class="card">
   <div class="card-header">Resumen mensual</div>

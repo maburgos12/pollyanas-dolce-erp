@@ -139,3 +139,16 @@ El detalle de clima incluye una tabla de seguimiento de las personas incluidas, 
 - Captura administrativa con permisos existentes de DG/Administración y gestión de Bitácoras: `data-async-action`, toast global, botón Guardando…, recibo en el mismo panel. Error JSON conserva campos y foto; fallback HTML conserva valores y vuelve a `#combustible-captura` tras éxito.
 - Una sola función registra carga y AuditLog bajo transacción. Hash y estación/folio frenan reintentos; no genera bitácora ni kilometraje. Responsable de carga y autor son distintos.
 - Cargas sin turno visibles con filtros propios de fecha de consumo; no se incluyen al filtrar turnos abiertos/cerrados. Auditoría automática y conciliación permanecen pendientes de evidencia independiente.
+
+
+### Rentabilidad integral y presupuesto nativo (2026-12-07)
+
+Preparar corte, simular, guardar alternativa y registrar dictamen reutilizan `data-async-action`, respuesta `ok/toast`, reemplazo de `#cierre-resultado` y conservación del periodo/versión/revisión en navegación. El servidor comparte servicio entre POST tradicional y asíncrono. Los actos e historial conservan UUID de intento; las ediciones del presupuesto usan versión esperada, motivo y bloqueo de rubro/línea. El editor conserva inputs ante error y sólo confirma el importe devuelto por el servidor.
+
+QA local en Chrome con datos sintéticos: edición y recarga 40000→41000; cálculo tipado 2×20600=41200 guardado y recargado; corte #2 y simulación +10% dieron ingresos110000, operativo43800 y resultado después de ISR40800. Mes y doce meses se verificaron con navegación común. Reales ausentes permanecen Sin datos; parciales no se publican como cierre completo.
+
+Límites: esta entrada no acredita despliegue, ejecución mensual real, cobertura completa de enlaces de fuentes ni iPhone físico. La aceptación productiva queda registrada en el expediente de la tarea tras su publicación.
+
+### Orquestación · Point y Excel bajo demanda (9 de diciembre de 2026)
+
+`/orquestacion/point-excel/` registra un UUID por intento con `data-async-action`, toast global y bloqueo exclusivo del botón enviado. Error async conserva período/UUID y permite reintentar sin otro trabajo; fallback HTML conserva ambos. Éxito vuelve a `#point-excel-jobs` con el mismo UUID. GET sólo consulta recibos saneados, sin llamar Point ni encolar. Pruebas: `orquestacion.tests_point_excel_jobs`; navegador real y publicación pendientes hasta aceptación del coordinador. Modern Web Guidance forms: etiquetas visibles, formulario POST/CSRF, botón nativo y resultado textual accesible, sin JS específico.

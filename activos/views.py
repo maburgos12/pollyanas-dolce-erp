@@ -1898,6 +1898,8 @@ def activos_catalog(request):
     criticidad = (request.GET.get("criticidad") or "").strip().upper()
     solo_activos = (request.GET.get("solo_activos") or "1").strip()
     master_gap = (request.GET.get("master_gap") or "").strip().upper()
+    sucursal = (request.GET.get("sucursal") or "").strip()
+    sucursales = list(Sucursal.objects.order_by("nombre"))
     import_q = (request.GET.get("import_q") or "").strip()
     import_mode = (request.GET.get("import_mode") or "ALL").strip().upper()
     import_format = (request.GET.get("import_format") or "ALL").strip().upper()
@@ -1925,6 +1927,11 @@ def activos_catalog(request):
     )
 
     qs = all_activos_qs
+    if sucursal == "SIN_SUCURSAL":
+        qs = qs.filter(sucursal__isnull=True)
+    elif sucursal:
+        sucursal_id = next((s.pk for s in sucursales if str(s.pk) == sucursal), None)
+        qs = qs.filter(sucursal_id=sucursal_id) if sucursal_id else qs.none()
     if q:
         qs = qs.filter(Q(codigo__icontains=q) | Q(nombre__icontains=q) | Q(categoria__icontains=q) | Q(ubicacion__icontains=q))
     if estado in {x[0] for x in Activo.ESTADO_CHOICES}:
@@ -2104,13 +2111,13 @@ def activos_catalog(request):
         "catalogo_url": request.get_full_path(),
         "create_data": create_data,
         "create_errors": form_errors if create_data else {},
-        "sucursales": Sucursal.objects.order_by("nombre"),
+        "sucursales": sucursales,
         "module_tabs": _module_tabs("activos"),
         "activos_rows": activos_rows,
         "proveedores": list(Proveedor.objects.filter(activo=True).order_by("nombre")[:800]),
         "estado_choices": Activo.ESTADO_CHOICES,
         "criticidad_choices": Activo.CRITICIDAD_CHOICES,
-        "filters": {"q": q, "estado": estado, "criticidad": criticidad, "solo_activos": solo_activos, "master_gap": master_gap},
+        "filters": {"q": q, "estado": estado, "criticidad": criticidad, "solo_activos": solo_activos, "master_gap": master_gap, "sucursal": sucursal},
         "import_filters": {"import_q": import_q, "import_mode": import_mode, "import_format": import_format},
         "can_manage_activos": can_manage_inventario(request.user),
         "puede_ver_historial": can_access_mantenimiento(request.user),

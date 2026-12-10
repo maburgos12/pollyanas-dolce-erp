@@ -1,5 +1,5 @@
 from django.db import IntegrityError, connection, transaction
-from django.db.migrations.executor import MigrationExecutor
+from scripts.migration_test_executor import MigrationTestExecutor as MigrationExecutor
 from django.test import TransactionTestCase
 
 

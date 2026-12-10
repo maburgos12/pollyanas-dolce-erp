@@ -155,12 +155,17 @@
                     <ul class="sidebar-nav sidebar-nav-group sidebar-collapsible {% if not group.active and not forloop.first %}sidebar-collapsed{% endif %}" id="group-{{ group.key }}">
                         {% for item in group.items %}
                         <li>
-                            <a href="{{ item.url }}" class="{% if item.active %}active{% endif %}">
+                            <a href="{{ item.url }}" class="{% if item.active %}active{% endif %}"{% if item.children %} data-rentabilidad-resumen{% endif %}>
                                 <span>{{ item.label }}</span>
                                 {% if item.badge_count %}
                                 <span class="nav-badge nav-badge-alert" aria-label="{{ item.badge_count }} notificaciones pendientes">{{ item.badge_count }}</span>
                                 {% endif %}
                             </a>
+                            {% if item.children and item.active %}
+                            <ul class="sidebar-nav sidebar-nav-group" aria-label="Apartados de {{ item.label }}" data-rentabilidad-secciones>
+                                {% for child in item.children %}<li><a href="{{ child.url }}"{% if child.active %} class="active" aria-current="page"{% endif %}>{{ child.label }}</a></li>{% endfor %}
+                            </ul>
+                            {% endif %}
                         </li>
                         {% endfor %}
                     </ul>
@@ -862,18 +867,30 @@
             {% for group in ui_nav_groups %}
                 {% if group.active and group.items|length > 1 %}
                 <nav class="module-tabs erp-group-tabs" aria-label="{{ group.label }}">
+                    {% if group.active_sections %}
+                    {% for item in group.active_sections %}
+                    <a class="module-tab{% if item.active %} active{% endif %}" href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}><span class="module-tab-label">{{ item.label }}</span></a>
+                    {% endfor %}
+                    {% else %}
                     {% for item in group.items %}
                     <a class="module-tab{% if item.active %} active{% endif %}" href="{{ item.url }}">
                         <span class="module-tab-label">{{ item.label }}</span>
                         {% if item.badge_count %}<span class="tab-badge">{{ item.badge_count }}</span>{% endif %}
                     </a>
                     {% endfor %}
+                    {% endif %}
                 </nav>
                 {% endif %}
             {% endfor %}
         </template>
 
         <main class="main-content" id="main-content" data-hallmark-scope="erp">
+            {% for group in ui_nav_groups %}{% if group.active_sections %}
+            <nav aria-label="Ubicación"><a href="{{ group.items.0.url }}">Dirección</a> / <a href="{{ group.active_sections.0.url }}" data-rentabilidad-resumen>Rentabilidad</a></nav>
+            <nav class="module-tabs erp-group-tabs" aria-label="Apartados de rentabilidad" data-rentabilidad-secciones>
+                {% for item in group.active_sections %}<a class="module-tab{% if item.active %} active{% endif %}" href="{{ item.url }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
+            </nav>
+            {% endif %}{% endfor %}
             {% if ui_preview.active %}
             <section class="preview-mode-banner" role="status" aria-label="Vista de empleado activa">
                 <span class="preview-mode-banner__icon" aria-hidden="true">

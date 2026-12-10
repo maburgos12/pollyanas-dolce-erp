@@ -1,5 +1,6 @@
 <td id="datos-equipo-{{ a.id }}">
   <strong>{{ a.nombre }}</strong>
+  <div>Sucursal: {{ a.sucursal.nombre|default:'Sin sucursal asignada' }}</div>
   <div>Categoría: {{ a.categoria|default:'Sin categoría' }}</div>
   <div>Criticidad: {{ a.get_criticidad_display }}</div>
   {% if a.notas %}<div>Notas: {{ a.notas }}</div>{% endif %}

@@ -5,7 +5,7 @@ from threading import Barrier
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import close_old_connections, connection
-from django.db.migrations.executor import MigrationExecutor
+from scripts.migration_test_executor import MigrationTestExecutor as MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 

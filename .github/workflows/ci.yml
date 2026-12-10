@@ -124,7 +124,9 @@ jobs:
         run: node scripts/tests/logistica_point_consumer.cjs
       - name: Verify backup and full-suite partition contracts
         run: |
+          python -m unittest scripts.test_point_excel_month scripts.test_point_excel_worker
           python -m unittest discover -s scripts/tests -p test_ci_test_shards.py
+          python -m unittest discover -s scripts/tests -p test_migration_test_executor.py
           python -m unittest discover -s scripts/tests -p test_backup_db.py
           python -m unittest discover -s scripts/tests -p test_vps_backup_health.py
           python -m unittest discover -s scripts/tests -p test_rotate_verified_backups.py
@@ -145,6 +147,7 @@ jobs:
           python -m unittest discover -s scripts/tests -p test_codebase_memory_compact.py
           python -m unittest discover -s scripts/tests -p test_task_factory.py
           python -m unittest discover -s scripts/tests -p test_mac_ia_worker.py
+          python -m unittest discover -s scripts/tests -p 'test_yesenia*.py'
           python -m unittest discover -s ops/erp-mac-ia -p 'test_router*.py'
           python -m unittest discover -s ops/erp-mac-ia -p 'test_connectivity*.py'
           bash -n ops/erp-mac-ia/install_connectivity.sh

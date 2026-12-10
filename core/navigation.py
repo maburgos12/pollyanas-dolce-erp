@@ -7,6 +7,67 @@ from core.access import (
     can_view_reportes,
     can_view_submodule,
 )
+from datetime import date
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+
+def _secciones_rentabilidad(items, current_path):
+    """Un solo árbol, con los permisos ya resueltos y el mismo mes/corte."""
+    parent = next((item for item in items if item['url'] == '/rentabilidad/'), None)
+    if parent is None:
+        return
+    parsed = urlsplit(current_path)
+    query = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
+    from django.utils import timezone
+    from reportes.models import LineaPresupuestoMensual
+    from rentabilidad.models import RevisionCierreRentabilidad
+    periodo = timezone.localdate().replace(day=1)
+    try:
+        periodo = date.fromisoformat(query['periodo'] + '-01') if 'periodo' in query else date(
+            int(query.get('ejercicio', query.get('year', periodo.year))),
+            int(query.get('mes', query.get('month', periodo.month))), 1)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        pass
+    version = query.get('version', 'ORIGINAL')
+    if version not in dict(LineaPresupuestoMensual.VERSION_CHOICES):
+        version = 'ORIGINAL'
+    corte = {}
+    revision_id = query.get('revision', '')
+    if revision_id.isdecimal() and len(revision_id) <= 12:
+        revision = RevisionCierreRentabilidad.objects.filter(pk=int(revision_id)).values(
+            'id', 'periodo', 'version_presupuesto', 'digest').first()
+        if revision and query.get('digest', revision['digest']) == revision['digest']:
+            periodo, version = revision['periodo'], revision['version_presupuesto']
+            corte = {'revision': revision['id'], 'digest': revision['digest']}
+    mensual = {'periodo': periodo.strftime('%Y-%m'), 'version': version}
+    sucursal = query.get('sucursal', '')
+    if not corte and sucursal.isdecimal() and len(sucursal) <= 12:
+        mensual['sucursal'] = sucursal
+    reportes = {'year': periodo.year, 'month': periodo.month, 'version': version, **corte}
+    destinos = [('Resumen', '/rentabilidad/', {**mensual, **corte})]
+    for submodule, label in [('estado_resultados', 'Resultados'), ('presupuesto_vs_real', 'Presupuesto vs. real')]:
+        item = next((item for item in items if item['submodule'] == submodule), None)
+        if item:
+            destinos.append((label, item['url'], reportes))
+            items.remove(item)
+    destinos.extend([
+        ('Precios y escenarios', '/rentabilidad/planeacion/', {**mensual, **corte}),
+        ('Cierre y auditoría', '/rentabilidad/cierre/', {**mensual, **corte}),
+    ])
+    children = [{'label': label, 'url': url + '?' + urlencode(params),
+                 'active': parsed.path == url or (url != '/rentabilidad/' and parsed.path.startswith(url))}
+                for label, url, params in destinos]
+    if parsed.path in ('/reportes/presupuesto-maestro/', '/reportes/presupuesto-real/catalogos/', '/reportes/presupuesto-real/captura/'):
+        for item in children:
+            if item['label'] == 'Presupuesto vs. real':
+                item['active'] = True
+    # Referencias e historial pertenecen a la planeación, sin inventar otra pestaña.
+    if parsed.path.startswith('/rentabilidad/') and not any(item['active'] for item in children):
+        next(item for item in children if item['label'] == 'Precios y escenarios')['active'] = True
+    parent['children'] = children
+    parent['url'] = children[0]['url']
+    if any(item['active'] for item in children):
+        parent['_match_len'] = len(current_path)
 
 
 def _seguimiento_asignado_submodules(user) -> set[str]:
@@ -740,10 +801,16 @@ def build_nav_groups(user, current_path: str) -> list[dict]:
                 }
             )
     for group in visible_groups:
+        if group['key'] == 'direccion':
+            _secciones_rentabilidad(group['items'], current_path)
+            best_match_len = max(best_match_len, max((item['_match_len'] for item in group['items']), default=0))
+    for group in visible_groups:
         active_group = False
         for item in group["items"]:
             item["active"] = bool(best_match_len and item.pop("_match_len") == best_match_len)
             active_group = active_group or item["active"]
         group["active"] = group["active"] or active_group
+        group['active_sections'] = next((item['children'] for item in group['items']
+            if item['active'] and item.get('children')), [])
         groups.append(group)
     return groups

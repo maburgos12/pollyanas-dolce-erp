@@ -55,3 +55,9 @@ def task_run_rule(
 def task_local_ai_enqueue():
     from orquestacion.services.local_ai import enqueue
     return enqueue()
+
+
+@shared_task(name="orquestacion.budget_onedrive_sync", time_limit=110, soft_time_limit=100)
+def task_budget_onedrive_sync():
+    from orquestacion.services.presupuesto_sincronizacion import sincronizar
+    return sincronizar()

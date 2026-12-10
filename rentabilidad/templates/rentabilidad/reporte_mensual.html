@@ -90,7 +90,7 @@
       <tbody>
       {% for fila in filas %}
         <tr>
-          <th scope="row" class="rm-mes">{{ fila.periodo|date:"M Y" }}<div class="rm-note">{% if fila.financiero %}Reparto conciliado{% elif fila.alcance == 'SIN_DATOS' %}Sin datos en la fuente{% else %}Cobertura parcial{% endif %}</div></th>
+          <th scope="row" class="rm-mes">{{ fila.periodo|date:"M Y" }}<div class="rm-note">{% if fila.alcance == 'REPARTO_PARCIAL' %}Parcial · subtotal documentado{% elif fila.financiero %}Reparto conciliado{% elif fila.alcance == 'SIN_DATOS' %}Sin datos en la fuente{% else %}Cobertura parcial{% endif %}</div></th>
           <td>{% include 'rentabilidad/_importe_mensual.html' with valor=fila.ingresos %}</td>
           <td>{% include 'rentabilidad/_importe_mensual.html' with valor=fila.financiero.costos_produccion %}</td>
           <td>{% include 'rentabilidad/_importe_mensual.html' with valor=fila.financiero.margen %}{% if fila.financiero and fila.financiero.margen_pct is not None %}<div class="rm-note">{{ fila.financiero.margen_pct|floatformat:2 }}%</div>{% endif %}</td>

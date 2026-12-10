@@ -10,7 +10,8 @@ from django.test import TestCase
 from core.models import Sucursal
 from pos_bridge.models import PointBranch, PointDailySale, PointProduct
 from reportes.models import AreaPresupuesto, RubroPresupuesto, LineaPresupuestoMensual
-from reportes.services_reparto_historico import reparto_historico, etapa_sucursal, FONDOS
+from reportes.services_reparto_historico import (
+    reparto_historico, etapa_sucursal, exportar_reparto, FONDOS)
 
 
 class RepartoHistoricoTests(TestCase):
@@ -48,6 +49,7 @@ class RepartoHistoricoTests(TestCase):
         before = list(PointDailySale.objects.values())
         result = self.calculate()
         self.assertEqual(result['errores'], [])
+        self.assertEqual(result['parciales'], [])
         self.assertEqual(result['total'], D(79*9-1))
         for m in range(1,10):
             month=[r for r in result['detalle'] if r['mes']==m]
@@ -71,23 +73,50 @@ class RepartoHistoricoTests(TestCase):
         self.client.force_login(self.user)
         self.assertEqual(self.client.get('/reportes/estado-resultados/?year=2026&export=reparto').status_code,409)
 
-    def test_partial_fund_blocks_report_and_rentabilidad_exports(self):
-        rubro = RubroPresupuesto.objects.create(
-            area=AreaPresupuesto.objects.get(codigo='administracion'),
-            concepto='Pendiente de conciliar', tipo='EGRESO')
+    def test_partial_fund_marks_month_without_hiding_the_report(self):
+        """Una fuente declarada sin importe deja el mes parcial; no borra el reparto."""
+        completo = self.calculate()
         LineaPresupuestoMensual.objects.create(
-            rubro=rubro, periodo=date(2026, 2, 1), monto_real=None,
-            fuente_real='AUTO:LEGADO')
+            rubro=RubroPresupuesto.objects.create(
+                area=AreaPresupuesto.objects.get(codigo='administracion'),
+                concepto='Pendiente de conciliar', tipo='EGRESO'),
+            periodo=date(2026, 2, 1), monto_real=None, fuente_real='AUTO:LEGADO')
+        self.buckets['administracion'][2]['pendientes'] = 1
+        parcial = self.calculate()
+        self.assertEqual(parcial['errores'], [])
+        self.assertEqual(parcial['parciales'], [2])
+        self.assertEqual(len(parcial['detalle']), len(completo['detalle']))
+        febrero = [r for r in parcial['detalle'] if r['mes'] == 2]
+        self.assertTrue(febrero)
+        for k in FONDOS:
+            self.assertEqual(sum(r[k] for r in febrero), self.buckets[k][2]['real'])
+        # Subtotal documentado: no se entrega como cifra cerrada.
+        self.assertEqual(exportar_reparto(parcial).status_code, 409)
         self.client.force_login(self.user)
-        response = self.client.get('/reportes/estado-resultados/?year=2026')
-        self.assertIn('Febrero', str(response.context['reparto']['errores']))
-        self.assertEqual(response.context['reparto']['filas'], [])
-        self.assertIsNone(response.context['kpis']['utilidad_operativa_real'])
-        self.assertIsNone(response.context['kpis']['margen_operativo_pct'])
-        self.assertContains(response, 'Parcial:')
+        response = self.client.get('/rentabilidad/?periodo=2026-02')
+        self.assertContains(response, 'Parcial · subtotal documentado')
+        self.assertNotContains(response, '>Conciliado<', html=False)
+        self.assertTrue(response.context['filas'])
+        self.assertNotContains(response, '?export=reparto')
+        for url in ('/rentabilidad/?tab=reparto', '/reportes/estado-resultados/?year=2026'):
+            response = self.client.get(url)
+            self.assertContains(response, 'Acumulado parcial')
+            self.assertNotContains(response, 'export=reparto')
+        response = self.client.get('/rentabilidad/reporte-mensual/?hasta=2026-09')
+        fila = next(f for f in response.context['filas'] if f['periodo'] == date(2026, 2, 1))
+        self.assertEqual(fila['alcance'], 'REPARTO_PARCIAL')
+        self.assertIsNotNone(fila['financiero'])
+        self.assertEqual(response.context['reporte']['meses_con_cierre'], 8)
         for url in ('/reportes/estado-resultados/?year=2026&export=reparto',
                     '/rentabilidad/?export=reparto'):
             self.assertEqual(self.client.get(url).status_code, 409)
+
+    def test_missing_fund_still_blocks_whole_report(self):
+        self.buckets['administracion'][2] = {'real': D(0), 'con_real': False}
+        result = self.calculate()
+        self.assertIn('Febrero', str(result['errores']))
+        self.assertEqual(result['filas'], [])
+        self.assertEqual(result['parciales'], [])
 
     def test_sinaloa_preopening_preserves_expense_and_csv_stage(self):
         anterior = self.calculate()['total']

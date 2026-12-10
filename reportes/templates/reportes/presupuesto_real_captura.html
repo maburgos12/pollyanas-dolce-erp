@@ -56,7 +56,7 @@
 {% block content %}
 
 {% if module_tabs %}
-{% include "reportes/_module_tabs.html" with module_tabs=module_tabs report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True only %}
+{% include "reportes/_module_tabs.html" with module_tabs=module_tabs ui_financial_navigation=ui_financial_navigation report_tabs_class="report-tabs" report_tabs_label="Secciones de reportes" report_tabs_section=True only %}
 {% endif %}
 
 <section class="card">

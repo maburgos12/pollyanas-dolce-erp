@@ -152,8 +152,15 @@ def _rubro_duplicate_key(*, area_id: int, concepto: str, codigo_cuenta: str, suc
     )
 
 
-def source_state_for(rubro: RubroPresupuesto, line: LineaPresupuestoMensual | None) -> str:
+def source_state_for(rubro: RubroPresupuesto, line: LineaPresupuestoMensual | None, reglas_nativas=None) -> str:
     rules = [rule for rule in rubro.reglas_fuente.all() if rule.activa]
+    if line and ((line.metadata or {}).get('source_rule_ids') or (line.metadata or {}).get('fuente_nativa')):
+        if line.fuente_real.startswith('MANUAL:'):
+            return SOURCE_MANUAL
+        from .services_presupuesto_nativo import reglas_reales_nativas, real_nativo_vigente
+        return (SOURCE_AUTO_WITH_DATA if line.fuente_real == 'AUTO:NATIVO'
+            and not (line.metadata or {}).get('sin_datos_fuente')
+            and real_nativo_vigente(line, reglas_nativas if reglas_nativas is not None else reglas_reales_nativas([line])) else SOURCE_AUTO_WITHOUT_DATA)
     if not rules:
         return SOURCE_UNCONFIGURED
     if line and line.fuente_real.startswith("MANUAL:"):
@@ -298,12 +305,23 @@ class PresupuestoCatalogoService:
         sucursal_id: int | None = None,
         categoria_id: int | None = None,
         fuente_mode: str = SOURCE_MANUAL,
+        naturaleza: str = "",
     ) -> CatalogCreateResult:
         areas = ensure_master_budget_areas()
         normalized_area = normalize_area_code(area_code)
         area = areas.get(normalized_area)
+        if normalized_area == 'presupuesto-integral':
+            area = AreaPresupuesto.objects.filter(codigo=normalized_area, activa=True).first()
         if area is None:
             raise ValueError("Selecciona un área de presupuesto válida.")
+        from reportes.services_estado_resultados import NATURALEZAS_FINANCIERAS
+        if not isinstance(naturaleza, str) or (naturaleza and naturaleza not in NATURALEZAS_FINANCIERAS):
+            raise ValueError('Selecciona una clasificación financiera válida.')
+        if normalized_area == 'presupuesto-integral' and not naturaleza:
+            raise ValueError('El presupuesto integral requiere clasificar la nueva partida.')
+        tipo_normalizado = normalize_rubro_type(tipo, area.codigo)
+        if naturaleza and (naturaleza == 'INGRESO') != (tipo_normalizado == RubroPresupuesto.TIPO_INGRESO):
+            raise ValueError('La clasificación financiera no corresponde al tipo contable de la partida.')
         normalized_concept = normalize_display_name(concepto)
         normalized_account = normalize_account_code(codigo_cuenta)
         _validate_max_length(
@@ -355,6 +373,8 @@ class PresupuestoCatalogoService:
                 )
 
         metadata = {"source": "presupuesto_catalogos_ui"}
+        if naturaleza:
+            metadata['naturaleza_financiera'] = naturaleza
         if category:
             metadata["catalog_category_id"] = category.id
             metadata["catalog_category_name"] = category.nombre
@@ -362,7 +382,7 @@ class PresupuestoCatalogoService:
             area=area,
             concepto=normalized_concept,
             codigo_cuenta=normalized_account,
-            tipo=normalize_rubro_type(tipo, area.codigo),
+            tipo=tipo_normalizado,
             sucursal=branch,
             activo=True,
             metadata=metadata,
@@ -373,7 +393,8 @@ class PresupuestoCatalogoService:
                 periodo=period,
                 version=normalize_version(version),
                 monto_presupuesto=0,
-                metadata={"source": "presupuesto_catalogos_ui"},
+                metadata={"source": "presupuesto_catalogos_ui", **(
+                    {'origen_nativo': {'creado_por': user.pk}} if naturaleza else {})},
             )
         if fuente_mode == SOURCE_MANUAL:
             ReglaFuenteRubro.objects.create(
@@ -457,8 +478,17 @@ class PresupuestoCatalogoService:
                 sucursal_id=candidate.sucursal_id,
             )
             duplicate_counts[key] = duplicate_counts.get(key, 0) + 1
-        for rubro in qs.order_by("area__orden", "area__nombre", "concepto", "sucursal__codigo", "id"):
+        rubros = list(qs.order_by("area__orden", "area__nombre", "concepto", "sucursal__codigo", "id"))
+        lineas = [line for rubro in rubros for line in rubro.catalog_period_lines]
+        from .services_presupuesto_nativo import reglas_reales_nativas
+        firmas = reglas_reales_nativas(lineas)
+        fuentes = {r.pk:r for r in ReglaFuenteRubro.objects.filter(pk__in=firmas,
+            activa=True).select_related('categoria_gasto')}
+        for rubro in rubros:
             rules = [rule for rule in rubro.reglas_fuente.all() if rule.activa]
+            line = rubro.catalog_period_lines[0] if rubro.catalog_period_lines else None
+            if line and ((line.metadata or {}).get('source_rule_ids') or (line.metadata or {}).get('fuente_nativa')):
+                rules = [fuentes[pk] for pk in line.metadata.get('source_rule_ids', []) if pk in fuentes]
             rule_categories = []
             seen_category_ids = set()
             for rule in rules:
@@ -470,7 +500,7 @@ class PresupuestoCatalogoService:
                 rule_categories.append(metadata_category)
             category = rule_categories[0] if rule_categories else None
             line = rubro.catalog_period_lines[0] if rubro.catalog_period_lines else None
-            state = source_state_for(rubro, line)
+            state = source_state_for(rubro, line, firmas)
             duplicate_key = _rubro_duplicate_key(
                 area_id=rubro.area_id,
                 concepto=rubro.concepto,

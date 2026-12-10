@@ -196,6 +196,7 @@ from .reportes_presupuesto_maestro_views import (
     PresupuestoAreasView,
     PresupuestoConsolidadoView as PresupuestoMaestroConsolidadoView,
     PresupuestoLineaView,
+    PresupuestoLineaSupuestosView,
     PresupuestoRubroLineasView,
     PresupuestoRubrosView,
 )
@@ -505,6 +506,7 @@ urlpatterns = [
     path("presupuesto/rubros/", PresupuestoRubrosView.as_view(), name="api_presupuesto_rubros"),
     path("presupuesto/consolidado/", PresupuestoMaestroConsolidadoView.as_view(), name="api_presupuesto_consolidado"),
     path("presupuesto/rubros/<int:rubro_id>/lineas/", PresupuestoRubroLineasView.as_view(), name="api_presupuesto_rubro_lineas"),
+    path("presupuesto/lineas/<int:linea_id>/supuestos/", PresupuestoLineaSupuestosView.as_view(), name="api_presupuesto_linea_supuestos"),
     path("presupuesto/lineas/<int:line_id>/", PresupuestoLineaView.as_view(), name="api_presupuesto_linea"),
     path(
         "reportes/investment-projects/<int:project_id>/dashboard/",
