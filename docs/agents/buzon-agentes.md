@@ -95,3 +95,13 @@ Cada entrada lleva:
   el lector real antes de conectar recargos. Conservar principal, actualización,
   recargos y pagos como conceptos distintos; no convertir provisiones en pagos.
 - **Estado**: abierto; pendiente validación, publicación y verificación fiscal.
+
+
+### 2026-12-10 — Lector de comisiones del presupuesto integral (America/Mazatlan)
+
+- **Quién**: Codex, `codex/reportes-comisiones-bancarias`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad autorizada de Implementación ERP.
+- **Archivos reclamados**: `reportes/services_comisiones_bancarias.py`, `reportes/tests_comisiones_bancarias.py`, `reportes/services_fuentes_nativas.py`, `reportes/services_presupuesto_nativo.py`.
+- **Qué entregó**: en curso; lector de movimientos/CFDI existentes para separar cuenta y comercio electrónico de terminales físicas; presupuesto y ponderadores no son reales.
+- **Qué espera del otro**: nada para los archivos nuevos. Los cambios previos de retenciones #1900 ya están integrados en la base de esta continuidad; se preservan. No se edita el importador ni el worktree de #1218, cuyo parser pendiente se consultó como contexto.
+- **Orden de publicación**: #1900/#1904 y fiscal #1901 ya integrados; lector nuevo tras pruebas y CI vigentes. La aplicación de fuentes exige controles y datos del mes, sin presumir que la cobertura bancaria es completa.
+- **Estado**: abierto; evidencia privada en `rentabilidad-erp-nas-completa-20261208/BANCOS-1839-1879-10DIC`. Octubre original escaneado fuera del límite del importador; no se amplía ni se genera otra captura para eludirlo.

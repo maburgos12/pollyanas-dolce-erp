@@ -559,6 +559,14 @@ def _validar_particion_contratos(contratos):
                 continue
             if lector == 'NO_ADITIVO':
                 continue
+            if lector == 'COMISIONES_BANCARIAS':
+                otro = previo['filtros']
+                if filtros['cuenta_id'] == otro['cuenta_id']:
+                    comunes = set(filtros) - {'grupo'}
+                    if (filtros['grupo'] == otro['grupo']
+                            or any(filtros[k] != otro[k] for k in comunes)):
+                        raise ValidationError('Comisiones centrales y TPV requieren la misma partición excluyente por cuenta.')
+                continue
             if lector == 'VENTAS_POS_PARTICION':
                 otro=previo['filtros']
                 if (filtros['grupo']==otro['grupo'] or any(
