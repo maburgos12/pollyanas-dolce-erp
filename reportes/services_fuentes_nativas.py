@@ -77,7 +77,8 @@ LECTOR_VENTAS = "VENTAS_POS_PARTICION"
 LECTOR_NO_ADITIVO = "NO_ADITIVO"
 LECTOR_RETENCIONES = "CFDI_RETENCIONES_RUBROS"
 LECTOR_COMISIONES = "COMISIONES_BANCARIAS"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES}
+LECTOR_ACUSES_FISCALES = "ACUSES_FISCALES"
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES, LECTOR_ACUSES_FISCALES}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -123,6 +124,13 @@ def validar_contrato_fuente_erp(contrato) -> dict:
         raise ContratoInvalido("filtros debe ser un objeto.")
     if lector == LECTOR_NOMINA_CONCEPTOS:
         _validar_filtros_nomina_conceptos(filtros)
+    elif lector == LECTOR_ACUSES_FISCALES:
+        if (set(filtros) != {'rfc_empresa', 'componente'}
+                or not isinstance(filtros['rfc_empresa'], str)
+                or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None
+                or not isinstance(filtros['componente'], str)
+                or filtros['componente'] not in {'ISR_PROPIO', 'RECARGOS'}):
+            raise ContratoInvalido('Acuses requiere rfc_empresa válido (12 o 13 caracteres) y componente cerrado (ISR_PROPIO|RECARGOS).')
     elif lector == LECTOR_COMISIONES:
         claves = {'cuenta_id', 'cuenta_documento', 'rfc_empresa', 'grupo',
                   'afiliaciones_sucursales', 'afiliaciones_ecommerce'}
@@ -479,6 +487,7 @@ def _corte_no_aditivo(linea, contrato):
 
 
 _LECTORES_CONTRATO = {
+    LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
@@ -492,6 +501,7 @@ _LECTORES_CONTRATO = {
     LECTOR_RCV_PATRONAL: leer_rcv_patronal_contrato,
 }
 _REFERENCIAS_CONTRATO = {
+    LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
@@ -509,6 +519,9 @@ _REFERENCIAS_CONTRATO = {
 def leer_corte_contrato(linea, contrato):
     """Importe y referencias del mismo corte SQL, sin firmar una segunda lectura."""
     contrato=validar_contrato_fuente_erp(contrato)
+    if contrato['lector'] == LECTOR_ACUSES_FISCALES:
+        from .services_acuses_fiscales import corte_acuses_fiscales
+        return corte_acuses_fiscales(linea, contrato)
     if contrato['lector'] == LECTOR_COMISIONES:
         from .services_comisiones_bancarias import corte_comisiones
         return corte_comisiones(linea, contrato)
@@ -689,6 +702,7 @@ def estado_conexiones(periodo, version):
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
                     'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
+                    'ACUSES_FISCALES':'Acuses de operación fiscal',
                     'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
