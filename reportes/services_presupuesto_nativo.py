@@ -559,6 +559,13 @@ def _validar_particion_contratos(contratos):
                 continue
             if lector == 'NO_ADITIVO':
                 continue
+            if lector == 'ACUSES_FISCALES':
+                otro = previo['filtros']
+                if filtros['rfc_empresa'] == otro['rfc_empresa']:
+                    if filtros['componente'] == otro['componente']:
+                        raise ValidationError('Dos partidas comparten RFC y componente fiscal; se duplicaría.')
+                    # RFC igual pero componente distinto: OK (partición excluyente)
+                continue
             if lector == 'COMISIONES_BANCARIAS':
                 otro = previo['filtros']
                 if filtros['cuenta_id'] == otro['cuenta_id']:

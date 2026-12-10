@@ -97,6 +97,25 @@ Cada entrada lleva:
 - **Estado**: abierto; pendiente validación, publicación y verificación fiscal.
 
 
+### 2026-12-10 — Lector de acuses fiscales para ISR y recargos
+
+- **Quién**: Codex, `codex/reportes-acuses-fiscales`, chat
+  `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad autorizada de Implementación ERP.
+- **Archivos reclamados**: `reportes/services_acuses_fiscales.py`,
+  `reportes/tests_acuses_fiscales.py`, registro en `services_fuentes_nativas.py`
+  y partición en `services_presupuesto_nativo.py`.
+- **Qué entrega**: lector tipado de los PDF originales ya custodiados, con RFC,
+  mes declarado y componente explícitos. ISR usa impuesto a cargo propio;
+  recargos usa sólo campos explícitos. Acuses ausentes, complementarias,
+  duplicados o campos ausentes conservan pendiente; no prueba cierre fiscal.
+  El JSON histórico no se reimporta ni se actualiza. No hay pagos nuevos.
+- **Qué espera del otro**: conservar la marca «Parcial · subtotal documentado»
+  en el consumidor integral. La verificación conjunta de #1882 sigue abierta.
+- **Orden**: requiere parser #1901 ya publicado; publicar tras revisión y CI
+  vigente, verificar ambas fuentes en producción y entonces enlazar las
+  mensualidades de 1825/1838 sin alterar importes ni copiar reales de 2026 a 2027.
+- **Estado**: implementación y validación local en curso; publicación y enlaces pendientes.
+
 ### 2026-12-10 — Lector de comisiones del presupuesto integral (America/Mazatlan)
 
 - **Quién**: Codex, `codex/reportes-comisiones-bancarias`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad autorizada de Implementación ERP.
