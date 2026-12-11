@@ -26,7 +26,7 @@
     const remove=await native.watch(()=>{changed=true});
     try{
       const workbook=await native.identity(), metadata=await native.metadata();
-      if(metadata.isDirty!==false||metadata.autoSave!==true)throw Error('Espera a que el original esté guardado con Autoguardado activo.');
+      if(typeof metadata.isDirty!=='boolean'||metadata.autoSave!==true)throw Error('Se requiere estado de guardado verificable y Autoguardado activo.');
       const plan=tiles(metadata);
       await api('/reconcile/start',{id,workbook,metadata});started=true;
       for(const pass_ of [1,2]){

@@ -64,7 +64,7 @@ class ReconcileTests(unittest.TestCase):
             self.reader.finish(job['id'],dict(workbook=self.book['url'],metadata=self.meta,changed=False))
 
     def test_local_hash_change_dirty_and_incomplete_do_not_complete(self):
-        self.meta['isDirty'] = True
+        self.meta['isDirty'] = None
         with self.assertRaises(ValueError): self.start()
         self.meta['isDirty'] = False
         job = self.start()
@@ -124,5 +124,15 @@ class ReconcileTests(unittest.TestCase):
         r=self.complete()
         self.assertEqual(r['counts']['formula'],0)
         self.assertEqual(r['counts']['cached_result'],1)
+
+    def test_unsaved_live_read_is_explicit_and_a_save_during_scan_invalidates_it(self):
+        self.meta['isDirty']=True
+        result=self.complete()
+        self.assertTrue(result['live_unsaved'])
+        self.assertFalse(result['fully_reconciled'])
+        job=self.start()
+        for pass_ in [1,2]:self.reader.block(job['id'],dict(pass_=pass_,index=0,data=self.data))
+        self.meta['isDirty']=False
+        with self.assertRaises(ValueError):self.reader.finish(job['id'],dict(workbook=self.book['url'],metadata=self.meta,changed=False))
 
 if __name__ == '__main__': unittest.main()

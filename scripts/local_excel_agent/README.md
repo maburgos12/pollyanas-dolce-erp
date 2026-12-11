@@ -138,7 +138,7 @@ ejecuta; propietario Mauricio, revisión 11/12/2026. Sin contenedores ni volúme
 
 El botón **Comparar sin modificar** lee desde Excel para Mac el original HTTPS
 en dos pasadas de hasta 2,000 celdas por bloque (máximo dos millones de celdas).
-Verifica identidad exacta de cuenta/carpeta/libro, Autoguardado, estado guardado,
+Verifica identidad exacta de cuenta/carpeta/libro, Autoguardado, estado de guardado,
 inventario de hojas, eventos de edición y hash del archivo canónico antes y durante
 el cotejo. No llama a exportación, respaldo, cálculo, guardado ni escritura.
 Las dos pasadas detectan cambios; no garantizan una instantánea atómica.
@@ -187,3 +187,11 @@ Pruebas adicionales:
 python3 -m unittest discover -s scripts/local_excel_agent/tests -v
 node --test scripts/local_excel_agent/tests/*.test.cjs
 ```
+
+Si el host informa `isDirty=true`, se permite el cotejo **vivo**, marcado
+`live_unsaved=true`: no acredita guardado ni publicación. Si cambia ese estado,
+la identidad, hojas o contenido entre pasadas, la lectura se rechaza. No fuerza
+guardado ni cálculo para quitar la marca. Los rangos nativos se delimitan por
+celdas con datos; el formato fuera de ellas se informa solo si está almacenado
+explícitamente en la fuente local. Las fórmulas matriciales se leen por su texto
+ancla y conservan los resultados guardados como evidencia separada.

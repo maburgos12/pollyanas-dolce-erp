@@ -42,8 +42,8 @@ def remote_books(directory):
 
 def metadata(value):
     exact_keys(value, ['isDirty', 'autoSave', 'sheets', 'externalTargets'])
-    require(value['isDirty'] is False and value['autoSave'] is True,
-            'El original debe estar guardado y con Autoguardado activo antes de leer.')
+    require(type(value['isDirty']) is bool and value['autoSave'] is True,
+            'Se requiere estado de guardado verificable y Autoguardado activo.')
     require(value['externalTargets'] is None, 'La API nativa no acredita destinos externos.')
     sheets = value['sheets']
     require(type(sheets) is list and 0 < len(sheets) <= 100, 'Inventario de hojas inválido.')
@@ -161,7 +161,7 @@ class Reconciler:
 
     def start(self, request):
         exact_keys(request, ['id', 'workbook', 'metadata'])
-        identifier = job_id(request['id']); meta = metadata(request['metadata'])
+        identifier = job_id(request['id']); meta = json.loads(canonical(metadata(request['metadata'])))
         key = workbook_identity(request['workbook'])
         require(key in self.books and key[0] == 'https', 'Original HTTPS no autorizado para lectura.')
         with self.lock:
@@ -177,8 +177,9 @@ class Reconciler:
             s = dict(id=identifier, state='reading', owner=book['name'], remote_document_id=book['remote_document_id'],
                      created_at=datetime.now().astimezone().isoformat(), source_path=book['local_path'],
                      workbook=request['workbook'], local_sha256=hashlib.sha256(data).hexdigest(), metadata=meta,
-                     writes=0, fully_reconciled=False,
-                     limitations=['Destinos externos no disponibles en Excel para Mac.',
+                     writes=0, fully_reconciled=False, live_unsaved=meta['isDirty'],
+                     limitations=['La lectura viva no acredita guardado ni publicación; isDirty se conserva y debe permanecer estable.',
+                                  'Destinos externos no disponibles en Excel para Mac.',
                                   'Presentación: solo formato numérico y visibilidad; sin estilos, gráficos, nombres ni objetos.',
                                   'Dos pasadas detectan cambios, pero no constituyen una instantánea atómica ni prueba de publicación en OneDrive.'],
                      counts=dict(input=0,formula=0,cached_result=0,number_format=0,sheet=0), differences=[],

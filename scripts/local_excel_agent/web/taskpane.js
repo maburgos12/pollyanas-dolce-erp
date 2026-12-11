@@ -215,7 +215,8 @@ byId('reconcile').addEventListener('click',()=>action(async()=>{
     },()=>cancelReading,id);
     stop.hidden=true;progress.removeAttribute('value');
     const counts=result.counts;
-    byId('reconcile-result').textContent=`Celdas cotejadas. Datos: ${counts.input}; fórmulas: ${counts.formula}; resultados calculados: ${counts.cached_result}; formato numérico: ${counts.number_format}; hojas: ${counts.sheet}. Recibo: ${id}. Revisión local en curso.`;
+    const saving=result.live_unsaved?' Lectura viva con guardado pendiente según Excel.':'';
+    byId('reconcile-result').textContent=`Celdas cotejadas.${saving} Datos: ${counts.input}; fórmulas: ${counts.formula}; resultados calculados: ${counts.cached_result}; formato numérico: ${counts.number_format}; hojas: ${counts.sheet}. Recibo: ${id}. Revisión local en curso.`;
     const reviewed=await api('/reconcile/review/'+id);
     byId('status').textContent='Cotejo de celdas terminado, con verificaciones pendientes. Recibo: '+id;
     const review=reviewed.local_review;
