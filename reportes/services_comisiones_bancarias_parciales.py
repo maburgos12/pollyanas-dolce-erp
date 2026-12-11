@@ -7,18 +7,54 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from .services_referencias_bancarias import limpiar_pie_referencia
+
+# Encabezados textuales verificados (chequera/contratación), prefijo exacto
+# traducido a la etiqueta ya reconocida por el clasificador estricto. Sólo
+# aplica aquí; el clasificador estricto no cambia su semántica.
+# El `(?![A-Z])` marca el final exacto del prefijo: `FISICO` no absorbe
+# `FISICOLOGIA` ni `(VENTANILLA)` absorbe `(VENTANILLA)OTRA`. Un dígito, espacio
+# o fin de cadena sí cierra el prefijo (casos reales chequera/contratación).
+_ALIAS_PREFIJOS_CONCEPTO = (
+    (re.compile(r'^COMISION POR EMISION DE CHEQUERA - LIBRAMIENTO DE CHEQUE[:;] ?\(VENTANILLA\)(?![A-Z])'),
+     'COMISION EMI.CHEQ - LIB.CHEQUE'),
+    (re.compile(r'^COMISION CONTRATACION - AFILIACION DE COMERCIO[:;] ?FISICO(?![A-Z])'),
+     'COMISION ALTA DE AFILIACION'),
+)
+
+
+def normalizar_alias_concepto(texto):
+    """Traduce sólo el prefijo exacto; preserva el resto de la descripción y
+    no absorbe conceptos TPV desconocidos."""
+    prefijo_iva, cuerpo = ('IVA ', texto[4:]) if texto.startswith('IVA ') else ('', texto)
+    for patron, etiqueta in _ALIAS_PREFIJOS_CONCEPTO:
+        coincidencia = patron.match(cuerpo)
+        if coincidencia:
+            return prefijo_iva + etiqueta + cuerpo[coincidencia.end():]
+    return texto
+
 
 def normalizar_referencia(descripcion, referencia):
     texto = ''.join(c for c in unicodedata.normalize('NFKD', descripcion.upper())
                     if not unicodedata.combining(c))
     texto = re.sub(r'\s+', ' ', texto).strip()
-    referencia = str(referencia or '').strip()
+    # Quitar el pie bancario antes de comparar con BENE: un pie válido no debe
+    # ocultar una contradicción real entre la referencia y el BENE declarado.
+    referencia = limpiar_pie_referencia(referencia)
     bene = re.match(r'^BENE ([0-9]{7})\s+', texto)
     conflicto = False
     if bene:
         valido = re.fullmatch(r'[0-9]{7}(?:[0-9]{3})?', referencia)
-        conflicto = bool(valido and referencia[:7] != bene.group(1))
-        if not valido:
+        # Si al limpiar el pie quedó una cola `|` desconocida pero con un prefijo
+        # bancario de 7/10 dígitos, el BENE no la pisa: se conserva la referencia
+        # y se marca conflicto si su identidad difiere del BENE.
+        prefijo = re.match(r'^([0-9]{7})(?:[0-9]{3})?(?![0-9])', referencia)
+        if valido:
+            conflicto = referencia[:7] != bene.group(1)
+        elif prefijo:
+            conflicto = prefijo.group(1) != bene.group(1)
+        else:
+            # Referencia ausente o basura sin prefijo bancario: política BENE.
             referencia = bene.group(1)
         texto = texto[bene.end():]
     if texto.startswith('DEPOSITOS MISCELANEOS.') and 'BONIFICACION' in texto:
@@ -45,7 +81,7 @@ def particionar_subtotales_conciliados(movimientos, *, afiliaciones_sucursales,
         error('El mes requiere un único origen bancario acreditado, sin representaciones superpuestas.')
     resultado = {g: {'base': Decimal(0), 'iva': Decimal(0)} for g in ('CENTRAL', 'SUCURSALES')}
     sin_asignar = {'base': Decimal(0), 'iva': Decimal(0)}
-    pendientes, depositos = [], []
+    pendientes, depositos, bases_verificadas = [], [], []
     bases_identificadas = {g: 0 for g in resultado}
     causas_clasificacion = {
         'Afiliación desconocida; no se repartió por ventas o presupuesto.',
@@ -61,6 +97,7 @@ def particionar_subtotales_conciliados(movimientos, *, afiliaciones_sucursales,
         if fila['tipo'] == 'abono' and texto.startswith('DEPOSITO NEGOCIOS AFILIADOS POR '):
             depositos.append(fila['id'])
             continue
+        texto = normalizar_alias_concepto(texto)
         es_iva = texto.startswith('IVA COMISION')
         if not (texto.startswith('COMISION') or es_iva):
             error('Concepto bancario sin clasificación documentada.')
@@ -89,8 +126,11 @@ def particionar_subtotales_conciliados(movimientos, *, afiliaciones_sucursales,
                     resultado[grupo][componente] += valor
                 if valores['base']:
                     bases_identificadas[grupo] += 1
+                    if campo == 'base':
+                        bases_verificadas.append({'id': fila['id'], 'grupo': grupo})
     for campo, control in (('base', control_base), ('iva', control_iva)):
         if sum((v[campo] for v in resultado.values()), sin_asignar[campo]) != control:
             error(f'Los movimientos no concilian el control fiscal de {campo}; corte incompleto o superpuesto.')
     return {'particion': resultado, 'sin_asignar': sin_asignar, 'pendientes': pendientes,
-            'depositos_excluidos': depositos, 'bases_identificadas': bases_identificadas}
+            'depositos_excluidos': depositos, 'bases_identificadas': bases_identificadas,
+            'bases_verificadas': bases_verificadas}

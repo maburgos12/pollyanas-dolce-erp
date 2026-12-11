@@ -126,7 +126,8 @@ def corte_comisiones(linea, contrato):
             continue
         if extra.get('source') != 'manual_csv':
             raise CoberturaIncompletaFuente('El origen bancario requiere el contrato CSV acreditado, sin mezclar representaciones.')
-        filas.append({**mov, 'archivo_hash': extra.get('archivo_hash'), 'referencia': extra.get('referencia'), 'raw_tipo': ''})
+        filas.append({**mov, 'archivo_hash': extra.get('archivo_hash'), 'referencia': extra.get('referencia'),
+                      'raw_tipo': '', 'raw': raw})
     recibos = list(ImportacionBancaria.objects.filter(cuenta_id=f['cuenta_id'], fuente='manual_csv',
         estado='importada', filas_con_error=0, archivo_hash__in={x['archivo_hash'] for x in filas})
         .order_by('pk').values('id', 'archivo_hash', 'estado', 'filas_con_error'))
@@ -148,8 +149,18 @@ def corte_comisiones(linea, contrato):
     base = sum((c[0] for c in controles), Decimal(0)).quantize(Decimal('.01'))
     iva = sum((c[1] for c in controles), Decimal(0)).quantize(Decimal('.01'))
     from .services_comisiones_bancarias_parciales import particionar_subtotales_conciliados
+    from .services_comisiones_bancarias_parejas import emparejar_iva_sin_concepto
     corte = particionar_subtotales_conciliados(filas, afiliaciones_sucursales=f['afiliaciones_sucursales'],
         afiliaciones_ecommerce=f['afiliaciones_ecommerce'], control_base=base, control_iva=iva)
+    pendientes_iva = [p for p in corte['pendientes'] if p['componente'] == 'iva']
+    emparejamientos = emparejar_iva_sin_concepto(filas, bases_verificadas=corte['bases_verificadas'],
+        pendientes_iva=pendientes_iva)
+    for iva_id, pareja in emparejamientos.items():
+        monto_iva = Decimal(next(p['importe'] for p in corte['pendientes'] if p['id'] == iva_id))
+        corte['particion'][pareja['grupo']]['iva'] += monto_iva
+        corte['sin_asignar']['iva'] -= monto_iva
+    if emparejamientos:
+        corte['pendientes'] = [p for p in corte['pendientes'] if p['id'] not in emparejamientos]
     if corte['pendientes'] and not corte['bases_identificadas'][f['grupo']]:
         raise CoberturaIncompletaFuente('No hay comisiones base identificadas para este grupo; los importes sin asignar no acreditan real cero.')
     pendientes = ['BBVA y otros servicios de pago no incluidos en este subtotal BanBajío.'] if f['grupo'] == 'CENTRAL' else []
@@ -161,6 +172,10 @@ def corte_comisiones(linea, contrato):
             importe_sin_asignar={k: str(v) for k, v in corte['sin_asignar'].items()})
     if corte['depositos_excluidos']:
         referencias_parciales['depositos_netos_excluidos'] = corte['depositos_excluidos']
+    if emparejamientos:
+        referencias_parciales['emparejamientos_iva'] = [
+            {'iva_id': iva_id, 'base_id': pareja['base_id'], 'grupo': pareja['grupo'], 'prueba': pareja['prueba']}
+            for iva_id, pareja in emparejamientos.items()]
     grupo = corte['particion'][f['grupo']]
     return grupo['base'].quantize(Decimal('.01')), {
         'movimientos_bancarios': [m['id'] for m in filas], 'importaciones': recibos,
