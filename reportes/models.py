@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
@@ -1391,18 +1392,56 @@ class ReglaFuenteRubro(models.Model):
             porcentaje = Decimal(str(filtros.get("porcentaje")))
         except (TypeError, ValueError, ArithmeticError):
             raise ValidationError({"filtros": "Una distribución requiere porcentaje numérico."})
-        if porcentaje <= 0 or porcentaje > 100:
+        if not porcentaje.is_finite() or porcentaje <= 0 or porcentaje > 100:
             raise ValidationError({"filtros": "El porcentaje debe ser mayor a 0 y máximo 100%."})
-        total = porcentaje
+        inicio, fin = self._ventana_mensual_distribucion(filtros)
+        eventos = {}
+
+        def agregar(desde, hasta, valor):
+            if desde <= hasta:
+                eventos[desde] = eventos.get(desde, Decimal("0")) + valor
+                eventos[hasta + 1] = eventos.get(hasta + 1, Decimal("0")) - valor
+
+        agregar(inicio, fin, porcentaje)
         existentes = type(self).objects.filter(
             activa=True,
             modo_asignacion=self.MODO_DISTRIBUCION,
             clave_fuente=self.clave_fuente,
         ).exclude(pk=self.pk)
-        for filtros in existentes.values_list("filtros", flat=True):
-            total += Decimal(str((filtros or {}).get("porcentaje", 0)))
+        for otros in existentes.values_list("filtros", flat=True):
+            desde, hasta = self._ventana_mensual_distribucion(otros or {})
+            try:
+                valor = Decimal(str((otros or {}).get("porcentaje", 0)))
+                if not valor.is_finite() or valor <= 0 or valor > 100:
+                    raise ValueError
+            except (ValueError, ArithmeticError):
+                raise ValidationError({"filtros": "Existe una distribución con porcentaje inválido."})
+            agregar(max(inicio, desde), min(fin, hasta), valor)
+        acumulado = total = Decimal("0")
+        for mes in sorted(eventos):
+            acumulado += eventos[mes]
+            total = max(total, acumulado)
         if total > 100:
             raise ValidationError({"filtros": f"La distribución de esta fuente supera 100% ({total}%)."})
+
+    @staticmethod
+    def _ventana_mensual_distribucion(filtros):
+        """Mismos límites inclusivos del lector, evaluados el primero de cada mes."""
+        def fecha(valor):
+            if not valor:
+                return None
+            texto = str(valor)
+            return date.fromisoformat(texto + "-01" if len(texto) == 7 else texto)
+
+        try:
+            desde, hasta = fecha(filtros.get("desde")), fecha(filtros.get("hasta"))
+            if desde and hasta and desde > hasta:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValidationError({"filtros": "Vigencia inválida: usa fechas ISO y desde no posterior a hasta."})
+        inicio = desde.year * 12 + desde.month - 1 + (desde.day > 1) if desde else 0
+        fin = hasta.year * 12 + hasta.month - 1 if hasta else 120000
+        return inicio, fin
 
     def save(self, *args, **kwargs):
         if (
