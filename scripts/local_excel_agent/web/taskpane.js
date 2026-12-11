@@ -216,7 +216,7 @@ byId('reconcile').addEventListener('click',()=>action(async()=>{
     stop.hidden=true;progress.removeAttribute('value');
     const counts=result.counts;
     const saving=result.live_unsaved?' Lectura viva con guardado pendiente según Excel.':'';
-    const sampling=result.omitted_samples?.number_format?' Formatos: conteo completo y muestra de 1,000 diferencias en el recibo.':'';
+    const sampling=Object.values(result.omitted_samples||{}).some(n=>n>0)?' Conteos completos; hasta 1,000 ejemplos por categoría en el recibo. Evidencia completa en el registro local de diferencias.':'';
     byId('reconcile-result').textContent=`Celdas cotejadas.${saving} Datos: ${counts.input}; fórmulas: ${counts.formula}; resultados calculados: ${counts.cached_result}; formato numérico: ${counts.number_format}; hojas: ${counts.sheet}.${sampling} Recibo: ${id}. Revisión local en curso.`;
     const reviewed=await api('/reconcile/review/'+id);
     byId('status').textContent='Cotejo de celdas terminado, con verificaciones pendientes. Recibo: '+id;

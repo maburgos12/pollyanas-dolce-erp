@@ -11,13 +11,17 @@ from scripts.local_excel_agent.reconcile import Reconciler, remote_books
 
 class ReconcileTests(unittest.TestCase):
     def test_format_noise_counts_all_without_hiding_input_or_formula_evidence(self):
-        receipt=dict(counts=dict(input=0,formula=0,cached_result=0,number_format=0,sheet=0),differences=[],omitted_samples=dict(number_format=0))
+        job=self.start();receipt=self.reader.sessions[job['id']]
         for i in range(2500):self.reader.difference(receipt,'number_format','GENERAL',str(i),'local','native')
         self.reader.difference(receipt,'input','GENERAL','A1',2,3)
         self.assertEqual(receipt['counts']['number_format'],2500)
         self.assertEqual(receipt['omitted_samples']['number_format'],1500)
         self.assertEqual(len(receipt['differences']),1001)
         self.assertEqual(receipt['differences'][-1]['kind'],'input')
+        saved=self.reader.write(receipt)
+        evidence=(self.reader.root/saved['difference_file']).read_text().splitlines()
+        self.assertEqual(len(evidence),2501)
+        self.assertEqual(json.loads(evidence[-1])['kind'],'input')
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

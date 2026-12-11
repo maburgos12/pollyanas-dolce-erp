@@ -147,9 +147,18 @@ class Reconciler:
         self.lock = threading.Lock()
 
     def write(self, session):
+        self.flush_differences(session)
         receipt = {k:v for k,v in session.items() if not k.startswith('_')}
         atomic_write(self.root / (receipt['id'] + '.json'), canonical(receipt).encode())
         return receipt
+
+    def flush_differences(self, session):
+        pending = session.get('_pending_differences', [])
+        if pending:
+            with (self.root / session['difference_file']).open('ab') as handle:
+                handle.write(('\n'.join(canonical(x) for x in pending) + '\n').encode())
+                handle.flush()
+            pending.clear()
 
     def get(self, identifier):
         job_id(identifier)
@@ -184,9 +193,11 @@ class Reconciler:
                                   'Presentación: solo formato numérico y visibilidad; sin estilos, gráficos, nombres ni objetos.',
                                   'Dos pasadas detectan cambios, pero no constituyen una instantánea atómica ni prueba de publicación en OneDrive.'],
                      counts=dict(input=0,formula=0,cached_result=0,number_format=0,sheet=0), differences=[],
-                     omitted_samples=dict(number_format=0),
+                     omitted_samples=dict(input=0,formula=0,cached_result=0,number_format=0,sheet=0),
+                     difference_file=identifier + '.differences.jsonl', _pending_differences=[],
                      _source=source, _book=book, _started=time.monotonic(), _plan=list(tiles(meta)),
                      _hashes=[], _first=0, _second=0)
+            atomic_write(self.root / s['difference_file'], b'')
             self.sessions[identifier] = s
             return self.write(s) | dict(blocks=len(s['_plan']))
 
@@ -224,18 +235,20 @@ class Reconciler:
                                       number_format=data['numberFormat'][y][x], error=data['valueTypes'][y][x]=='Error')
                         self.compare(s,sheet,r+y,c+x,local.get((r+y,c+x),EMPTY),actual)
                 s['_hashes'].append(digest); s['_first'] += 1
+            self.flush_differences(s)
             return dict(id=identifier, accepted=index, pass_=pass_)
 
     def difference(self,s,kind,sheet,where,before,after):
-        # Count every format difference, retaining the first 1000 examples. Financial
-        # inputs/formulas/results retain full evidence and their separate hard cap.
-        if kind == 'number_format' and s['counts'][kind] >= 1000:
-            s['counts'][kind] += 1
-            s['omitted_samples']['number_format'] += 1
-            return
-        require(len(s['differences']) < 200000, 'Demasiadas diferencias; el cotejo no se declarará completo.')
+        # Full evidence is streamed per block to a private journal; UI/JSON keep
+        # only bounded examples. No differences are normalized or discarded.
+        require(sum(s['counts'].values()) < 2000000, 'Demasiadas diferencias; el cotejo no se declarará completo.')
         s['counts'][kind] += 1
-        s['differences'].append(dict(kind=kind,sheet=sheet,address=where,local=before,original=after))
+        difference = dict(kind=kind,sheet=sheet,address=where,local=before,original=after)
+        s['_pending_differences'].append(difference)
+        if s['counts'][kind] <= 1000:
+            s['differences'].append(difference)
+        else:
+            s['omitted_samples'][kind] += 1
 
     def compare(self,s,sheet,r,c,before,after):
         where = address(r,c)

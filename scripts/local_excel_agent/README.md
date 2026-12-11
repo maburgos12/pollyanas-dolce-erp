@@ -145,10 +145,11 @@ Las dos pasadas detectan cambios; no garantizan una instantánea atómica.
 El límite nativo es de ocho millones de celdas, siempre en bloques de 2,000;
 la fuente local conserva un límite separado de dos millones de celdas almacenadas.
 Así se admiten rangos anchos de Excel sin descartar silenciosamente sus márgenes.
-Se cuentan todas las diferencias de formato numérico y se guardan sus primeros
-1,000 ejemplos; `omitted_samples.number_format` declara el resto. Las diferencias
-de datos, fórmulas y resultados se conservan completas hasta el límite de 200,000
-entradas; superarlo invalida el cotejo en lugar de ocultar evidencia financiera.
+Todas las diferencias se conservan por bloques en `UUID.differences.jsonl`, privado,
+referido por `difference_file`. El recibo JSON y la interfaz conservan los primeros
+1,000 ejemplos por categoría; `omitted_samples` declara los ejemplos restantes en
+el registro completo. El límite total es de dos millones de diferencias;
+superarlo invalida el cotejo en lugar de ocultar evidencia financiera.
 
 La fuente local se lee en memoria con `openpyxl==3.1.2`, ya declarado en
 `requirements.txt`. Nunca se guarda ni se crea otra copia Excel. El recibo privado
