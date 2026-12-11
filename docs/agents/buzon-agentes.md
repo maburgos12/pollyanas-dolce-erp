@@ -179,3 +179,10 @@ STM: alcance complementario mínimo `reportes/services_fuentes_nativas.py`: etiq
 - **Estado**: implementación en worktree propio; PG16 de tarea registrado en `ENLACES-AMPLIACION-M4-11DIC/RECURSOS.json`. coding-m4 produjo apoyo documental y propuesta de código truncada; Sonnet implementó el lector y alcanzó su límite de sesión. Codex corrigió custodia/identidad y completa pruebas, revisión y entrega.
 
 Comisiones documentales: se añade únicamente `/storage/controles_financieros/` a `.gitignore` para mantener fuera de Git la custodia financiera privada. No cambia servicios ni configuración del importador.
+
+### 2026-12-11 · Detalle existente en meses excluyentes · codex-rentabilidad
+- **Dueño/alcance**: mismo chat de rentabilidad, tarea `erp-fuentes-excluyentes`, worktree propio registrado. Consumidores Reportes/Rentabilidad.
+- **Archivos**: `services_fuentes_nativas.py`, `tests_lineas_excluyentes.py`; no cambios de modelos, importación, colas ni UI.
+- **Contrato**: opción explícita `exigir_periodos_excluyentes: true` en `LINEAS_REALES`; rechaza dos reales no nulos del mismo mes (incluso cero o sin soporte), y fuentes inactivas. Los contratos aditivos existentes conservan su comportamiento.
+- **Aplicación posterior**: herramientas1853 (detalle1188 junio), diversos1857 (1195 octubre), publicidad1870 (1579 abril), preservando históricos ya enlazados; no agregar consolidaciones nuevas ni detalle de meses ya cubiertos. Revalidar fuentes, contratos y exclusión por partida antes de aplicar.
+- **Orden**: revisión, pruebas PostgreSQL16, CI y publicación oficial; luego enlaces nativos y consumidor real. Evidencia y recursos propios en `ENLACES-AMPLIACION-M4-11DIC/EXCLUSIVIDAD`. coding-m4 propuso una función breve que requirió correcciones; no demuestra ahorro.
