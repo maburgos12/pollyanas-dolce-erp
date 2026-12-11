@@ -167,3 +167,15 @@ Cada entrada lleva:
 - **Estado**: en curso. Compose `erp_capital_stm_documentado`, puerto55599, tmpfs exclusivo; propietario `codex-rentabilidad`.
 
 STM: alcance complementario mínimo `reportes/services_fuentes_nativas.py`: etiqueta genérica del lector compartido de capital, sin cambiar contrato ni cálculo.
+
+
+### 2026-12-11 — Comisiones documentales ya cotejadas (America/Mazatlan)
+
+- **Quién**: Codex/Claude Sonnet, `codex/reportes-comisiones-documentales`, tarea `pollyanas-dolce-erp`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`; continuidad autorizada por Mauricio para completar enlaces existentes.
+- **Archivos reclamados**: `reportes/services_comisiones_documentales.py`, `reportes/services_comisiones_documentales_filas.py`, `reportes/tests_comisiones_documentales.py`, `reportes/services_fuentes_nativas.py`, `reportes/services_presupuesto_nativo.py`.
+- **Qué entrega**: en curso. Fuente explícita de controles documentales bancarios ya cotejados con CFDI, separada de importación de movimientos; reutiliza registros de gasto y preserva IVA, afiliaciones y empresa. No se modifica el importador, sus límites, modelos, migraciones, colas o servicios.
+- **Qué espera del otro**: conservar estos archivos mientras se integran las fuentes. Se continúa el alcance bancario previo del mismo chat; no reutilizar recursos ni ramas cerrados.
+- **Orden de publicación**: implementación, revisión, pruebas afectadas PostgreSQL16, CI y publicación oficial; después custodia privada de controles/enlaces y verificación del consumidor. No se presenta una previsualización como importación bancaria ni se duplican cargos.
+- **Estado**: implementación en worktree propio; PG16 de tarea registrado en `ENLACES-AMPLIACION-M4-11DIC/RECURSOS.json`. coding-m4 produjo apoyo documental y propuesta de código truncada; Sonnet implementó el lector y alcanzó su límite de sesión. Codex corrigió custodia/identidad y completa pruebas, revisión y entrega.
+
+Comisiones documentales: se añade únicamente `/storage/controles_financieros/` a `.gitignore` para mantener fuera de Git la custodia financiera privada. No cambia servicios ni configuración del importador.

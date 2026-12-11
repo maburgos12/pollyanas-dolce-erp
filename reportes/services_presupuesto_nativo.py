@@ -555,6 +555,10 @@ def _validar_particion_contratos(contratos):
                     if not complemento_del_neto:
                         raise ValidationError('Dos partidas comparten rubros primarios; se duplicaría el gasto.')
                 continue
+            if ({lector, previo['lector']} == {'COMISIONES_BANCARIAS', 'COMISIONES_DOCUMENTALES'}
+                    and filtros.get('cuenta_id') == previo['filtros'].get('cuenta_id')):
+                raise ValidationError(
+                    'No se mezcla el lector bancario y el documental de comisiones para la misma cuenta; duplicaría datos.')
             if lector != previo['lector']:
                 continue
             if lector == 'NO_ADITIVO':
@@ -566,7 +570,7 @@ def _validar_particion_contratos(contratos):
                         raise ValidationError('Dos partidas comparten RFC y componente fiscal; se duplicaría.')
                     # RFC igual pero componente distinto: OK (partición excluyente)
                 continue
-            if lector == 'COMISIONES_BANCARIAS':
+            if lector in {'COMISIONES_BANCARIAS', 'COMISIONES_DOCUMENTALES'}:
                 otro = previo['filtros']
                 if filtros['cuenta_id'] == otro['cuenta_id']:
                     comunes = set(filtros) - {'grupo'}

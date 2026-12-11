@@ -116,3 +116,6 @@ storage/dg_reports/logs/*.log
 
 # Dedicated hours bot private runtime configuration
 .hours-agent/
+
+# Controles financieros privados; nunca versionar estados ni extracciones.
+/storage/controles_financieros/
