@@ -557,7 +557,7 @@ def build_preview(row, text, config, actor, ids, rules, *, note='', after=None):
     row.revision = payload['revision']
     row.nonce = secrets.token_hex(16)
     row.expires_at = timezone.now() + timedelta(minutes=20)
-    warning = ('\n\n<b>Revisa antes de aprobar</b>\nHorarios aprobados que coinciden en fechas: '
+    warning = ('\n\n<b>Revisa antes de aprobar</b>\nPuede reemplazar horarios aprobados de igual prioridad: '
                + ', '.join(escape(item['code']) for item in snapshot)
                + '. Las excepciones de mayor prioridad se conservan.') if snapshot else ''
     preview = preview_text(obj) + warning
