@@ -143,3 +143,12 @@ Cada entrada lleva:
 - **Qué espera del otro**: conservar estos cambios acotados; no se modifica ni integra el worktree ajeno de #1218. No hay reclamación previa de estas rutas en este buzón al corte.
 - **Orden**: #1910 desplegado y catálogo/importación nativos auditados; pruebas, revisión y CI de esta corrección antes de publicar. Después recuperación auditada del movimiento exacto ya importado, sin borrar/reimportar el lote ni declarar capital conectado antes de su desglose.
 - **Estado**: abierto; 33 movimientos sin conciliar, discrepancia de dirección localizada; importes 2027 preservados. Expediente privado `rentabilidad-erp-nas-completa-20261208/BBVA-N06-10DIC`.
+
+### 2026-12-10 18:08 — Complemento local de Excel (America/Mazatlan)
+
+- **Quién**: Codex, tarea `ia-local-excel-writer-20261210`, rama `codex/orquestacion-excel-local-writer`.
+- **Archivos reclamados**: paso nuevo de pruebas en `.github/workflows/ci.yml`; implementación propia en `scripts/local_excel_agent/**` y diseño/plan de esta tarea.
+- **Qué entrega**: complemento independiente aprobado por Mauricio, con Qwen privado, rangos explícitos, respaldo vivo y recibos. Solo se agrega un paso Python/Node al job `checks`; se conservan los demás gates y el runner.
+- **Qué espera del otro**: conservar ese paso al editar CI. No modifica router, modelos, servicios ERP ni los archivos fiscales/BBVA reclamados.
+- **Orden**: sin dependencia de publicación ERP. Piloto nativo, recuperación y observación sin chat antes de habilitar presupuesto.
+- **Estado**: en curso; certificado propio sin confiar y manifiesto sin cargar; macOS denegó acceso directo al contenedor de Excel. Revisión de recursos 11/12/2026, propietario Mauricio.
