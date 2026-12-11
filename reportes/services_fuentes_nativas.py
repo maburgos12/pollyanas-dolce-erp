@@ -77,9 +77,10 @@ LECTOR_VENTAS = "VENTAS_POS_PARTICION"
 LECTOR_NO_ADITIVO = "NO_ADITIVO"
 LECTOR_RETENCIONES = "CFDI_RETENCIONES_RUBROS"
 LECTOR_COMISIONES = "COMISIONES_BANCARIAS"
+LECTOR_COMISIONES_DOCUMENTALES = "COMISIONES_DOCUMENTALES"
 LECTOR_ACUSES_FISCALES = "ACUSES_FISCALES"
 LECTOR_CAPITAL_CREDITO_DOCUMENTADO = "CAPITAL_CREDITO_DOCUMENTADO"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES, LECTOR_ACUSES_FISCALES, LECTOR_CAPITAL_CREDITO_DOCUMENTADO}
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES, LECTOR_COMISIONES_DOCUMENTALES, LECTOR_ACUSES_FISCALES, LECTOR_CAPITAL_CREDITO_DOCUMENTADO}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -101,6 +102,31 @@ def _validar_filtros_nomina_conceptos(filtros: dict) -> tuple[list[str], int | N
     if extra:
         raise ContratoInvalido(f"Filtros no permitidos en el contrato: {sorted(extra)}.")
     return list(codigos), sucursal_id
+
+
+def _validar_filtros_comisiones_base(filtros: dict, *, claves_extra: frozenset = frozenset()) -> None:
+    """Filtros comunes a ``COMISIONES_BANCARIAS`` y ``COMISIONES_DOCUMENTALES``:
+    cuenta/RFC/documento/grupo e identidades de afiliación disjuntas."""
+    claves = {'cuenta_id', 'cuenta_documento', 'rfc_empresa', 'grupo',
+              'afiliaciones_sucursales', 'afiliaciones_ecommerce'} | claves_extra
+    if (set(filtros) != claves or type(filtros['cuenta_id']) is not int
+            or filtros['cuenta_id'] < 1 or not isinstance(filtros['grupo'], str)
+            or filtros['grupo'] not in {'CENTRAL', 'SUCURSALES'}
+            or not isinstance(filtros['cuenta_documento'], str)
+            or re.fullmatch(r'[0-9]{10,18}', filtros['cuenta_documento']) is None
+            or not isinstance(filtros['rfc_empresa'], str)
+            or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
+        raise ContratoInvalido('Comisiones requiere cuenta, RFC, grupo e identidades explícitas.')
+    conjuntos = []
+    for clave in ('afiliaciones_sucursales', 'afiliaciones_ecommerce'):
+        valores = filtros[clave]
+        if (not isinstance(valores, list) or not 1 <= len(valores) <= 50
+                or any(not isinstance(v, str) or re.fullmatch(r'[0-9]{7}', v) is None for v in valores)
+                or len(set(valores)) != len(valores)):
+            raise ContratoInvalido('Afiliaciones requiere identidades de siete dígitos distintas.')
+        conjuntos.append(set(valores))
+    if conjuntos[0] & conjuntos[1]:
+        raise ContratoInvalido('Una afiliación no puede ser sucursal y comercio electrónico.')
 
 
 def validar_contrato_fuente_erp(contrato) -> dict:
@@ -139,26 +165,26 @@ def validar_contrato_fuente_erp(contrato) -> dict:
                 or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
             raise ContratoInvalido('Capital de credito documentado requiere instrumento_id y rfc_empresa exactos.')
     elif lector == LECTOR_COMISIONES:
-        claves = {'cuenta_id', 'cuenta_documento', 'rfc_empresa', 'grupo',
-                  'afiliaciones_sucursales', 'afiliaciones_ecommerce'}
-        if (set(filtros) != claves or type(filtros['cuenta_id']) is not int
-                or filtros['cuenta_id'] < 1 or not isinstance(filtros['grupo'], str)
-                or filtros['grupo'] not in {'CENTRAL', 'SUCURSALES'}
-                or not isinstance(filtros['cuenta_documento'], str)
-                or re.fullmatch(r'[0-9]{10,18}', filtros['cuenta_documento']) is None
-                or not isinstance(filtros['rfc_empresa'], str)
-                or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
-            raise ContratoInvalido('Comisiones requiere cuenta, RFC, grupo e identidades explícitas.')
-        conjuntos = []
-        for clave in ('afiliaciones_sucursales', 'afiliaciones_ecommerce'):
-            valores = filtros[clave]
-            if (not isinstance(valores, list) or not 1 <= len(valores) <= 50
-                    or any(not isinstance(v, str) or re.fullmatch(r'[0-9]{7}', v) is None for v in valores)
-                    or len(set(valores)) != len(valores)):
-                raise ContratoInvalido('Afiliaciones requiere identidades de siete dígitos distintas.')
-            conjuntos.append(set(valores))
-        if conjuntos[0] & conjuntos[1]:
-            raise ContratoInvalido('Una afiliación no puede ser sucursal y comercio electrónico.')
+        _validar_filtros_comisiones_base(filtros)
+    elif lector == LECTOR_COMISIONES_DOCUMENTALES:
+        _validar_filtros_comisiones_base(filtros, claves_extra={'controles_documentales'})
+        controles = filtros['controles_documentales']
+        if not isinstance(controles, dict) or not 1 <= len(controles) <= 24:
+            raise ContratoInvalido('controles_documentales requiere de 1 a 24 periodos explícitos.')
+        for clave_periodo, ref in controles.items():
+            if not isinstance(clave_periodo, str) or re.fullmatch(r'\d{4}-(?:0[1-9]|1[0-2])-01', clave_periodo) is None:
+                raise ContratoInvalido('Cada clave de controles_documentales debe ser YYYY-MM-01 explícita.')
+            try:
+                date.fromisoformat(clave_periodo)
+            except ValueError as exc:
+                raise ContratoInvalido('El periodo documental no es una fecha válida.') from exc
+            if (not isinstance(ref, dict) or set(ref) != {'archivo', 'sha256'}
+                    or not isinstance(ref.get('archivo'), str)
+                    or re.fullmatch(r'[0-9a-f]{64}\.json', ref['archivo']) is None
+                    or not isinstance(ref.get('sha256'), str)
+                    or re.fullmatch(r'[0-9a-f]{64}', ref['sha256']) is None
+                    or ref['archivo'] != f"{ref['sha256']}.json"):
+                raise ContratoInvalido('Cada control documental requiere archivo y sha256 coherentes, sin claves extra.')
     elif lector == LECTOR_VENTAS:
         from .services_presupuesto_maestro import normalize_header_text
         if set(filtros) != {'grupo','complementos_nombres','separados_nombres'} or filtros['grupo'] not in {'POSTRES','COMPLEMENTOS'}:
@@ -497,6 +523,7 @@ _LECTORES_CONTRATO = {
     LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_CAPITAL_CREDITO_DOCUMENTADO: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
+    LECTOR_COMISIONES_DOCUMENTALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[0],
@@ -512,6 +539,7 @@ _REFERENCIAS_CONTRATO = {
     LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_CAPITAL_CREDITO_DOCUMENTADO: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
+    LECTOR_COMISIONES_DOCUMENTALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
     LECTOR_VENTAS: lambda linea, contrato: _corte_ventas_pos(linea,contrato)[1],
@@ -534,6 +562,9 @@ def leer_corte_contrato(linea, contrato):
     if contrato['lector'] == LECTOR_COMISIONES:
         from .services_comisiones_bancarias import corte_comisiones
         return corte_comisiones(linea, contrato)
+    if contrato['lector'] == LECTOR_COMISIONES_DOCUMENTALES:
+        from .services_comisiones_documentales import corte_comisiones_documentales
+        return corte_comisiones_documentales(linea, contrato)
     if contrato['lector'] == LECTOR_RETENCIONES:
         from .services_retenciones_cfdi import corte_retenciones
         return corte_retenciones(linea, contrato)
@@ -714,6 +745,7 @@ def estado_conexiones(periodo, version):
                     'IMSS_PATRONAL':'Cédula IMSS patronal', 'RCV_PATRONAL':'Cédula RCV patronal',
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
                     'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
+                    'COMISIONES_DOCUMENTALES':'Comisiones documentales (estado de cuenta cotejado)',
                     'ACUSES_FISCALES':'Acuses de operación fiscal',
                     'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto',
                     'CAPITAL_CREDITO_DOCUMENTADO':'Capital de crédito documentado'}[contrato['lector']], True
