@@ -716,7 +716,7 @@ def estado_conexiones(periodo, version):
                     'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
                     'ACUSES_FISCALES':'Acuses de operación fiscal',
                     'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto',
-                    'CAPITAL_CREDITO_DOCUMENTADO':'Capital de credito BBVA documentado'}[contrato['lector']], True
+                    'CAPITAL_CREDITO_DOCUMENTADO':'Capital de crédito documentado'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
         except FuenteNativaError as exc:

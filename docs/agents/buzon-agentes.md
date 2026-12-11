@@ -154,3 +154,16 @@ Cada entrada lleva:
 - **Orden**: implementación acotada, PG16 propio, revisión/OCR y CI del SHA vigente; publicar antes de crear catálogo de crédito, registrar desglose de octubre y enlazar mensualidades2027 sin alterar importes. Verificar lector/consumidor y retirar el entorno respaldadamente.
 - **Qué espera del otro**: conservar archivos reclamados y la marca «Parcial · subtotal documentado» del consumidor integral. La verificación conjunta de #1882 sigue pendiente; este lector no la declara resuelta.
 - **Estado**: abierto. Entorno propio `erp_capital_bbva_documentado`, puerto55598, dueño `codex-rentabilidad`. No recursos de1910/1911 activos: fueron retirados respaldadamente.
+
+
+### 2026-12-10 — Continuidad capital STM documentado (America/Mazatlan)
+
+- **Quién**: Codex coordina/verifica, Claude Code implementa; tarea `capital-stm-documentado-20261210`, rama `codex/conciliacion-capital-stm`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Archivos reclamados**: `conciliacion/services/creditos_documentados.py`, nuevo `conciliacion/services/capital_stm_documentado.py`, nuevo `conciliacion/tests/test_capital_stm_documentado.py`, `reportes/tests_capital_credito.py`. Se conserva modelo/lector de #1914; no migraciones ni cambios al validador BBVA.
+- **Qué entrega**: principal STM con auxiliar original, contrato/póliza, cargo nativo y CFDI de intereses cotejados; inscripción/revalidación cerradas e idempotencia; futuro sin pago sigue pendiente.
+- **Autorización**: continuidad ordenada por Mauricio para las18 partidas, con Claude y las3IA locales, reutilizando plan STM revisable. Evidencia privada en `CIERRE-18-11DIC`; no repetir aplicación BBVA ni abono2025.
+- **Qué espera del otro**: nada; fuentes y registro BBVA ya integrados en base1bd0ccaa. Sin reclamación ajena activa STM localizada.
+- **Orden**: revisión/PG16 propio/CI vigente → publicación oficial → maestros/pagos STM cotejados y consumidor → cierre respaldado.
+- **Estado**: en curso. Compose `erp_capital_stm_documentado`, puerto55599, tmpfs exclusivo; propietario `codex-rentabilidad`.
+
+STM: alcance complementario mínimo `reportes/services_fuentes_nativas.py`: etiqueta genérica del lector compartido de capital, sin cambiar contrato ni cálculo.

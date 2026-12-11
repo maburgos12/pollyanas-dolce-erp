@@ -677,6 +677,18 @@ def registrar_pago_credito_documentado(
 # --------------------------------------------------------------------------
 
 def revalidar_pago_credito_documentado(pago: PagoCreditoDocumentado) -> bool:
+    # Despacho lazy (evita import circular a nivel de modulo): la evidencia
+    # de un pago STM (contraparte financiera no bancaria, cuenta propia
+    # Bajio) se marca con este discriminador explicito y se revalida con sus
+    # propias reglas en conciliacion.services.capital_stm_documentado; el
+    # literal debe coincidir EXACTO con `DISCRIMINADOR_STM` de ese modulo.
+    # Un pago BBVA nunca lleva esta clave, por lo que sigue el camino de
+    # abajo sin cambios.
+    if (pago.evidencia or {}).get("discriminador") == "stm_auxiliar_v1":
+        from conciliacion.services.capital_stm_documentado import revalidar_pago_capital_stm_documentado
+
+        return revalidar_pago_capital_stm_documentado(pago)
+
     try:
         instrumento = InstrumentoFinancieroConciliacion.objects.get(pk=pago.instrumento_id)
         movimiento = MovimientoBancario.objects.get(pk=pago.movimiento_id)
