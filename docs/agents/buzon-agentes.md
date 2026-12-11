@@ -154,3 +154,11 @@ Cada entrada lleva:
 - **Orden**: implementación acotada, PG16 propio, revisión/OCR y CI del SHA vigente; publicar antes de crear catálogo de crédito, registrar desglose de octubre y enlazar mensualidades2027 sin alterar importes. Verificar lector/consumidor y retirar el entorno respaldadamente.
 - **Qué espera del otro**: conservar archivos reclamados y la marca «Parcial · subtotal documentado» del consumidor integral. La verificación conjunta de #1882 sigue pendiente; este lector no la declara resuelta.
 - **Estado**: abierto. Entorno propio `erp_capital_bbva_documentado`, puerto55598, dueño `codex-rentabilidad`. No recursos de1910/1911 activos: fueron retirados respaldadamente.
+### 2026-12-10 18:08 — Complemento local de Excel (America/Mazatlan)
+
+- **Quién**: Codex, tarea `ia-local-excel-writer-20261210`, rama `codex/orquestacion-excel-local-writer`.
+- **Archivos reclamados**: paso nuevo de pruebas en `.github/workflows/ci.yml`; implementación propia en `scripts/local_excel_agent/**` y diseño/plan de esta tarea.
+- **Qué entrega**: complemento independiente aprobado por Mauricio, con Qwen privado, rangos explícitos, respaldo vivo y recibos. Solo se agrega un paso Python/Node al job `checks`; se conservan los demás gates y el runner.
+- **Qué espera del otro**: conservar ese paso al editar CI. No modifica router, modelos, servicios ERP ni los archivos fiscales/BBVA reclamados.
+- **Orden**: sin dependencia de publicación ERP. Piloto nativo, recuperación y observación sin chat antes de habilitar presupuesto.
+- **Estado**: en curso; certificado propio sin confiar y manifiesto sin cargar; macOS denegó acceso directo al contenedor de Excel. Revisión de recursos 11/12/2026, propietario Mauricio.
