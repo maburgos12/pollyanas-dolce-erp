@@ -73,6 +73,17 @@ class HTTPTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(HTTPError):
                 self.call(path, body)
 
+    def test_office_host_query_loads_static_panel_without_widening_routes(self):
+        headers = {'Host': f'localhost:{self.server.server_port}'}
+        req = Request(self.base + '/taskpane.html?_host_Info=Excel%24Mac%2416.0', headers=headers)
+        with urlopen(req, timeout=3) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn(b'taskpane.js', response.read())
+        for path in ['/unknown?_host_Info=Excel', '/../config.json?_host_Info=Excel']:
+            with self.subTest(path=path), self.assertRaises(HTTPError) as error:
+                urlopen(Request(self.base + path, headers=headers), timeout=3)
+            self.assertEqual(error.exception.code, 404)
+
 
 if __name__ == '__main__':
     unittest.main()

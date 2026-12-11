@@ -1,6 +1,14 @@
 /* Deterministic executor shared by the task pane and failure-path tests. */
 (function (root) {
   'use strict';
+  function workbookUrl(value) {
+    if (typeof value !== 'string' || !value || value.startsWith('//')) {
+      throw new Error('Excel no devolvió una ubicación absoluta del libro.');
+    }
+    // Excel for Mac returns a POSIX path for local documents. Encode each
+    // segment without resolving dot segments; the server validates enrollment.
+    return value.startsWith('/') ? 'file://' + value.split('/').map(encodeURIComponent).join('/') : value;
+  }
   function equal(a, b) {
     if (a === b) return true;
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object' ||
@@ -41,6 +49,6 @@
       throw error;
     }
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = {execute, verify, equal};
-  else root.LocalExcelExecutor = {execute, verify, equal};
+  if (typeof module !== 'undefined' && module.exports) module.exports = {execute, verify, equal, workbookUrl};
+  else root.LocalExcelExecutor = {execute, verify, equal, workbookUrl};
 })(typeof globalThis !== 'undefined' ? globalThis : this);
