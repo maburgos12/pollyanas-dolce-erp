@@ -159,6 +159,17 @@ def update_program(root):
         atomic_write(root / 'installation.json', canonical(receipt).encode())
 
 
+def enable_reader(root, budget_dir):
+    from .reconcile import remote_books
+    root, budget_dir = Path(root).resolve(), Path(budget_dir).resolve()
+    config = json.loads((root / 'config.json').read_text())
+    require(all((budget_dir / name).as_uri() in config['allowed_workbooks'] for name in BOOKS),
+            'Usa el mismo directorio canónico de los cuatro libros ya autorizados.')
+    # Separate enrollment: never append HTTPS identities or the other four books to writer config.
+    atomic_write(root / 'readonly-books.json', canonical(dict(budget_dir=str(budget_dir),
+        books=remote_books(budget_dir), source='Ocho propietarios identificados en carpeta OneDrive Presupuesto 2027, drive 34D24304B8D83F35')).encode())
+
+
 def main():
     parser = argparse.ArgumentParser(description='Preparar complemento sin confiar certificados ni instalar en Office')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -170,6 +181,9 @@ def main():
     accept.add_argument('--root', type=Path, required=True)
     accept.add_argument('--job', required=True)
     accept.add_argument('--independent-observation', required=True)
+    reader = sub.add_parser('enable-reader')
+    reader.add_argument('--root', type=Path, required=True)
+    reader.add_argument('--budget-dir', type=Path, required=True)
     update = sub.add_parser('update')
     update.add_argument('--root', type=Path, required=True)
     args = parser.parse_args()
@@ -179,6 +193,9 @@ def main():
     elif args.command == 'accept':
         record_acceptance(args.root, args.job, args.independent_observation)
         print('Aceptación registrada. Reinicia el servicio local para habilitar únicamente los libros autorizados.')
+    elif args.command == 'enable-reader':
+        enable_reader(args.root, args.budget_dir)
+        print('Lectura HTTPS de ocho originales habilitada; escritura sin ampliar. Reinicia el servicio propio.')
     else:
         update_program(args.root)
         print('Programa propio actualizado; claves, certificados, recibos y configuración conservados.')

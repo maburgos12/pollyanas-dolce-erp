@@ -1,4 +1,5 @@
 import fcntl
+import json
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -66,6 +67,21 @@ class InstallTests(unittest.TestCase):
                 update_program(root)
             self.assertEqual(path.read_text(), 'contenido local propio')
 
+
+class ReadEnrollmentTests(unittest.TestCase):
+    def test_eight_readers_never_expand_writer_identities(self):
+        from scripts.local_excel_agent.install import enable_reader
+        from scripts.local_excel_agent.reconcile import remote_books
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)/'runtime'; budget=Path(directory)/'budget'
+            prepare(root,budget,certificate=False)
+            before=(root/'config.json').read_bytes()
+            enable_reader(root,budget)
+            self.assertEqual((root/'config.json').read_bytes(),before)
+            enrollment=json.loads((root/'readonly-books.json').read_text())
+            self.assertEqual(len(enrollment['books']),8)
+            self.assertEqual(enrollment['books'],remote_books(budget))
+            with self.assertRaises(ValueError): enable_reader(root,Path(directory)/'other')
 
 if __name__ == '__main__':
     unittest.main()

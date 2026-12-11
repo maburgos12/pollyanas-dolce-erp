@@ -178,3 +178,12 @@ Cada entrada lleva:
 - **Causa comprobada**: Qwen devolvía `{"error":"información insuficiente"}` ante la asignación explícita de 3 a A1; el rechazo llegaba al validador genérico y mostraba “Campos del contrato incorrectos”.
 - **Cambio**: aclarar que una asignación explícita es evidencia suficiente, explicar constantes en `before.formulas` y distinguir negativa/formato inválido sin convertirlos en planes ni relajar la validación.
 - **Evidencia**: 23 pruebas Python y 8 Node; Qwen real y Excel nativo produjeron, respaldaron y guardaron A1=3, recibo `546fa7aa-5dc1-472b-a63a-a98479baea8c`. Presupuesto continúa bloqueado hasta observación real con chat cerrado. Runtime/servicio propio retenidos, responsable Mauricio, revisión 11/12/2026.
+
+### 2026-12-10 — Conciliación de originales Excel con Qwen local
+
+- **Quién**: Codex, tarea `ia-local-excel-reconcile-20261210`, rama `codex/orquestacion-excel-local-reconcile`.
+- **Autorización**: Mauricio: «Procede», sobre el lector independiente descrito en `PROPUESTA-LECTOR-CONCILIACION.md` del expediente privado de precios.
+- **Archivos reclamados**: `scripts/local_excel_agent/**`; conserva el paso CI de #1915 y sus tres commits como dependencia. No toca ERP ni libros financieros.
+- **Entrega**: lectura nativa por bloques de los ocho originales HTTPS, cotejo local en memoria y recibos privados; Qwen local revisa solo conteos. La escritura conserva cuatro libros/25 celdas. Destinos externos sin API en Mac quedan explícitamente pendientes.
+- **Recursos**: sin Docker/BD/puertos nuevos. Actualización del servicio existente loopback18127 de Mauricio solo tras pruebas. No altera inferencia/credenciales/TLS.
+- **Estado**: implementación; no conciliación financiera aplicada. Revisión de recursos 11/12/2026, dueño Mauricio.

@@ -125,7 +125,7 @@ jobs:
       - name: Verify local Excel writer boundaries and failure recovery
         run: |
           python -m unittest discover -s scripts/local_excel_agent/tests -v
-          node --test scripts/local_excel_agent/tests/executor.test.cjs
+          node --test scripts/local_excel_agent/tests/*.test.cjs
       - name: Verify backup and full-suite partition contracts
         run: |
           python -m unittest scripts.test_point_excel_month scripts.test_point_excel_worker

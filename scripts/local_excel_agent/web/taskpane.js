@@ -1,4 +1,4 @@
-/* global Office, Excel, LocalExcelExecutor */
+/* global Office, Excel, LocalExcelExecutor, LocalExcelReader, createNativeReader */
 'use strict';
 const byId = id => document.getElementById(id);
 let token = '';
@@ -136,6 +136,7 @@ byId('connection').addEventListener('submit', event => {
     if (!ready) throw new Error('Se necesita Excel compatible para operar.');
     token = byId('token').value;
     const config = await api('/config');
+    byId('reconcile-panel').hidden = !config.reader_enabled;
     const url = await native.identity();
     byId('book').textContent = decodeURIComponent(url.split('/').at(-1));
     byId('gate').textContent = config.budget_writes ? 'Escritura habilitada en los libros autorizados.' :
@@ -197,3 +198,29 @@ Office.onReady(info => {
   ready = info.host === Office.HostType.Excel && Office.context.requirements.isSetSupported('ExcelApi', '1.11');
   byId('host').textContent = ready ? 'Excel conectado · Qwen local' : 'Requiere Excel con API 1.11 y respaldo OOXML disponible.';
 });
+
+let cancelReading=false;
+byId('reconcile-cancel').addEventListener('click',()=>{cancelReading=true;byId('reconcile-cancel').disabled=true;});
+byId('reconcile').addEventListener('click',()=>action(async()=>{
+  cancelReading=false;
+  const stop=byId('reconcile-cancel'), progress=byId('reconcile-progress');
+  stop.hidden=false;stop.disabled=false;
+  progress.hidden=false;progress.removeAttribute('value');
+  byId('reconcile-progress-label').hidden=false;
+  byId('reconcile-result').textContent='';
+  const id=crypto.randomUUID();
+  try{
+    const result=await LocalExcelReader.scan(createNativeReader(native.identity),api,(value,max)=>{
+      progress.max=max;progress.value=value;
+    },()=>cancelReading,id);
+    stop.hidden=true;progress.removeAttribute('value');
+    const counts=result.counts;
+    byId('reconcile-result').textContent=`Celdas cotejadas. Datos: ${counts.input}; fórmulas: ${counts.formula}; resultados calculados: ${counts.cached_result}; formato numérico: ${counts.number_format}; hojas: ${counts.sheet}. Recibo: ${id}. Revisión local en curso.`;
+    const reviewed=await api('/reconcile/review/'+id);
+    byId('status').textContent='Cotejo de celdas terminado, con verificaciones pendientes. Recibo: '+id;
+    const review=reviewed.local_review;
+    byId('reconcile-result').textContent+=review.state==='reviewed'?' Opinión de Qwen local: '+review.summary:' '+review.error;
+  }finally{
+    stop.hidden=true;progress.hidden=true;byId('reconcile-progress-label').hidden=true;
+  }
+}));

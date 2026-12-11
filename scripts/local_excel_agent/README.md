@@ -133,3 +133,57 @@ su certificado por huella y conservar recibos/respaldos antes de archivar la car
 No limpiar cachés globales de Office ni datos de otras tareas. Recursos permanentes
 del piloto: directorio privado, certificado/clave, manifiesto y puerto mientras se
 ejecuta; propietario Mauricio, revisión 11/12/2026. Sin contenedores ni volúmenes.
+
+## Conciliación de originales OneDrive (solo lectura)
+
+El botón **Comparar sin modificar** lee desde Excel para Mac el original HTTPS
+en dos pasadas de hasta 2,000 celdas por bloque (máximo dos millones de celdas).
+Verifica identidad exacta de cuenta/carpeta/libro, Autoguardado, estado guardado,
+inventario de hojas, eventos de edición y hash del archivo canónico antes y durante
+el cotejo. No llama a exportación, respaldo, cálculo, guardado ni escritura.
+Las dos pasadas detectan cambios; no garantizan una instantánea atómica.
+
+La fuente local se lee en memoria con `openpyxl==3.1.2`, ya declarado en
+`requirements.txt`. Nunca se guarda ni se crea otra copia Excel. El recibo privado
+`reconciliations/UUID.json` distingue datos, fórmulas, resultados calculados,
+formatos numéricos y hojas ausentes/visibilidad. No redondea ni decide cuál versión
+prevalece por fecha o tamaño. Cambios válidos de otros hilos requieren revisión.
+Qwen privado recibe **solo conteos**, sin celdas, rutas, nombres, URLs ni claves.
+Su texto se muestra como opinión y no tiene efectos ejecutables.
+
+**Cobertura parcial explícita**: la API `linkedWorkbooks` es ExcelApiOnline 1.1;
+no está disponible en Excel nativo para Mac. No se sustituyen destinos externos
+por coincidencias de nombre. Estilos completos, objetos, nombres definidos y
+publicación efectiva en OneDrive también quedan fuera de este cotejo. Por ello
+el recibo nunca declara `fully_reconciled=true`, incluso con cero diferencias.
+[Referencia Microsoft](https://learn.microsoft.com/en-us/javascript/api/excel/excel.linkedworkbook?view=excel-js-preview).
+
+Para la instalación existente, detener solo su servicio propio, actualizar mediante
+el instalador y habilitar el manifiesto de lectura separado:
+
+```bash
+python3 -m scripts.local_excel_agent.install update --root RUTA_INSTALACION
+python3 -m scripts.local_excel_agent.install enable-reader --root RUTA_INSTALACION --budget-dir DIRECTORIO_CANONICO
+```
+
+El manifiesto fija ocho propietarios observados de la cuenta
+`34D24304B8D83F35/Presupuesto 2027`; conserva los identificadores remotos del
+inventario. La ubicación HTTPS se coteja exactamente, sin comodines ni elección
+por basename. Los IDs remotos son la asociación del inventario; Office.js en Mac
+no los devuelve independientemente. Si Excel informa otra URL, falla cerrado:
+no se agrega un alias de escritura ni se acepta una copia local.
+`config.json`, claves, certificados, respaldo y aceptación nativa se conservan.
+Las escrituras siguen limitadas a cuatro libros locales/piloto y 25 celdas;
+este lector no habilita fórmulas externas ni los nueve vínculos pendientes.
+
+Una lectura interrumpida no se reanuda: iniciar un UUID nuevo. El botón Detener
+libera el snapshot en memoria. Tras reinicio los recibos anteriores son evidencia
+incompleta y nunca se usan para inferir bloques ausentes. Solo hay un cotejo en
+memoria simultáneo; vence a la hora. El servidor no expone estos recibos por GET.
+
+Pruebas adicionales:
+
+```bash
+python3 -m unittest discover -s scripts/local_excel_agent/tests -v
+node --test scripts/local_excel_agent/tests/*.test.cjs
+```

@@ -7,6 +7,8 @@
   <link rel="stylesheet" href="/style.css">
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   <script defer src="/executor.js"></script>
+  <script defer src="/reader.js"></script>
+  <script defer src="/reader-native.js"></script>
   <script defer src="/taskpane.js"></script>
 </head>
 <body>
@@ -24,6 +26,16 @@
   <section id="workspace" hidden>
     <p id="book" class="book"></p>
     <p id="gate" class="notice"></p>
+    <section id="reconcile-panel" hidden aria-labelledby="reconcile-title">
+      <h2 id="reconcile-title">Cotejar original de OneDrive</h2>
+      <p>Compara las celdas con el archivo canónico existente y pide una revisión a Qwen local. Conserva ambas versiones para revisar las diferencias.</p>
+      <button id="reconcile" type="button">Comparar sin modificar</button>
+      <button id="reconcile-cancel" type="button" class="secondary" hidden>Detener lectura</button>
+      <label for="reconcile-progress" id="reconcile-progress-label" hidden>Lectura en dos pasadas y revisión local</label>
+      <progress id="reconcile-progress" hidden></progress>
+      <p id="reconcile-result"></p>
+      <p class="hint">El cotejo de celdas no verifica destinos externos, estilos completos ni publicación en la nube. El recibo indica lo pendiente.</p>
+    </section>
     <form id="task-form" action="/api/propose" method="post" aria-labelledby="task-title">
       <h2 id="task-title">Preparar un cambio</h2>
       <label for="sheet">Hoja exacta</label>

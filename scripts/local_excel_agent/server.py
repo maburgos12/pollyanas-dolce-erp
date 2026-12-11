@@ -16,6 +16,8 @@ STATIC = {'/': ('taskpane.html', 'text/html; charset=utf-8'),
           '/taskpane.html': ('taskpane.html', 'text/html; charset=utf-8'),
           '/taskpane.js': ('taskpane.js', 'text/javascript; charset=utf-8'),
           '/executor.js': ('executor.js', 'text/javascript; charset=utf-8'),
+          '/reader.js': ('reader.js', 'text/javascript; charset=utf-8'),
+          '/reader-native.js': ('reader-native.js', 'text/javascript; charset=utf-8'),
           '/style.css': ('style.css', 'text/css; charset=utf-8')}
 
 
@@ -74,7 +76,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(403, dict(error=str(error)))
             return
         try:
-            limit = MAX_BACKUP if self.path.startswith('/api/backup/') else 32768
+            limit = (MAX_BACKUP if self.path.startswith('/api/backup/') else
+                     4 * 1024 * 1024 if self.path.startswith('/api/reconcile/') else 32768)
             raw_length = self.headers.get('Content-Length', '')
             require(raw_length.isdigit() and 0 < int(raw_length) <= limit and
                     not self.headers.get('Transfer-Encoding'), 'Tamaño de solicitud no permitido.')
@@ -87,7 +90,26 @@ class Handler(BaseHTTPRequestHandler):
             data = body if binary else strict_json(body.decode())
             agent = self.server.agent
             if self.path == '/api/config':
-                result = dict(pilot_url=self.server.pilot_url, budget_writes=self.server.budget_writes)
+                result = dict(pilot_url=self.server.pilot_url, budget_writes=self.server.budget_writes,
+                              reader_enabled=self.server.reader is not None)
+            elif self.path.startswith('/api/reconcile/'):
+                require(self.server.reader is not None, 'Lector no habilitado en esta instalación.')
+                parts = self.path.split('/')
+                if parts == ['', 'api', 'reconcile', 'start']:
+                    result = self.server.reader.start(data)
+                else:
+                    require(len(parts) == 5, 'Ruta de lectura inexistente.')
+                    action, identifier = parts[3:]
+                    if action == 'block':
+                        result = self.server.reader.block(identifier, data)
+                    elif action == 'finish':
+                        result = self.server.reader.finish(identifier, data)
+                    elif action == 'cancel':
+                        result = self.server.reader.cancel(identifier)
+                    elif action == 'review':
+                        result = self.server.reader.review(identifier)
+                    else:
+                        raise Rejected('Ruta de lectura inexistente.')
             elif self.path == '/api/propose':
                 result = agent.propose(data, self.server.planner)
             else:
@@ -124,11 +146,13 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(500, dict(error='Error local; inspecciona el recibo antes de continuar.'))
 
 
-def make_server(root, allowed, token, port, planner=local_plan, pilot_url=None, budget_writes=False):
+def make_server(root, allowed, token, port, planner=local_plan, pilot_url=None, budget_writes=False, reader_books=None):
     require(bool(token), 'Falta clave de sesión.')
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     server.daemon_threads = True
     server.agent = Agent(root, allowed)
+    from .reconcile import Reconciler
+    server.reader = Reconciler(Path(root) / 'reconciliations', reader_books) if reader_books else None
     server.token = token
     server.origin = f'https://localhost:{server.server_port}'
     server.planner = planner
@@ -152,6 +176,18 @@ def main():
     enabled = accepted(root, config)
     server = make_server(root, config['allowed_workbooks'], (root / 'token').read_text().strip(),
                          config['port'], pilot_url=config['pilot_url'], budget_writes=enabled)
+    reader_path = root / 'readonly-books.json'
+    if reader_path.exists():
+        from .reconcile import Reconciler, remote_books
+        enrollment = json.loads(reader_path.read_text())
+        expected = remote_books(enrollment['budget_dir'])
+        require(enrollment['books'] == expected, 'Manifiesto de lectura alterado.')
+        directory = Path(enrollment['budget_dir']).resolve()
+        require(all((directory / name).as_uri() in config['allowed_workbooks'] for name in
+                    ['PROYECCIÓN VENTAS 2027.xlsx', 'COMPRAS COSTO 2027.xlsx',
+                     'PRESUPUESTO PRODUCCIÓN 2027.xlsx', 'CONSOLIDADO PRESUPUESTO 2027.xlsx']),
+                'La lectura debe usar el directorio canónico ya autorizado.')
+        server.reader = Reconciler(root / 'reconciliations', expected)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(root / 'localhost.crt', root / 'localhost.key')
