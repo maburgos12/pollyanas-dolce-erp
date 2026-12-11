@@ -186,3 +186,11 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Contrato**: opción explícita `exigir_periodos_excluyentes: true` en `LINEAS_REALES`; rechaza dos reales no nulos del mismo mes (incluso cero o sin soporte), y fuentes inactivas. Los contratos aditivos existentes conservan su comportamiento.
 - **Aplicación posterior**: herramientas1853 (detalle1188 junio), diversos1857 (1195 octubre), publicidad1870 (1579 abril), preservando históricos ya enlazados; no agregar consolidaciones nuevas ni detalle de meses ya cubiertos. Revalidar fuentes, contratos y exclusión por partida antes de aplicar.
 - **Orden**: revisión, pruebas PostgreSQL16, CI y publicación oficial; luego enlaces nativos y consumidor real. Evidencia y recursos propios en `ENLACES-AMPLIACION-M4-11DIC/EXCLUSIVIDAD`. coding-m4 propuso una función breve que requirió correcciones; no demuestra ahorro.
+
+
+### 2026-12-11 13:58 · Subtotales bancarios conciliados · codex-rentabilidad
+- **Tarea/chat**: `erp-comisiones-subtotales`, `codex/reportes-comisiones-subtotales`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`. Continuidad autorizada para completar enlaces existentes.
+- **Archivos**: `reportes/services_comisiones_bancarias.py`, nuevo `reportes/services_comisiones_bancarias_parciales.py`, nuevo `reportes/tests_comisiones_bancarias_parciales.py`.
+- **Entrega**: conservar partición estricta pública/documental; el lector CSV sólo entrega grupos identificados después de conciliar base e IVA del universo completo. Otros importes quedan sin asignación y con marca parcial. Excluye depósitos netos que sólo mencionan comisiones. No nuevas equivalencias, contratos, modelos, importación ni identidades.
+- **Orden**: PG16 propio, pruebas afectadas, segunda revisión OCR delegada, CI vigente, publicación oficial y consumidor real; datos/contratos financieros existentes preservados. Evidencia en `ENLACES-AMPLIACION-M4-11DIC/BANCOS-SUBTOTALES`.
+- **Coordinación**: nada de otras tareas; se preserva marca «Parcial · subtotal documentado» del consumidor integral. Entradas previas1917/1918 del mismo chat ya integradas y recursos cerrados según recibos; no relanzarlas.
