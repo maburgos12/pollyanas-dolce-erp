@@ -78,7 +78,8 @@ LECTOR_NO_ADITIVO = "NO_ADITIVO"
 LECTOR_RETENCIONES = "CFDI_RETENCIONES_RUBROS"
 LECTOR_COMISIONES = "COMISIONES_BANCARIAS"
 LECTOR_ACUSES_FISCALES = "ACUSES_FISCALES"
-LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES, LECTOR_ACUSES_FISCALES}
+LECTOR_CAPITAL_CREDITO_DOCUMENTADO = "CAPITAL_CREDITO_DOCUMENTADO"
+LECTORES_VALIDOS = {LECTOR_NOMINA_CONCEPTOS, LECTOR_IMSS_PATRONAL, LECTOR_RCV_PATRONAL, LECTOR_OBLIGACIONES, LECTOR_GASTOS, LECTOR_CONTROL, LECTOR_LINEAS, LECTOR_VENTAS, LECTOR_NO_ADITIVO, LECTOR_RETENCIONES, LECTOR_COMISIONES, LECTOR_ACUSES_FISCALES, LECTOR_CAPITAL_CREDITO_DOCUMENTADO}
 _FILA_POR_LECTOR_PATRONAL = {LECTOR_IMSS_PATRONAL: 21, LECTOR_RCV_PATRONAL: 22}
 
 
@@ -131,6 +132,12 @@ def validar_contrato_fuente_erp(contrato) -> dict:
                 or not isinstance(filtros['componente'], str)
                 or filtros['componente'] not in {'ISR_PROPIO', 'RECARGOS'}):
             raise ContratoInvalido('Acuses requiere rfc_empresa válido (12 o 13 caracteres) y componente cerrado (ISR_PROPIO|RECARGOS).')
+    elif lector == LECTOR_CAPITAL_CREDITO_DOCUMENTADO:
+        if (set(filtros) != {'instrumento_id', 'rfc_empresa'}
+                or type(filtros['instrumento_id']) is not int or filtros['instrumento_id'] < 1
+                or not isinstance(filtros['rfc_empresa'], str)
+                or re.fullmatch(r'[A-Z&Ñ]{3,4}[0-9]{6}[A-Z0-9]{3}', filtros['rfc_empresa']) is None):
+            raise ContratoInvalido('Capital de credito documentado requiere instrumento_id y rfc_empresa exactos.')
     elif lector == LECTOR_COMISIONES:
         claves = {'cuenta_id', 'cuenta_documento', 'rfc_empresa', 'grupo',
                   'afiliaciones_sucursales', 'afiliaciones_ecommerce'}
@@ -488,6 +495,7 @@ def _corte_no_aditivo(linea, contrato):
 
 _LECTORES_CONTRATO = {
     LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
+    LECTOR_CAPITAL_CREDITO_DOCUMENTADO: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[0],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[0],
@@ -502,6 +510,7 @@ _LECTORES_CONTRATO = {
 }
 _REFERENCIAS_CONTRATO = {
     LECTOR_ACUSES_FISCALES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
+    LECTOR_CAPITAL_CREDITO_DOCUMENTADO: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_COMISIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_RETENCIONES: lambda linea, contrato: leer_corte_contrato(linea,contrato)[1],
     LECTOR_NO_ADITIVO: lambda linea, contrato: _corte_no_aditivo(linea,contrato)[1],
@@ -528,6 +537,9 @@ def leer_corte_contrato(linea, contrato):
     if contrato['lector'] == LECTOR_RETENCIONES:
         from .services_retenciones_cfdi import corte_retenciones
         return corte_retenciones(linea, contrato)
+    if contrato['lector'] == LECTOR_CAPITAL_CREDITO_DOCUMENTADO:
+        from .services_capital_credito import corte_capital_credito_documentado
+        return corte_capital_credito_documentado(linea, contrato)
     if contrato['lector'] == LECTOR_NO_ADITIVO:
         return _corte_no_aditivo(linea,contrato)
     if contrato['lector'] == LECTOR_VENTAS:
@@ -703,7 +715,8 @@ def estado_conexiones(periodo, version):
                     'VENTAS_POS_PARTICION':'Ventas Point con partición revisada',
                     'COMISIONES_BANCARIAS':'Comisiones bancarias documentadas',
                     'ACUSES_FISCALES':'Acuses de operación fiscal',
-                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto'}[contrato['lector']], True
+                    'LINEAS_REALES':'Reales documentados del ERP', 'OBLIGACIONES_RUBROS':'Obligaciones reconocidas del ERP', 'GASTOS_DOCUMENTADOS':'Gastos respaldados y distribuidos por mes', 'CONTROL_ERP':'Lector de ventas, consumo o merma del ERP', 'NO_ADITIVO':'Tratamiento no aditivo revisado', 'CFDI_RETENCIONES_RUBROS':'Retenciones documentadas del honorario neto',
+                    'CAPITAL_CREDITO_DOCUMENTADO':'Capital de credito BBVA documentado'}[contrato['lector']], True
             elif ids:
                 fuente, configurada = 'Reglas del ERP', True
         except FuenteNativaError as exc:

@@ -600,6 +600,13 @@ def _validar_particion_contratos(contratos):
                 if set(filtros['rubro_ids']) & set(previo['filtros']['rubro_ids']):
                     raise ValidationError('Dos partidas comparten rubros de obligaciones; se duplicaría el gasto.')
                 continue
+            if lector == 'CAPITAL_CREDITO_DOCUMENTADO':
+                otro = previo['filtros']
+                if filtros['instrumento_id'] == otro['instrumento_id']:
+                    raise ValidationError(
+                        'Dos partidas no pueden leer el capital documentado del mismo instrumento; se duplicaría.'
+                    )
+                continue
             if lector != 'NOMINA_CONCEPTOS':
                 raise ValidationError('Un mismo total patronal no puede alimentar dos partidas.')
             otro = previo['filtros']
