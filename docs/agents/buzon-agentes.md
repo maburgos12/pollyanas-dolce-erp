@@ -186,7 +186,7 @@ Cada entrada lleva:
 - **Archivos reclamados**: `scripts/local_excel_agent/**`; conserva el paso CI de #1915 y sus tres commits como dependencia. No toca ERP ni libros financieros.
 - **Entrega**: lectura nativa por bloques de los ocho originales HTTPS, cotejo local en memoria y recibos privados; Qwen local revisa solo conteos. La escritura conserva cuatro libros/25 celdas. Destinos externos sin API en Mac quedan explícitamente pendientes.
 - **Recursos**: sin Docker/BD/puertos nuevos. Actualización del servicio existente loopback18127 de Mauricio solo tras pruebas. No altera inferencia/credenciales/TLS.
-- **Estado**: implementación; no conciliación financiera aplicada. Revisión de recursos 11/12/2026, dueño Mauricio.
+- **Estado**: lector instalado y ocho originales cotejados en Excel nativo; recibos privados y evidencia completa por bloques para libros grandes. 35 pruebas Python + 12 Node. Sin modificaciones financieras; destinos externos y publicación OneDrive pendientes. Servicio loopback18127, runtime y worktree conservados para continuidad, dueño Mauricio, revisión 11/12/2026. #1915 sigue en borrador.
 
 
 ### 2026-12-10 — Continuidad capital STM documentado (America/Mazatlan)
