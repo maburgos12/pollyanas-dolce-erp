@@ -154,6 +154,39 @@ Cada entrada lleva:
 - **Orden**: implementación acotada, PG16 propio, revisión/OCR y CI del SHA vigente; publicar antes de crear catálogo de crédito, registrar desglose de octubre y enlazar mensualidades2027 sin alterar importes. Verificar lector/consumidor y retirar el entorno respaldadamente.
 - **Qué espera del otro**: conservar archivos reclamados y la marca «Parcial · subtotal documentado» del consumidor integral. La verificación conjunta de #1882 sigue pendiente; este lector no la declara resuelta.
 - **Estado**: abierto. Entorno propio `erp_capital_bbva_documentado`, puerto55598, dueño `codex-rentabilidad`. No recursos de1910/1911 activos: fueron retirados respaldadamente.
+### 2026-12-10 18:08 — Complemento local de Excel (America/Mazatlan)
+
+- **Quién**: Codex, tarea `ia-local-excel-writer-20261210`, rama `codex/orquestacion-excel-local-writer`.
+- **Archivos reclamados**: paso nuevo de pruebas en `.github/workflows/ci.yml`; implementación propia en `scripts/local_excel_agent/**` y diseño/plan de esta tarea.
+- **Qué entrega**: complemento independiente aprobado por Mauricio, con Qwen privado, rangos explícitos, respaldo vivo y recibos. Solo se agrega un paso Python/Node al job `checks`; se conservan los demás gates y el runner.
+- **Qué espera del otro**: conservar ese paso al editar CI. No modifica router, modelos, servicios ERP ni los archivos fiscales/BBVA reclamados.
+- **Orden**: sin dependencia de publicación ERP. Piloto nativo, recuperación y observación sin chat antes de habilitar presupuesto.
+- **Estado**: en curso; certificado propio sin confiar y manifiesto sin cargar; macOS denegó acceso directo al contenedor de Excel. Revisión de recursos 11/12/2026, propietario Mauricio.
+
+### 2026-12-10 — Activación nativa del complemento local
+
+- **Quién**: Codex, continuación `ia-local-excel-activation-20261210`, rama `codex/orquestacion-excel-local-activation`, apilada sobre #1912.
+- **Archivos reclamados**: `scripts/local_excel_agent/server.py`, `web/executor.js`, `web/taskpane.js` y sus pruebas.
+- **Qué entrega**: compatibilidad con el parámetro `_host_Info` añadido por Office y rutas POSIX devueltas por Excel para Mac; mismo alcance autorizado y autenticación.
+- **Evidencia**: certificado confiado por Mauricio, manifiesto cargado, Qwen real, respaldo vivo, A1 de 0 a 2 guardado en piloto y respaldo abierto con A1=0 comprobado por recibo. No acredita publicación OneDrive.
+- **Pendiente**: observación real con chat cerrado antes de habilitar presupuesto. Servicio local y runtime retenidos para esa prueba, responsable Mauricio, revisión 11/12/2026. Sin Docker ni base creada.
+
+### 2026-12-10 — Rechazo incorrecto de asignación explícita en Qwen
+
+- **Quién**: Codex, continuación `ia-local-excel-contract-20261210`, rama `codex/orquestacion-excel-local-contract`.
+- **Archivos reclamados**: `scripts/local_excel_agent/planner.py` y prueba de su contrato en `tests/test_server.py`.
+- **Causa comprobada**: Qwen devolvía `{"error":"información insuficiente"}` ante la asignación explícita de 3 a A1; el rechazo llegaba al validador genérico y mostraba “Campos del contrato incorrectos”.
+- **Cambio**: aclarar que una asignación explícita es evidencia suficiente, explicar constantes en `before.formulas` y distinguir negativa/formato inválido sin convertirlos en planes ni relajar la validación.
+- **Evidencia**: 23 pruebas Python y 8 Node; Qwen real y Excel nativo produjeron, respaldaron y guardaron A1=3, recibo `546fa7aa-5dc1-472b-a63a-a98479baea8c`. Presupuesto continúa bloqueado hasta observación real con chat cerrado. Runtime/servicio propio retenidos, responsable Mauricio, revisión 11/12/2026.
+
+### 2026-12-10 — Conciliación de originales Excel con Qwen local
+
+- **Quién**: Codex, tarea `ia-local-excel-reconcile-20261210`, rama `codex/orquestacion-excel-local-reconcile`.
+- **Autorización**: Mauricio: «Procede», sobre el lector independiente descrito en `PROPUESTA-LECTOR-CONCILIACION.md` del expediente privado de precios.
+- **Archivos reclamados**: `scripts/local_excel_agent/**`; conserva el paso CI de #1915 y sus tres commits como dependencia. No toca ERP ni libros financieros.
+- **Entrega**: lectura nativa por bloques de los ocho originales HTTPS, cotejo local en memoria y recibos privados; Qwen local revisa solo conteos. La escritura conserva cuatro libros/25 celdas. Destinos externos sin API en Mac quedan explícitamente pendientes.
+- **Recursos**: sin Docker/BD/puertos nuevos. Actualización del servicio existente loopback18127 de Mauricio solo tras pruebas. No altera inferencia/credenciales/TLS.
+- **Estado**: lector instalado y ocho originales cotejados en Excel nativo; recibos privados y evidencia completa por bloques para libros grandes. 35 pruebas Python + 12 Node. Sin modificaciones financieras; destinos externos y publicación OneDrive pendientes. Servicio loopback18127, runtime y worktree conservados para continuidad, dueño Mauricio, revisión 11/12/2026. #1915 sigue en borrador.
 
 
 ### 2026-12-10 — Continuidad capital STM documentado (America/Mazatlan)
