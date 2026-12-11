@@ -201,3 +201,12 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 
 - **Resuelta · 11/dic/2026, America/Mazatlan**: [PR1919](https://github.com/maburgos12/pollyanas-dolce-erp/pull/1919) publicado como `fb571e5df516b4202806b4c516a243e03fcaf8e9`. Consumidor nativo verificado en marzo/abril/mayo/julio para1839/1879; septiembre/octubre preservados. Enero/febrero/junio/agosto siguen bloqueados por diferencias fiscales; importes sin clasificación no se atribuyen. 115 pruebas afectadas,30 de operador y10checks remotos correctos; restauración de siete suscripciones y temporizador verificada. Recibos privados `BANCOS-SUBTOTALES/1919-CONSUMIDOR-VERIFICADO.json`, `1919-ADOPCION-FINAL-VERIFICADO.json` y `CIERRE-ENTORNO.json`. Entorno cerrado, respaldos restaurados y cotejados; archivos liberados.
 - **Capturas del mismo lote verificadas**: instalaciones1847, julio2026,10300.00 en línea9315, orden107/CFDI6934 existentes; criterio de efectivo Telcel1885 conservado en12 enlaces sin exigir CFDI del grupo. No se inventan mensualidades pagadas. Huella financiera2027 conservada. Recibo privado `EFECTIVO-INSTALACIONES-CONSUMIDOR-VERIFICADO.json`.
+
+### 2026-12-11 — Validación de repartos por vigencia (America/Mazatlan)
+
+- **Quién**: Presupuesto General, chat `01a2476b-ee5c-7be1-8049-d948bf62519a`, rama `codex/reportes-repartos-vigencia`.
+- **Archivos reclamados**: `reportes/models.py` (sólo validación de `ReglaFuenteRubro`) y `reportes/tests_reglas_vigencia.py`.
+- **Autorización**: Mauricio autorizó corregir, probar y publicar la validación que suma octubre y noviembre como si fueran simultáneos; conservar fuentes, importes y repartos históricos.
+- **Qué entrega**: validación del máximo simultáneo por mes, sin permitir más de 100% dentro de la misma vigencia. No cambia la identidad económica de las fuentes ni el lector mensual.
+- **Orden**: pruebas y CI, publicación, después incorporación operativa de Point noviembre. Renta/Telmex usan los flujos existentes; no ejecutar otra carga paralela de estos cuatro CFDI (44836/43244/44899/45596).
+- **Coordinación resuelta**: alcance aislado y 266 pruebas afectadas aprobadas. La reserva de archivos termina con este cambio; publicación e incorporación posteriores se acreditan en el recibo privado `el-tunel-escenarios-20261211/correccion-noviembre/`. No afirmar publicación por esta nota.
