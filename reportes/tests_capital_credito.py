@@ -395,3 +395,49 @@ class CapitalCreditoDocumentadoLectorTests(TestCase):
     def test_naturaleza_ausente_no_admite_capital(self):
         with self.assertRaises(ContratoInvalido):
             leer_corte_contrato(SimpleNamespace(periodo=date(2027, 3, 1)), self.contrato)
+
+
+class CapitalStmDocumentadoLectorTests(TestCase):
+    """El contrato compartido consume STM sin tratarlo como banco BBVA."""
+    def setUp(self):
+        from conciliacion.tests.test_capital_stm_documentado import RegistrarPagoCapitalStmDocumentadoTests
+        from conciliacion.services.capital_stm_documentado import registrar_pago_capital_stm_documentado
+        RegistrarPagoCapitalStmDocumentadoTests.setUp(self)
+        self.pago = registrar_pago_capital_stm_documentado(**self.base_kwargs())
+        self.contrato = {
+            "contrato": "fuente-erp-v1", "lector": LECTOR_CAPITAL_CREDITO_DOCUMENTADO,
+            "filtros": {"instrumento_id": self.instrumento.pk, "rfc_empresa": self.propia.empresa_rfc},
+            "evidencia": "Capital STM sintetico cotejado contra auxiliar y CFDI.",
+            "aprobado_por": self.actor.pk,
+        }
+
+    def _escribir(self, relativa, datos):
+        from conciliacion.tests.test_capital_stm_documentado import RegistrarPagoCapitalStmDocumentadoTests
+        return RegistrarPagoCapitalStmDocumentadoTests._escribir(self, relativa, datos)
+
+    def base_kwargs(self, **overrides):
+        from conciliacion.tests.test_capital_stm_documentado import RegistrarPagoCapitalStmDocumentadoTests
+        return RegistrarPagoCapitalStmDocumentadoTests.base_kwargs(self, **overrides)
+
+    def _linea(self, periodo):
+        return SimpleNamespace(periodo=periodo, rubro=SimpleNamespace(metadata={
+            "presupuesto_nativo": {"naturaleza": "CAPITAL"}}))
+
+    def test_lector_stm_solo_capital_historico(self):
+        total, refs = leer_corte_contrato(self._linea(date(2026, 6, 1)), self.contrato)
+        self.assertEqual(total, self.pago.capital)
+        self.assertNotEqual(total, self.pago.capital + self.pago.intereses)
+        self.assertIn(self.pago.pk, refs["pagos_credito_documentados"])
+        self.movimiento.refresh_from_db()
+        self.cfdi.refresh_from_db()
+        self.assertFalse(self.movimiento.conciliado)
+        self.assertFalse(self.cfdi.conciliado)
+
+    def test_lector_stm_futuro_sin_pago_pendiente(self):
+        with self.assertRaises(CoberturaIncompletaFuente):
+            leer_corte_contrato(self._linea(date(2027, 6, 1)), self.contrato)
+
+    def test_lector_stm_original_desaparecido_no_es_cero(self):
+        os.unlink(os.path.join(self.tmpdir_root, os.fsdecode(self._auxiliar_rel)))
+        with self.assertRaises(CoberturaIncompletaFuente):
+            leer_corte_contrato(self._linea(date(2026, 6, 1)), self.contrato)
