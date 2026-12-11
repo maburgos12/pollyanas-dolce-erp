@@ -143,3 +143,14 @@ Cada entrada lleva:
 - **Qué espera del otro**: conservar estos cambios acotados; no se modifica ni integra el worktree ajeno de #1218. No hay reclamación previa de estas rutas en este buzón al corte.
 - **Orden**: #1910 desplegado y catálogo/importación nativos auditados; pruebas, revisión y CI de esta corrección antes de publicar. Después recuperación auditada del movimiento exacto ya importado, sin borrar/reimportar el lote ni declarar capital conectado antes de su desglose.
 - **Estado**: abierto; 33 movimientos sin conciliar, discrepancia de dirección localizada; importes 2027 preservados. Expediente privado `rentabilidad-erp-nas-completa-20261208/BBVA-N06-10DIC`.
+
+### 2026-12-10 — Capital BBVA documentado, partida 1886 (America/Mazatlan)
+
+- **Quién**: Codex coordina/revisa y Claude Code implementa, tarea `capital-bbva-documentado-20261210`, rama `codex/conciliacion-capital-bbva`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Autorización**: Mauricio aprobó el plan revisable de registro auditado del crédito/desglose y lector, mensaje `01a26295-050b-7f51-8334-e91713f186a7`. Expediente privado `BBVA-CAPITAL-1886-APROBADO-10DIC` dentro de la continuidad ERP.
+- **Archivos reclamados**: `conciliacion/models.py`, migración nueva aditiva, nuevo servicio/pruebas de créditos documentados, nuevo lector/pruebas de capital en Reportes, registro en `services_fuentes_nativas.py` y protección de partición en `services_presupuesto_nativo.py`.
+- **Qué entrega**: capital pagado documentado por movimiento/contrato, con fuente original revisada y CFDI de intereses; conserva capital separado del interés existente. Falta de evidencia mensual sigue pendiente. No nuevo gasto operativo ni conciliación/asiento automáticos; no proyecto ficticio ni proyección reconocida como pago.
+- **Dependencias**: #1910/#1911 ya publicados y consumidor de los33 movimientos de octubre verificado; reparaciónN06 auditada. Mantener importador/identidadBBVA y datos históricos sin repetir importación. Cuenta2/propia3 y CFDI/gasto existentes se reutilizan.
+- **Orden**: implementación acotada, PG16 propio, revisión/OCR y CI del SHA vigente; publicar antes de crear catálogo de crédito, registrar desglose de octubre y enlazar mensualidades2027 sin alterar importes. Verificar lector/consumidor y retirar el entorno respaldadamente.
+- **Qué espera del otro**: conservar archivos reclamados y la marca «Parcial · subtotal documentado» del consumidor integral. La verificación conjunta de #1882 sigue pendiente; este lector no la declara resuelta.
+- **Estado**: abierto. Entorno propio `erp_capital_bbva_documentado`, puerto55598, dueño `codex-rentabilidad`. No recursos de1910/1911 activos: fueron retirados respaldadamente.

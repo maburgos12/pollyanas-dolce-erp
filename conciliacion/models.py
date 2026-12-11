@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -219,9 +220,11 @@ class ContraparteConciliacion(models.Model):
 class InstrumentoFinancieroConciliacion(models.Model):
     TIPO_TARJETA_CREDITO = "tarjeta_credito"
     TIPO_LINEA_CREDITO = "linea_credito"
+    TIPO_PRESTAMO_AMORTIZABLE = "prestamo_amortizable"
     TIPO_CHOICES = [
         (TIPO_TARJETA_CREDITO, "Tarjeta de credito"),
         (TIPO_LINEA_CREDITO, "Linea de credito"),
+        (TIPO_PRESTAMO_AMORTIZABLE, "Prestamo amortizable"),
     ]
 
     tipo = models.CharField(max_length=30, choices=TIPO_CHOICES)
@@ -463,3 +466,70 @@ class ImportacionBancaria(models.Model):
 
     def __str__(self) -> str:
         return f"{self.cuenta} | {self.archivo_nombre} | {self.estado}"
+
+
+class PagoCreditoDocumentado(models.Model):
+    """Pago de capital de un préstamo amortizable, acreditado documentalmente.
+
+    Registra sólo el componente de CAPITAL de un cargo bancario ya existente;
+    los intereses/IVA se validan contra el CFDI recibido únicamente para
+    acreditar el desglose, nunca se leen como gasto desde este modelo (eso
+    vive en su propio registro de gasto/CFDI, fuera de este alcance).
+    """
+
+    instrumento = models.ForeignKey(
+        InstrumentoFinancieroConciliacion,
+        on_delete=models.PROTECT,
+        related_name="pagos_documentados",
+    )
+    movimiento = models.OneToOneField(
+        "syncfy_client.MovimientoBancario",
+        on_delete=models.PROTECT,
+        related_name="pago_credito_documentado",
+    )
+    cfdi_intereses = models.ForeignKey(
+        "sat_client.CfdiDescargado",
+        on_delete=models.PROTECT,
+        related_name="pagos_credito_documentados",
+    )
+    capital = models.DecimalField(max_digits=14, decimal_places=2)
+    intereses = models.DecimalField(max_digits=14, decimal_places=2)
+    iva_intereses = models.DecimalField(max_digits=14, decimal_places=2)
+    huella = models.CharField(max_length=64, unique=True)
+    # "sha256:pagina:fila" de la fila del calendario revisado: a nivel de BD,
+    # impide que la misma fila documental respalde dos pagos distintos
+    # (incluso entre instrumentos u otro CFDI/movimiento), con seguridad de
+    # carrera real (no sólo un chequeo de aplicación antes del INSERT).
+    calendario_identidad = models.CharField(max_length=140, unique=True)
+    evidencia = models.JSONField(default=dict)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="pagos_credito_documentados_registrados",
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+    actualizado_en = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-creado_en"]
+        verbose_name = "Pago de credito documentado"
+        verbose_name_plural = "Pagos de credito documentados"
+        constraints = [
+            models.CheckConstraint(check=models.Q(capital__gt=0), name="pago_credito_capital_positivo"),
+            models.CheckConstraint(check=models.Q(intereses__gte=0), name="pago_credito_intereses_no_negativo"),
+            models.CheckConstraint(check=models.Q(iva_intereses__gte=0), name="pago_credito_iva_no_negativo"),
+        ]
+        indexes = [
+            models.Index(fields=["instrumento", "creado_en"]),
+            models.Index(fields=["cfdi_intereses"]),
+        ]
+
+    def clean(self):
+        super().clean()
+        for campo in ("capital", "intereses", "iva_intereses"):
+            valor = getattr(self, campo, None)
+            if valor is not None and not valor.is_finite():
+                raise ValidationError({campo: "Debe ser un importe decimal finito."})
+
+    def __str__(self) -> str:
+        return f"{self.instrumento} | movimiento {self.movimiento_id} | capital {self.capital}"
