@@ -220,6 +220,10 @@ def validar_contrato_fuente_erp(contrato) -> dict:
         ids = filtros.get('rubro_ids')
         claves = ({'rubro_ids', 'version'} if lector == LECTOR_LINEAS else
                   {'rubro_ids', 'rubro_neto_id', 'rfc_empresa'} if lector == LECTOR_RETENCIONES else {'rubro_ids'})
+        if lector == LECTOR_LINEAS and 'exigir_periodos_excluyentes' in filtros:
+            claves = claves | {'exigir_periodos_excluyentes'}
+            if filtros['exigir_periodos_excluyentes'] is not True or not isinstance(ids, list) or len(ids) < 2:
+                raise ContratoInvalido('La exclusividad mensual requiere true y al menos dos fuentes explícitas.')
         if (set(filtros) != claves or not isinstance(ids,list) or not 1 <= len(ids) <= 200
                 or any(type(pk) is not int or pk < 1 for pk in ids) or len(ids) != len(set(ids))):
             raise ContratoInvalido('Obligaciones requiere 1–200 rubro_ids explícitos, positivos y distintos.')
@@ -378,6 +382,12 @@ def _lineas_reales_origen(linea, contrato):
         raise ContratoInvalido('Una partida no puede leerse a sí misma como fuente.')
     fuentes = list(LineaPresupuestoMensual.objects.filter(rubro_id__in=ids,rubro__activo=True,
         periodo=linea.periodo,version=contrato['filtros']['version']).order_by('pk').select_related('rubro').prefetch_related('rubro__reglas_fuente'))
+    if contrato['filtros'].get('exigir_periodos_excluyentes') is True:
+        if set(RubroPresupuesto.objects.filter(pk__in=ids, activo=True).values_list('pk', flat=True)) != set(ids):
+            raise CoberturaIncompletaFuente('Una fuente exclusiva desapareció o está inactiva; revisa el contrato.')
+        # También cuentan cero y los reales aún sin soporte: no ocultar coexistencia.
+        if sum(f.monto_real is not None for f in fuentes) > 1:
+            raise CoberturaIncompletaFuente('Existen reales coexistentes en el mismo mes; revisa consolidado y detalle antes de continuar.')
     aceptadas, pendientes, estado = [], set(ids), []
     for fuente in fuentes:
         if fuente.fuente_real == 'AUTO:NATIVO':
