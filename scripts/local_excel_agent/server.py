@@ -6,6 +6,7 @@ import json
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .core import Agent, MAX_BACKUP, Rejected, canonical, require, workbook_identity
 from .planner import local_plan, strict_json
@@ -57,8 +58,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             self.check_host()
-            require(self.path in STATIC, 'Ruta inexistente.')
-            filename, mime = STATIC[self.path]
+            # Office appends _host_Info when it opens a native task pane.
+            # Query data never selects a file or changes the API auth contract.
+            path = urlsplit(self.path).path
+            require(path in STATIC, 'Ruta inexistente.')
+            filename, mime = STATIC[path]
             self.respond(200, (WEB / filename).read_bytes(), mime)
         except Rejected as error:
             self.respond(404, dict(error=str(error)))

@@ -32,7 +32,7 @@ const native = {
   identity: async () => {
     const properties = await officeCall(cb => Office.context.document.getFilePropertiesAsync(cb));
     if (!properties.url) throw new Error('Guarda primero el libro en una ubicación autorizada.');
-    return properties.url;
+    return LocalExcelExecutor.workbookUrl(properties.url);
   },
   read: async request => Excel.run(async context => {
     const range = nativeRange(context, request);

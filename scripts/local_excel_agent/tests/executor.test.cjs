@@ -62,3 +62,13 @@ test('HTTP canonical JSON key order does not create a false conflict', async () 
   await execute(f.job, f.excel, f.api);
   assert.ok(f.calls.includes('/finish/id'));
 });
+test('native Mac absolute paths become exact file URLs without interpreting path characters', () => {
+  const {workbookUrl} = require('../web/executor.js');
+  assert.equal(workbookUrl('/Users/test/PILOTO.xlsx'), 'file:///Users/test/PILOTO.xlsx');
+  assert.equal(workbookUrl('/Users/test/Presupuesto #1 50%.xlsx'),
+    'file:///Users/test/Presupuesto%20%231%2050%25.xlsx');
+  assert.equal(workbookUrl('/Users/test/../PILOTO.xlsx'), 'file:///Users/test/../PILOTO.xlsx');
+  assert.equal(workbookUrl('https://example.test/book.xlsx'), 'https://example.test/book.xlsx');
+  assert.throws(() => workbookUrl('//server/book.xlsx'));
+  assert.throws(() => workbookUrl(''));
+});

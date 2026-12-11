@@ -162,3 +162,11 @@ Cada entrada lleva:
 - **Qué espera del otro**: conservar ese paso al editar CI. No modifica router, modelos, servicios ERP ni los archivos fiscales/BBVA reclamados.
 - **Orden**: sin dependencia de publicación ERP. Piloto nativo, recuperación y observación sin chat antes de habilitar presupuesto.
 - **Estado**: en curso; certificado propio sin confiar y manifiesto sin cargar; macOS denegó acceso directo al contenedor de Excel. Revisión de recursos 11/12/2026, propietario Mauricio.
+
+### 2026-12-10 — Activación nativa del complemento local
+
+- **Quién**: Codex, continuación `ia-local-excel-activation-20261210`, rama `codex/orquestacion-excel-local-activation`, apilada sobre #1912.
+- **Archivos reclamados**: `scripts/local_excel_agent/server.py`, `web/executor.js`, `web/taskpane.js` y sus pruebas.
+- **Qué entrega**: compatibilidad con el parámetro `_host_Info` añadido por Office y rutas POSIX devueltas por Excel para Mac; mismo alcance autorizado y autenticación.
+- **Evidencia**: certificado confiado por Mauricio, manifiesto cargado, Qwen real, respaldo vivo, A1 de 0 a 2 guardado en piloto y respaldo abierto con A1=0 comprobado por recibo. No acredita publicación OneDrive.
+- **Pendiente**: observación real con chat cerrado antes de habilitar presupuesto. Servicio local y runtime retenidos para esa prueba, responsable Mauricio, revisión 11/12/2026. Sin Docker ni base creada.
