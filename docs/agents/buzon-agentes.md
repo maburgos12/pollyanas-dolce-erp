@@ -180,6 +180,8 @@ STM: alcance complementario mínimo `reportes/services_fuentes_nativas.py`: etiq
 
 Comisiones documentales: se añade únicamente `/storage/controles_financieros/` a `.gitignore` para mantener fuera de Git la custodia financiera privada. No cambia servicios ni configuración del importador.
 
+- **Resuelta · 11/dic/2026, America/Mazatlan**: [PR1917](https://github.com/maburgos12/pollyanas-dolce-erp/pull/1917) publicado y consumidor verificado. Fuentes de papelería1829, limpieza1861, seguridad1863 y comisiones1839/1879 aplicadas; septiembre/octubre bancarios cotejados. Recibos privados `AMPLIACION-3-CONSUMIDOR-VERIFICADO.json` y `COMISIONES-1917-CONSUMIDOR-VERIFICADO.json`. Entorno propio cerrado y respaldos restaurados; se liberan estos archivos. Cobertura histórica parcial conservada.
+
 ### 2026-12-11 · Detalle existente en meses excluyentes · codex-rentabilidad
 - **Dueño/alcance**: mismo chat de rentabilidad, tarea `erp-fuentes-excluyentes`, worktree propio registrado. Consumidores Reportes/Rentabilidad.
 - **Archivos**: `services_fuentes_nativas.py`, `tests_lineas_excluyentes.py`; no cambios de modelos, importación, colas ni UI.
@@ -188,9 +190,14 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Orden**: revisión, pruebas PostgreSQL16, CI y publicación oficial; luego enlaces nativos y consumidor real. Evidencia y recursos propios en `ENLACES-AMPLIACION-M4-11DIC/EXCLUSIVIDAD`. coding-m4 propuso una función breve que requirió correcciones; no demuestra ahorro.
 
 
+- **Resuelta · 11/dic/2026, America/Mazatlan**: [PR1918](https://github.com/maburgos12/pollyanas-dolce-erp/pull/1918) publicado como `985e4d5484911cf9ebc7de4efde6c5d8a1bff5b2`; 36 enlaces de herramientas/diversos/publicidad aplicados e idempotentes, consumidor verificado. Recibos privados `EXCLUSIVAS-CONSUMIDOR-VERIFICADO.json` y `EXCLUSIVIDAD/CIERRE-ENTORNO.json`. Entorno cerrado; archivos liberados.
+
 ### 2026-12-11 13:58 · Subtotales bancarios conciliados · codex-rentabilidad
 - **Tarea/chat**: `erp-comisiones-subtotales`, `codex/reportes-comisiones-subtotales`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`. Continuidad autorizada para completar enlaces existentes.
 - **Archivos**: `reportes/services_comisiones_bancarias.py`, nuevo `reportes/services_comisiones_bancarias_parciales.py`, nuevo `reportes/tests_comisiones_bancarias_parciales.py`.
 - **Entrega**: conservar partición estricta pública/documental; el lector CSV sólo entrega grupos identificados después de conciliar base e IVA del universo completo. Otros importes quedan sin asignación y con marca parcial. Excluye depósitos netos que sólo mencionan comisiones. No nuevas equivalencias, contratos, modelos, importación ni identidades.
 - **Orden**: PG16 propio, pruebas afectadas, segunda revisión OCR delegada, CI vigente, publicación oficial y consumidor real; datos/contratos financieros existentes preservados. Evidencia en `ENLACES-AMPLIACION-M4-11DIC/BANCOS-SUBTOTALES`.
 - **Coordinación**: nada de otras tareas; se preserva marca «Parcial · subtotal documentado» del consumidor integral. Entradas previas1917/1918 del mismo chat ya integradas y recursos cerrados según recibos; no relanzarlas.
+
+- **Resuelta · 11/dic/2026, America/Mazatlan**: [PR1919](https://github.com/maburgos12/pollyanas-dolce-erp/pull/1919) publicado como `fb571e5df516b4202806b4c516a243e03fcaf8e9`. Consumidor nativo verificado en marzo/abril/mayo/julio para1839/1879; septiembre/octubre preservados. Enero/febrero/junio/agosto siguen bloqueados por diferencias fiscales; importes sin clasificación no se atribuyen. 115 pruebas afectadas,30 de operador y10checks remotos correctos; restauración de siete suscripciones y temporizador verificada. Recibos privados `BANCOS-SUBTOTALES/1919-CONSUMIDOR-VERIFICADO.json`, `1919-ADOPCION-FINAL-VERIFICADO.json` y `CIERRE-ENTORNO.json`. Entorno cerrado, respaldos restaurados y cotejados; archivos liberados.
+- **Capturas del mismo lote verificadas**: instalaciones1847, julio2026,10300.00 en línea9315, orden107/CFDI6934 existentes; criterio de efectivo Telcel1885 conservado en12 enlaces sin exigir CFDI del grupo. No se inventan mensualidades pagadas. Huella financiera2027 conservada. Recibo privado `EFECTIVO-INSTALACIONES-CONSUMIDOR-VERIFICADO.json`.
