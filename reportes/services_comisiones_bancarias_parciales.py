@@ -20,6 +20,11 @@ _ALIAS_PREFIJOS_CONCEPTO = (
      'COMISION EMI.CHEQ - LIB.CHEQUE'),
     (re.compile(r'^COMISION CONTRATACION - AFILIACION DE COMERCIO[:;] ?FISICO(?![A-Z])'),
      'COMISION ALTA DE AFILIACION'),
+    # Nombre bancario exacto de la afiliación de adquirente (concepto5 COMISION_TPV,
+    # regla3 "Comisiones bancarias y de terminal"). Anclado a fin (`$`): es el cuerpo
+    # completo, no un prefijo; no absorbe "(ADQUIRENTE) NETO" ni depósitos netos.
+    (re.compile(r'^COMISION POR DEPOSITO NEGOCIOS AFILIADOS \(ADQUIRENTE\)$'),
+     'COMISION APLICACION DE TASAS DE DESCUENTO'),
 )
 
 
