@@ -11,6 +11,15 @@ from test_core import URL, request, plan, xlsx
 
 
 class PlannerTests(unittest.TestCase):
+    def test_model_refusal_and_wrong_fields_are_explicit_and_never_plans(self):
+        for content, message in [
+            ({'error': 'información insuficiente'}, 'Qwen indicó que falta información'),
+            ({'value': 3}, 'formato de propuesta incorrecto'),
+            ({'error': 'información insuficiente', 'kind': 'values'}, 'formato de propuesta incorrecto'),
+        ]:
+            with self.subTest(content=content), self.assertRaisesRegex(ValueError, message):
+                parse_response(dict(choices=[dict(message=dict(content=json.dumps(content)))]))
+
     def test_accepts_only_one_strict_json_object(self):
         good = dict(choices=[dict(message=dict(content=json.dumps(plan())))])
         self.assertEqual(parse_response(good), plan())
