@@ -170,3 +170,11 @@ Cada entrada lleva:
 - **Qué entrega**: compatibilidad con el parámetro `_host_Info` añadido por Office y rutas POSIX devueltas por Excel para Mac; mismo alcance autorizado y autenticación.
 - **Evidencia**: certificado confiado por Mauricio, manifiesto cargado, Qwen real, respaldo vivo, A1 de 0 a 2 guardado en piloto y respaldo abierto con A1=0 comprobado por recibo. No acredita publicación OneDrive.
 - **Pendiente**: observación real con chat cerrado antes de habilitar presupuesto. Servicio local y runtime retenidos para esa prueba, responsable Mauricio, revisión 11/12/2026. Sin Docker ni base creada.
+
+### 2026-12-10 — Rechazo incorrecto de asignación explícita en Qwen
+
+- **Quién**: Codex, continuación `ia-local-excel-contract-20261210`, rama `codex/orquestacion-excel-local-contract`.
+- **Archivos reclamados**: `scripts/local_excel_agent/planner.py` y prueba de su contrato en `tests/test_server.py`.
+- **Causa comprobada**: Qwen devolvía `{"error":"información insuficiente"}` ante la asignación explícita de 3 a A1; el rechazo llegaba al validador genérico y mostraba “Campos del contrato incorrectos”.
+- **Cambio**: aclarar que una asignación explícita es evidencia suficiente, explicar constantes en `before.formulas` y distinguir negativa/formato inválido sin convertirlos en planes ni relajar la validación.
+- **Evidencia**: 23 pruebas Python y 8 Node; Qwen real y Excel nativo produjeron, respaldaron y guardaron A1=3, recibo `546fa7aa-5dc1-472b-a63a-a98479baea8c`. Presupuesto continúa bloqueado hasta observación real con chat cerrado. Runtime/servicio propio retenidos, responsable Mauricio, revisión 11/12/2026.
