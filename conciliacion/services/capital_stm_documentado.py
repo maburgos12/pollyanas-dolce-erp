@@ -90,6 +90,8 @@ DISCRIMINADOR_STM = "stm_auxiliar_v1"
 HOJA_ESPERADA = "Reporte de Compac"
 TITULO_CONTPAQI = "CONTPAQ i"
 EMPRESA_ESPERADA = "GRUPO EMPRESARIAL FONSMA SA DE CV"
+EMPRESA_RFC_ESPERADO = "GEF211230KR2"
+STM_RFC_ESPERADO = "FFS1512071T1"
 MONEDA_ESPERADA = "Moneda: Peso Mexicano"
 _SALDO_INICIAL_LITERAL = "Saldo inicial :"
 _TOTAL_LITERAL = "Total:"
@@ -489,6 +491,8 @@ def _snapshot_vivo_stm(*, instrumento: InstrumentoFinancieroConciliacion, propia
         raise CreditoDocumentadoError("El contrato completo no coincide con el numero de referencia del instrumento.")
     if propia is None or not propia.activa or not propia.empresa_rfc or propia.moneda != "MXN":
         raise CreditoDocumentadoError("La cuenta propia del instrumento no tiene identidad activa en MXN.")
+    if propia.empresa_rfc != EMPRESA_RFC_ESPERADO:
+        raise AlcanceNoSoportadoCapitalStm("El auxiliar de Grupo Empresarial Fonsma no acredita otra empresa.")
     if propia.cuenta_contable is None or propia.cuenta_contable.tipo != CuentaContableConciliacion.TIPO_ACTIVO:
         raise CreditoDocumentadoError("La cuenta contable de la cuenta propia no esta tipificada como activo.")
     if (contraparte is None or contraparte.tipo != ContraparteConciliacion.TIPO_OTRO
@@ -496,6 +500,8 @@ def _snapshot_vivo_stm(*, instrumento: InstrumentoFinancieroConciliacion, propia
         raise CreditoDocumentadoError(
             "El instrumento requiere una contraparte financiera (tipo 'otro', no banco) activa y acreditada."
         )
+    if contraparte.rfc != STM_RFC_ESPERADO:
+        raise AlcanceNoSoportadoCapitalStm("El flujo STM no admite otra financiera.")
     if cuenta is None or not cuenta.activa or cuenta.banco != CuentaBancaria.BANCO_BANBAJIO:
         raise AlcanceNoSoportadoCapitalStm("Este flujo documentado STM solo soporta la cuenta propia BanBajio.")
     if propia.cuenta_bancaria_id != cuenta.pk:
@@ -520,6 +526,8 @@ def _snapshot_vivo_stm(*, instrumento: InstrumentoFinancieroConciliacion, propia
         raise CreditoDocumentadoError("La fecha local (America/Mazatlan) del cargo no coincide con la declarada.")
     extra_raw = movimiento.extra_raw if isinstance(movimiento.extra_raw, dict) else {}
     raw = extra_raw.get("raw") if isinstance(extra_raw.get("raw"), dict) else {}
+    if raw.get("cuenta_bancaria") not in (None, "", propia.clabe):
+        raise CreditoDocumentadoError("La CLABE del cargo original no corresponde a la cuenta propia.")
     textos_nativos = [movimiento.descripcion, extra_raw.get("referencia", ""),
                       raw.get("referencia", ""), raw.get("descripcion", "")]
     if any(not isinstance(t, str) or len(t) > 4000 for t in textos_nativos):

@@ -30,8 +30,8 @@ from sat_client.models import CfdiDescargado
 from syncfy_client.models import CuentaBancaria, MovimientoBancario
 
 CONTRATO_COMPLETO = "0009988776"
-EMPRESA_RFC = "FON991231AB1"
-CONTRAPARTE_RFC = "STM070707AB1"
+EMPRESA_RFC = "GEF211230KR2"
+CONTRAPARTE_RFC = "FFS1512071T1"
 CONTRAPARTE_NOMBRE = "STM FINANCIAL SA DE CV SOFOM ER"
 CUENTA_NUMERO = "7001122334"
 CAPITAL = Decimal("5000.00")
@@ -794,5 +794,17 @@ class RegistrarPagoCapitalStmDocumentadoTests(TestCase):
         self.cfdi.xml_raw = original.replace('Base="800.00"', 'Base="800.01"')
         self.cfdi.save(update_fields=["xml_raw"])
         self.assertFalse(creditos_svc.revalidar_pago_credito_documentado(pago))
+        with self.assertRaises(svc.CreditoDocumentadoError):
+            svc.registrar_pago_capital_stm_documentado(**self.base_kwargs())
+
+    def test_auxiliar_fonsma_no_acredita_empresa_distinta(self):
+        self.propia.empresa_rfc = "OTR991231AB1"
+        self.propia.save(update_fields=["empresa_rfc"])
+        with self.assertRaises(svc.AlcanceNoSoportadoCapitalStm):
+            svc.registrar_pago_capital_stm_documentado(**self.base_kwargs())
+
+    def test_clabe_de_original_nativo_no_corresponde_a_propia(self):
+        self.movimiento.extra_raw = {"referencia": REFERENCIA_EXTRA_RAW, "raw": {"cuenta_bancaria": "012000099988877766"}}
+        self.movimiento.save(update_fields=["extra_raw"])
         with self.assertRaises(svc.CreditoDocumentadoError):
             svc.registrar_pago_capital_stm_documentado(**self.base_kwargs())
