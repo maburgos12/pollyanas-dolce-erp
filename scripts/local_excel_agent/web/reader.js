@@ -11,7 +11,7 @@
       if(!['row','col','rows','cols'].every(k=>Number.isInteger(s[k])&&s[k]>=0)||
         s.row+s.rows>1048576||s.col+s.cols>16384)throw Error('Dimensiones inválidas.');
       total+=s.rows*s.cols;
-      if(total>2000000)throw Error('El libro supera dos millones de celdas; no se leerá parcialmente.');
+      if(total>8000000)throw Error('El libro supera ocho millones de celdas; no se leerá parcialmente.');
       const width=Math.min(s.cols,2000),height=width?Math.max(1,Math.floor(2000/width)):1;
       for(let row=s.row;row<s.row+s.rows;row+=height){
         for(let col=s.col;col<s.col+s.cols;col+=width){

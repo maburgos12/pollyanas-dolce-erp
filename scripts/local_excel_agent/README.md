@@ -142,6 +142,13 @@ Verifica identidad exacta de cuenta/carpeta/libro, Autoguardado, estado de guard
 inventario de hojas, eventos de edición y hash del archivo canónico antes y durante
 el cotejo. No llama a exportación, respaldo, cálculo, guardado ni escritura.
 Las dos pasadas detectan cambios; no garantizan una instantánea atómica.
+El límite nativo es de ocho millones de celdas, siempre en bloques de 2,000;
+la fuente local conserva un límite separado de dos millones de celdas almacenadas.
+Así se admiten rangos anchos de Excel sin descartar silenciosamente sus márgenes.
+Se cuentan todas las diferencias de formato numérico y se guardan sus primeros
+1,000 ejemplos; `omitted_samples.number_format` declara el resto. Las diferencias
+de datos, fórmulas y resultados se conservan completas hasta el límite de 200,000
+entradas; superarlo invalida el cotejo en lugar de ocultar evidencia financiera.
 
 La fuente local se lee en memoria con `openpyxl==3.1.2`, ya declarado en
 `requirements.txt`. Nunca se guarda ni se crea otra copia Excel. El recibo privado

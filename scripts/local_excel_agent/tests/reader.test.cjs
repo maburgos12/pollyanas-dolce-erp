@@ -30,3 +30,9 @@ test('tiles cover each cell exactly once within 2000 cells and reject huge dimen
   assert.equal(cells.size,10500); m.sheets[0].rows=1048576;
   assert.throws(()=>reader.tiles(m));
 });
+test('wide native ranges up to eight million cells remain tiled without omission',()=>{
+  const m=structuredClone(meta);m.sheets[0].rows=190;m.sheets[0].cols=16384;
+  const blocks=reader.tiles(m);
+  assert.equal(blocks.reduce((n,b)=>n+b.rows*b.cols,0),190*16384);
+  m.sheets[0].rows=489;assert.throws(()=>reader.tiles(m));
+});

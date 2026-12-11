@@ -27,6 +27,7 @@ OWNERS = {
  'COMPRAS COSTO 2027.xlsx': '2B8FA481-8902-49DE-93C6-5ADD52E1EFCD',
 }
 MAX_CELLS = 2_000_000
+MAX_NATIVE_CELLS = 8_000_000
 BLOCK_CELLS = 2000
 MAX_LOCAL = 32 * 1024 * 1024
 TTL = 3600
@@ -60,7 +61,7 @@ def metadata(value):
         require(sheet['row'] + sheet['rows'] <= 1048576 and sheet['col'] + sheet['cols'] <= 16384
                 and bool(sheet['rows']) == bool(sheet['cols']), 'Dimensiones fuera de Excel.')
         total += sheet['rows'] * sheet['cols']
-    require(total <= MAX_CELLS, 'Libro supera dos millones de celdas; no se hará una lectura incompleta.')
+    require(total <= MAX_NATIVE_CELLS, 'Libro supera ocho millones de celdas; no se hará una lectura incompleta.')
     return value
 
 
@@ -183,6 +184,7 @@ class Reconciler:
                                   'Presentación: solo formato numérico y visibilidad; sin estilos, gráficos, nombres ni objetos.',
                                   'Dos pasadas detectan cambios, pero no constituyen una instantánea atómica ni prueba de publicación en OneDrive.'],
                      counts=dict(input=0,formula=0,cached_result=0,number_format=0,sheet=0), differences=[],
+                     omitted_samples=dict(number_format=0),
                      _source=source, _book=book, _started=time.monotonic(), _plan=list(tiles(meta)),
                      _hashes=[], _first=0, _second=0)
             self.sessions[identifier] = s
@@ -225,6 +227,12 @@ class Reconciler:
             return dict(id=identifier, accepted=index, pass_=pass_)
 
     def difference(self,s,kind,sheet,where,before,after):
+        # Count every format difference, retaining the first 1000 examples. Financial
+        # inputs/formulas/results retain full evidence and their separate hard cap.
+        if kind == 'number_format' and s['counts'][kind] >= 1000:
+            s['counts'][kind] += 1
+            s['omitted_samples']['number_format'] += 1
+            return
         require(len(s['differences']) < 200000, 'Demasiadas diferencias; el cotejo no se declarará completo.')
         s['counts'][kind] += 1
         s['differences'].append(dict(kind=kind,sheet=sheet,address=where,local=before,original=after))
