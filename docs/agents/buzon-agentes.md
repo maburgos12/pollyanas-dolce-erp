@@ -187,3 +187,16 @@ Cada entrada lleva:
 - **Entrega**: lectura nativa por bloques de los ocho originales HTTPS, cotejo local en memoria y recibos privados; Qwen local revisa solo conteos. La escritura conserva cuatro libros/25 celdas. Destinos externos sin API en Mac quedan explícitamente pendientes.
 - **Recursos**: sin Docker/BD/puertos nuevos. Actualización del servicio existente loopback18127 de Mauricio solo tras pruebas. No altera inferencia/credenciales/TLS.
 - **Estado**: implementación; no conciliación financiera aplicada. Revisión de recursos 11/12/2026, dueño Mauricio.
+
+
+### 2026-12-10 — Continuidad capital STM documentado (America/Mazatlan)
+
+- **Quién**: Codex coordina/verifica, Claude Code implementa; tarea `capital-stm-documentado-20261210`, rama `codex/conciliacion-capital-stm`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Archivos reclamados**: `conciliacion/services/creditos_documentados.py`, nuevo `conciliacion/services/capital_stm_documentado.py`, nuevo `conciliacion/tests/test_capital_stm_documentado.py`, `reportes/tests_capital_credito.py`. Se conserva modelo/lector de #1914; no migraciones ni cambios al validador BBVA.
+- **Qué entrega**: principal STM con auxiliar original, contrato/póliza, cargo nativo y CFDI de intereses cotejados; inscripción/revalidación cerradas e idempotencia; futuro sin pago sigue pendiente.
+- **Autorización**: continuidad ordenada por Mauricio para las18 partidas, con Claude y las3IA locales, reutilizando plan STM revisable. Evidencia privada en `CIERRE-18-11DIC`; no repetir aplicación BBVA ni abono2025.
+- **Qué espera del otro**: nada; fuentes y registro BBVA ya integrados en base1bd0ccaa. Sin reclamación ajena activa STM localizada.
+- **Orden**: revisión/PG16 propio/CI vigente → publicación oficial → maestros/pagos STM cotejados y consumidor → cierre respaldado.
+- **Estado**: en curso. Compose `erp_capital_stm_documentado`, puerto55599, tmpfs exclusivo; propietario `codex-rentabilidad`.
+
+STM: alcance complementario mínimo `reportes/services_fuentes_nativas.py`: etiqueta genérica del lector compartido de capital, sin cambiar contrato ni cálculo.
