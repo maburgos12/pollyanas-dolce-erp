@@ -778,3 +778,21 @@ class RegistrarPagoCapitalStmDocumentadoTests(TestCase):
         with self.assertRaises(svc.CreditoDocumentadoError):
             svc.registrar_pago_capital_stm_documentado(**self.base_kwargs(
                 auxiliar_ruta_relativa=ruta, auxiliar_sha256=sha))
+
+    def test_xml_exento_decimales_equivalentes_sin_modificar_original(self):
+        detalle = '<cfdi:Traslado Base="800.0" Impuesto="002" TipoFactor="Exento"/>'
+        global_ = '<cfdi:Impuestos><cfdi:Traslados><cfdi:Traslado Base="800.00" Impuesto="002" TipoFactor="Exento"/></cfdi:Traslados></cfdi:Impuestos>'
+        original = self.cfdi.xml_raw.replace('<cfdi:Traslado Impuesto="002" TipoFactor="Exento"/>', detalle)
+        original = original.replace('</cfdi:Conceptos>', '</cfdi:Conceptos>' + global_)
+        self.cfdi.xml_raw = original
+        self.cfdi.save(update_fields=["xml_raw"])
+        pago = svc.registrar_pago_capital_stm_documentado(**self.base_kwargs())
+        self.cfdi.refresh_from_db()
+        self.assertEqual(self.cfdi.xml_raw, original)
+        self.assertEqual(pago.evidencia["snapshot"]["cfdi"]["xml_sha256"], hashlib.sha256(original.encode()).hexdigest())
+        self.assertTrue(creditos_svc.revalidar_pago_credito_documentado(pago))
+        self.cfdi.xml_raw = original.replace('Base="800.00"', 'Base="800.01"')
+        self.cfdi.save(update_fields=["xml_raw"])
+        self.assertFalse(creditos_svc.revalidar_pago_credito_documentado(pago))
+        with self.assertRaises(svc.CreditoDocumentadoError):
+            svc.registrar_pago_capital_stm_documentado(**self.base_kwargs())

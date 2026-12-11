@@ -23,8 +23,8 @@ Reutiliza, sin modificarlos:
     para leer el auxiliar del NAS de contabilidad (mismas aperturas
     ``O_NOFOLLOW``, mismo tope de tamano, mismo cotejo de SHA-256).
   * ``conciliacion.services.creditos_documentados._validar_xml_cfdi_intereses``
-    para el CFDI de intereses: esa validacion ya es agnostica de banco (no
-    impone BBVA en ningun punto), por lo que se reutiliza integra.
+    para el CFDI de intereses, sobre copia decimal canónica STM; el XML
+    original se conserva y firma sin cambios. El validador BBVA no se altera.
   * ``conciliacion.services.creditos_documentados._entero_positivo``,
     ``_decimal_estricto``, ``_validar_contrato``, ``_fecha_local``,
     ``_digest``, ``_validar_permisos``, ``ZONA_MAZATLAN`` y las excepciones
@@ -40,6 +40,8 @@ en cualquier campo, invalida el pago en la siguiente revalidacion.
 from __future__ import annotations
 
 import base64
+import copy
+import hashlib
 import io
 import re
 import zipfile
@@ -50,6 +52,7 @@ from typing import Any
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from openpyxl import load_workbook
+from lxml import etree
 
 from core.audit import log_event
 from conciliacion.models import (
@@ -70,6 +73,7 @@ from conciliacion.services.creditos_documentados import (
     _validar_contrato,
     _validar_permisos,
     _validar_xml_cfdi_intereses,
+    parse_xml,
 )
 from sat_client.models import CfdiDescargado
 from syncfy_client.models import CuentaBancaria, MovimientoBancario
@@ -440,6 +444,40 @@ def _descripcion_acredita_contraparte(descripcion: str, contraparte: Contraparte
 # Snapshot vivo: puerta de validacion de negocio STM + identidad estable.
 # --------------------------------------------------------------------------
 
+def _validar_xml_intereses_stm(cfdi, **kwargs):
+    """Cotejo decimal exacto del detalle/resumen, conservando XML y hash originales.
+
+    CONTPAQi/SAT admite representaciones decimales equivalentes (3333.0 y
+    3333.00). Sólo una copia en memoria se canoniza para el helper compartido;
+    el XML almacenado nunca se escribe y la evidencia firma sus bytes originales.
+    Las diferencias numéricas, identidad y conceptos siguen siendo rechazadas.
+    """
+    original = cfdi.xml_raw or ""
+    try:
+        root = parse_xml(original)
+        if root is None:
+            raise ValueError("XML vacio")
+        for node in root.iter():
+            if not isinstance(node.tag, str) or etree.QName(node).localname != "Traslado":
+                continue
+            for key in ("Base", "TasaOCuota", "Importe"):
+                raw = node.get(key)
+                if raw is None:
+                    continue
+                if not raw or len(raw) > 40:
+                    raise ValueError("Decimal no acotado")
+                value = Decimal(raw)
+                if not value.is_finite() or value < 0 or not (-20 <= value.as_tuple().exponent <= 20):
+                    raise ValueError("Decimal invalido")
+                node.set(key, format(value.normalize(), "f"))
+        temporal = copy.copy(cfdi)
+        temporal.xml_raw = etree.tostring(root, encoding="unicode")
+    except Exception as exc:
+        raise CreditoDocumentadoError("El XML STM no declara impuestos decimales validos.") from exc
+    _validar_xml_cfdi_intereses(temporal, **kwargs)
+    return hashlib.sha256(original.encode("utf-8")).hexdigest()
+
+
 def _snapshot_vivo_stm(*, instrumento: InstrumentoFinancieroConciliacion, propia: CuentaBancariaPropia | None,
                         contraparte: ContraparteConciliacion | None, cuenta: CuentaBancaria | None,
                         movimiento: MovimientoBancario, cfdi: CfdiDescargado,
@@ -506,7 +544,7 @@ def _snapshot_vivo_stm(*, instrumento: InstrumentoFinancieroConciliacion, propia
     if mes_cfdi_local != mes_pago_local:
         raise CreditoDocumentadoError("El CFDI de intereses no corresponde al mes local (America/Mazatlan) del pago.")
 
-    xml_sha256 = _validar_xml_cfdi_intereses(
+    xml_sha256 = _validar_xml_intereses_stm(
         cfdi, intereses=intereses, iva=iva_intereses, contraparte=contraparte, propia=propia,
         contrato_completo=contrato_completo,
     )
