@@ -147,16 +147,28 @@ def corte_comisiones(linea, contrato):
         raise CoberturaIncompletaFuente('Un CFDI bancario ya respalda un gasto operativo; falta partición contra duplicación.')
     base = sum((c[0] for c in controles), Decimal(0)).quantize(Decimal('.01'))
     iva = sum((c[1] for c in controles), Decimal(0)).quantize(Decimal('.01'))
-    particion = particionar_comisiones_bancarias(filas, afiliaciones_sucursales=f['afiliaciones_sucursales'],
+    from .services_comisiones_bancarias_parciales import particionar_subtotales_conciliados
+    corte = particionar_subtotales_conciliados(filas, afiliaciones_sucursales=f['afiliaciones_sucursales'],
         afiliaciones_ecommerce=f['afiliaciones_ecommerce'], control_base=base, control_iva=iva)
-    grupo = particion[f['grupo']]
+    if corte['pendientes'] and not corte['bases_identificadas'][f['grupo']]:
+        raise CoberturaIncompletaFuente('No hay comisiones base identificadas para este grupo; los importes sin asignar no acreditan real cero.')
+    pendientes = ['BBVA y otros servicios de pago no incluidos en este subtotal BanBajío.'] if f['grupo'] == 'CENTRAL' else []
+    referencias_parciales = {}
+    if corte['pendientes']:
+        pendientes.append(f"{len(corte['pendientes'])} movimientos bancarios sin clasificación: "
+            f"base {corte['sin_asignar']['base']}, IVA {corte['sin_asignar']['iva']}. No incluidos en el importe atribuido.")
+        referencias_parciales.update(movimientos_sin_asignar=corte['pendientes'],
+            importe_sin_asignar={k: str(v) for k, v in corte['sin_asignar'].items()})
+    if corte['depositos_excluidos']:
+        referencias_parciales['depositos_netos_excluidos'] = corte['depositos_excluidos']
+    grupo = corte['particion'][f['grupo']]
     return grupo['base'].quantize(Decimal('.01')), {
         'movimientos_bancarios': [m['id'] for m in filas], 'importaciones': recibos,
         'cfdi_control': [c[2] for c in controles], 'control_base': str(base), 'control_iva': str(iva),
         'iva_separado': str(grupo['iva'].quantize(Decimal('.01'))),
         'periodo': periodo.isoformat(), 'grupo': f['grupo'],
         'alcance': 'Sólo BanBajío: cargos y bonificaciones documentados del mes; IVA separado, sin inferir recuperación fiscal.',
-        'pendientes': ['BBVA y otros servicios de pago no incluidos en este subtotal BanBajío.'] if f['grupo'] == 'CENTRAL' else [],
+        'pendientes': pendientes, **referencias_parciales,
         'origen_sha256': digest({'movimientos': movimientos, 'recibos': recibos, 'controles': controles,
                                  'cuenta_id': propia.pk, 'rfc': propia.empresa_rfc, 'clabe': propia.clabe})}
 
