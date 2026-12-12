@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import re
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 from django.contrib import messages
@@ -64,6 +64,71 @@ ZERO = Decimal("0")
 AREAS_NO_SUMABLES = {"nomina", "resultados"}
 CEDULA_PREVIEW_SALT = "reportes.cedula-imss.preview.v1"
 CEDULA_PREVIEW_MAX_AGE = 15 * 60
+_FECHA_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _conciliacion_fiscal_campo(valor: object) -> dict[str, str] | None:
+    """Esquema acotado ``{"base": str, "iva": str}`` con Decimal finito; una
+    metadata externa malformada o un importe no numérico nunca se convierte
+    en una cifra válida (devuelve ``None``)."""
+    if not isinstance(valor, dict) or set(valor) != {"base", "iva"}:
+        return None
+    salida: dict[str, str] = {}
+    for campo in ("base", "iva"):
+        texto = valor.get(campo)
+        if not isinstance(texto, str) or re.fullmatch(r"-?[0-9]{1,20}(?:\.[0-9]{1,2})?", texto) is None:
+            return None
+        try:
+            monto = Decimal(texto)
+        except (InvalidOperation, ValueError):
+            return None
+        if not monto.is_finite():
+            return None
+        salida[campo] = texto
+    return salida
+
+
+def _conciliacion_fiscal_detalle(metadata: dict) -> dict[str, object] | None:
+    """Conciliación fiscal separada (control bancario vs. control fiscal del
+    CFDI del mes) lista para el detalle PVR, sin IDs/cuentas/RFC/XML de las
+    referencias originales. El caller ya acreditó con ``real_nativo_vigente``
+    que el real AUTO:NATIVO sigue vigente; aquí sólo se exige el esquema
+    acotado de la conciliación."""
+    recibo = metadata.get("real_nativo")
+    if not isinstance(recibo, dict) or not isinstance(recibo.get("referencias"), dict):
+        return None
+    conciliacion = recibo["referencias"].get("conciliacion_fiscal")
+    if not isinstance(conciliacion, dict) or conciliacion.get("estado") not in ("conciliado", "diferencia"):
+        return None
+    control_bancario = _conciliacion_fiscal_campo(conciliacion.get("control_bancario"))
+    control_fiscal = _conciliacion_fiscal_campo(conciliacion.get("control_fiscal"))
+    diferencia = _conciliacion_fiscal_campo(conciliacion.get("diferencia"))
+    if control_bancario is None or control_fiscal is None or diferencia is None:
+        return None
+    resultado: dict[str, object] = {
+        "estado": conciliacion["estado"],
+        "control_bancario": control_bancario,
+        "control_fiscal": control_fiscal,
+        "diferencia": diferencia,
+        "rango_observado": None,
+    }
+    rango = conciliacion.get("rango_observado")
+    if (
+        isinstance(rango, dict) and set(rango) == {"desde", "hasta", "nota"}
+        and isinstance(rango.get("nota"), str)
+        and isinstance(rango.get("desde"), str) and _FECHA_ISO_RE.fullmatch(rango["desde"])
+        and isinstance(rango.get("hasta"), str) and _FECHA_ISO_RE.fullmatch(rango["hasta"])
+    ):
+        try:
+            date.fromisoformat(rango["desde"])
+            date.fromisoformat(rango["hasta"])
+        except ValueError:
+            pass
+        else:
+            resultado["rango_observado"] = {
+                "desde": rango["desde"], "hasta": rango["hasta"], "nota": rango["nota"],
+            }
+    return resultado
 
 
 def _parse_int(value, default: int) -> int:
@@ -267,6 +332,13 @@ def _build_context(request: HttpRequest, area_codes: list[str] | None = None) ->
                     "fuente": _fuente_display(linea.fuente_real),
                     "sin_datos_fuente": bool(metadata.get("sin_datos_fuente")),
                     "breakdown": metadata.get("real_breakdown") or [],
+                    "conciliacion_fiscal": (
+                        _conciliacion_fiscal_detalle(metadata)
+                        if real is not None and linea.fuente_real == "AUTO:NATIVO"
+                        and (metadata.get("fuente_nativa") or {}).get("lector")
+                        in ("COMISIONES_BANCARIAS", "COMISIONES_DOCUMENTALES")
+                        else None
+                    ),
                 }
             )
 

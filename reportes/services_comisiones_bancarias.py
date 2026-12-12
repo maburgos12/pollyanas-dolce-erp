@@ -126,14 +126,16 @@ def corte_comisiones(linea, contrato):
             continue
         if extra.get('source') != 'manual_csv':
             raise CoberturaIncompletaFuente('El origen bancario requiere el contrato CSV acreditado, sin mezclar representaciones.')
-        filas.append({**mov, 'archivo_hash': extra.get('archivo_hash'), 'referencia': extra.get('referencia'), 'raw_tipo': ''})
+        filas.append({**mov, 'archivo_hash': extra.get('archivo_hash'), 'referencia': extra.get('referencia'),
+                      'raw_tipo': '', 'raw': raw})
     recibos = list(ImportacionBancaria.objects.filter(cuenta_id=f['cuenta_id'], fuente='manual_csv',
         estado='importada', filas_con_error=0, archivo_hash__in={x['archivo_hash'] for x in filas})
         .order_by('pk').values('id', 'archivo_hash', 'estado', 'filas_con_error'))
     if not filas or {x['archivo_hash'] for x in filas} != {x['archivo_hash'] for x in recibos}:
         raise CoberturaIncompletaFuente('Falta el corte bancario y su recibo de importación sin errores; no equivale a cero.')
     # Ventana acotada de búsqueda: mes y hasta dos ciclos posteriores de emisión.
-    # No es un plazo legal ni prueba de cierre SAT: sin control exacto, se bloquea.
+    # No es un plazo legal ni prueba de cierre SAT. Se exige un XML válido;
+    # la diferencia con el banco se expone aparte como pendiente.
     documentos = list(CfdiDescargado.objects.filter(rfc_emisor='BBA940707IE1', rfc_receptor=f['rfc_empresa'],
         tipo_cfdi='recibido', estatus__iexact='vigente', fecha_emision__gte=inicio,
         fecha_emision__lt=fin + timedelta(days=62)).order_by('pk')[:201])
@@ -147,12 +149,47 @@ def corte_comisiones(linea, contrato):
         raise CoberturaIncompletaFuente('Un CFDI bancario ya respalda un gasto operativo; falta partición contra duplicación.')
     base = sum((c[0] for c in controles), Decimal(0)).quantize(Decimal('.01'))
     iva = sum((c[1] for c in controles), Decimal(0)).quantize(Decimal('.01'))
-    from .services_comisiones_bancarias_parciales import particionar_subtotales_conciliados
-    corte = particionar_subtotales_conciliados(filas, afiliaciones_sucursales=f['afiliaciones_sucursales'],
-        afiliaciones_ecommerce=f['afiliaciones_ecommerce'], control_base=base, control_iva=iva)
+    from .services_comisiones_bancarias_parciales import particionar_universo_bancario
+    from .services_comisiones_bancarias_parejas import emparejar_iva_sin_concepto
+    corte = particionar_universo_bancario(filas, afiliaciones_sucursales=f['afiliaciones_sucursales'],
+        afiliaciones_ecommerce=f['afiliaciones_ecommerce'])
+    pendientes_iva = [p for p in corte['pendientes'] if p['componente'] == 'iva']
+    emparejamientos = emparejar_iva_sin_concepto(filas, bases_verificadas=corte['bases_verificadas'],
+        pendientes_iva=pendientes_iva)
+    for iva_id, pareja in emparejamientos.items():
+        monto_iva = Decimal(next(p['importe'] for p in corte['pendientes'] if p['id'] == iva_id))
+        corte['particion'][pareja['grupo']]['iva'] += monto_iva
+        corte['sin_asignar']['iva'] -= monto_iva
+    if emparejamientos:
+        corte['pendientes'] = [p for p in corte['pendientes'] if p['id'] not in emparejamientos]
     if corte['pendientes'] and not corte['bases_identificadas'][f['grupo']]:
         raise CoberturaIncompletaFuente('No hay comisiones base identificadas para este grupo; los importes sin asignar no acreditan real cero.')
+    # Conciliación fiscal exacta: el banco identificado puede diferir del CFDI del
+    # mes. La diferencia se separa y se hace visible en pendientes; no rellena, no
+    # se atribuye al grupo ni bloquea el subtotal identificado. control_base y
+    # control_iva (fiscales) se conservan tal cual por compatibilidad.
+    banco = {campo: corte['control_bancario'][campo].quantize(Decimal('.01')) for campo in ('base', 'iva')}
+    diferencia = {'base': banco['base'] - base, 'iva': banco['iva'] - iva}
+    concilia = diferencia['base'] == 0 and diferencia['iva'] == 0
+    conciliacion_fiscal = {
+        'estado': 'conciliado' if concilia else 'diferencia',
+        'control_bancario': {campo: str(banco[campo]) for campo in ('base', 'iva')},
+        'control_fiscal': {'base': str(base), 'iva': str(iva)},
+        'diferencia': {campo: str(diferencia[campo]) for campo in ('base', 'iva')}}
+    if filas:
+        fechas = [m['fecha_transaccion'] for m in filas]
+        conciliacion_fiscal['rango_observado'] = {
+            'desde': min(fechas).astimezone(zona).date().isoformat(),
+            'hasta': max(fechas).astimezone(zona).date().isoformat(),
+            'nota': 'Rango de las filas bancarias importadas; no prueba el cierre del mes.'}
     pendientes = ['BBVA y otros servicios de pago no incluidos en este subtotal BanBajío.'] if f['grupo'] == 'CENTRAL' else []
+    # La ventana importada nunca acredita el mes completo: la cobertura bancaria es
+    # SIEMPRE parcial, aunque banco y CFDI coincidan al centavo.
+    pendientes.append('Cobertura bancaria parcial: la ventana de movimientos importada no acredita el mes completo ni es prueba de cierre.')
+    if not concilia:
+        pendientes.append(
+            'Diferencia fiscal separada entre el subtotal bancario y el control CFDI del mes: '
+            f"base {diferencia['base']}, IVA {diferencia['iva']}. No se atribuye al grupo identificado.")
     referencias_parciales = {}
     if corte['pendientes']:
         pendientes.append(f"{len(corte['pendientes'])} movimientos bancarios sin clasificación: "
@@ -161,11 +198,16 @@ def corte_comisiones(linea, contrato):
             importe_sin_asignar={k: str(v) for k, v in corte['sin_asignar'].items()})
     if corte['depositos_excluidos']:
         referencias_parciales['depositos_netos_excluidos'] = corte['depositos_excluidos']
+    if emparejamientos:
+        referencias_parciales['emparejamientos_iva'] = [
+            {'iva_id': iva_id, 'base_id': pareja['base_id'], 'grupo': pareja['grupo'], 'prueba': pareja['prueba']}
+            for iva_id, pareja in emparejamientos.items()]
     grupo = corte['particion'][f['grupo']]
     return grupo['base'].quantize(Decimal('.01')), {
         'movimientos_bancarios': [m['id'] for m in filas], 'importaciones': recibos,
         'cfdi_control': [c[2] for c in controles], 'control_base': str(base), 'control_iva': str(iva),
         'iva_separado': str(grupo['iva'].quantize(Decimal('.01'))),
+        'conciliacion_fiscal': conciliacion_fiscal, 'cobertura_bancaria': 'parcial',
         'periodo': periodo.isoformat(), 'grupo': f['grupo'],
         'alcance': 'Sólo BanBajío: cargos y bonificaciones documentados del mes; IVA separado, sin inferir recuperación fiscal.',
         'pendientes': pendientes, **referencias_parciales,
