@@ -32,8 +32,29 @@ def _campo(fila):
     return CAMPO_FAMILIA.get(fila.get("familia"))
 
 
+def _sucursales_centrales():
+    """Sucursales que son un centro central (CEDIS, logística, planta) y no piso
+    de venta: no exigen las familias minoristas aunque tengan ventas Point; su
+    costo vive en los costos centrales y el reparto.
+
+    Se identifican por el catálogo canónico de centros de costo, no por nombre ni
+    ID. Ante la duda —sin centro registrado— la sucursal se trata como tienda.
+    """
+    from reportes.models import CentroCosto
+    con_venta = set(CentroCosto.objects.filter(
+        tipo=CentroCosto.TIPO_SUCURSAL, sucursal__isnull=False
+    ).values_list("sucursal_id", flat=True))
+    centrales = set(CentroCosto.objects.filter(activo=True, sucursal__isnull=False)
+                    .exclude(tipo=CentroCosto.TIPO_SUCURSAL)
+                    .values_list("sucursal_id", flat=True))
+    return centrales - con_venta
+
+
 def leer_costos_mensuales(periodo):
-    """Sin efectos laterales; las dos fuentes se consultan una vez por mes."""
+    """Sin efectos laterales; las fuentes y el catálogo de centrales se consultan
+    una sola vez por mes. `costos_de_sucursal` es un adaptador puro: no consulta
+    la base, así que necesita este catálogo ya resuelto en `resultado`.
+    """
     from rentabilidad.services_resultado import leer_resultado_mensual
     gastos = leer_gastos_mensuales(periodo, usar_reparto_consolidado=(periodo.year == 2026 and periodo.month <= 9))
     personal = leer_personal_mensual(periodo)
@@ -43,11 +64,19 @@ def leer_costos_mensuales(periodo):
         "filas": gastos["filas"] + personal["filas"],
         "pendientes": gastos["pendientes"] + personal["pendientes"],
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
+        "sucursales_centrales": _sucursales_centrales(),
     }
 
 
 def costos_de_sucursal(resultado, sucursal_id):
     """Cobertura por sucursal: mide qué se pudo cargar en vez de aprobar o reprobar.
+
+    Adaptador puro: nunca ejecuta una consulta, incluso con un `resultado`
+    sintético (p. ej. en `SimpleTestCase` o consumidores que no pasan por
+    `leer_costos_mensuales`). El catálogo de centrales viaja en
+    `resultado["sucursales_centrales"]`; si el llamador no lo incluye, la
+    sucursal se trata de forma conservadora como comercial (exige las 7
+    familias), que es el comportamiento previo a distinguir centrales.
 
     Un pendiente sin sucursal asignada es un problema del catálogo, no de esta
     sucursal: se informa aparte y no reduce su cobertura.
@@ -60,8 +89,13 @@ def costos_de_sucursal(resultado, sucursal_id):
                            if f["sucursal_id"] is None and f["area"] not in AREAS_EXCLUIDAS]
     ciclos = [c for c in resultado.get("ciclos_facturacion", [])
               if c["sucursal_id"] == sucursal_id and c["area"] not in AREAS_EXCLUIDAS]
+    centrales = resultado.get("sucursales_centrales")
+    es_comercial = sucursal_id not in centrales if centrales is not None else True
+    # Un centro central no exige las familias minoristas; sólo se mide lo que
+    # realmente tiene fuente, sin inventar faltantes de piso de venta.
+    requeridas = REQUERIDAS if es_comercial else set()
     presentes = {f["familia"] for f in filas} | {c["familia"] for c in ciclos}
-    faltantes = REQUERIDAS - presentes
+    faltantes = requeridas - presentes
     ya_pendientes = {f["familia"] for f in pendientes}
     for familia in sorted(faltantes - ya_pendientes):
         pendientes.append({
@@ -86,19 +120,19 @@ def costos_de_sucursal(resultado, sucursal_id):
         campo = _campo(fila)
         if campo:
             campos[campo] += fila["monto_mensual"]
-    exigibles = REQUERIDAS - SIN_FUENTE_ACTIVA
+    exigibles = requeridas - SIN_FUENTE_ACTIVA
     cubiertas = exigibles & presentes
     faltantes_exigibles = exigibles - presentes
     bloqueantes = [p for p in pendientes if p["familia"] not in SIN_FUENTE_ACTIVA]
     return {
         "filas": filas, "pendientes": pendientes, "pendientes_globales": pendientes_globales,
-        "ciclos_facturacion": ciclos,
+        "ciclos_facturacion": ciclos, "es_comercial": es_comercial,
         "totales": dict(totales), "campos": dict(campos), "total": sum(totales.values(), ZERO),
         "familias_cubiertas": sorted(cubiertas),
         "familias_faltantes": sorted(faltantes_exigibles),
         "familias_faltantes_display": [ETIQUETAS[f] for f in sorted(faltantes_exigibles)],
         "familias_sin_fuente": sorted(SIN_FUENTE_ACTIVA & faltantes),
-        "cobertura_pct": int(round(100 * len(cubiertas) / len(exigibles))) if exigibles else 0,
+        "cobertura_pct": int(round(100 * len(cubiertas) / len(exigibles))) if exigibles else 100,
         "completo": bool(filas) and not bloqueantes and not faltantes_exigibles
         and all(f["estado"] == "COMPLETO" for f in filas),
     }

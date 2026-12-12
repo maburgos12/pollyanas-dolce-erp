@@ -581,6 +581,17 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         familia = _familia(recurrente.categoria_gasto, recurrente.rubro)
         if not familia or version.pk in vistas_versiones:
             continue
+        # Un gasto real COMPLETO del mismo rubro, categoría, área y sucursal ya
+        # acredita este servicio: el contrato plano quedó superado por el desglose
+        # y volver a exigirlo sería doble exigencia entre contrato anterior y real
+        # validado. La categoría impide que el recibo de otro servicio del mismo
+        # rubro lo dé por cubierto; sin real, la sucursal excluida sigue pendiente.
+        area_rubro = recurrente.rubro.area.codigo
+        destino = (recurrente.rubro_id, recurrente.categoria_gasto_id, area_rubro,
+                   None if area_rubro == "produccion"
+                   else recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id)
+        if destino in destinos_cubiertos:
+            continue
         fila = _fila("GASTO_RECURRENTE_VERSION", version.pk, sucursal_id=recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
                      area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
                      monto=version.monto, inicio=periodo, fin=periodo)
