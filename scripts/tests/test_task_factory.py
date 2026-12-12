@@ -187,7 +187,8 @@ class FactoryTests(unittest.TestCase):
     def admission_command(self, *, busy=0, acquire_error=False, publish_error=False,
                           delay=0, before_ready="", after_ready="", native=False, native_busy=False):
         """Real child/pipe/flock, synthetic operator only; no network or ERP."""
-        path = self.root / "operator.py"
+        # Do not shadow Python's stdlib operator during child interpreter startup.
+        path = self.root / "admission_driver.py"
         path.write_text(f'''
 import sys, json, fcntl, os, time
 from contextlib import contextmanager
@@ -270,10 +271,14 @@ a.serve(admit, validate, sys.stdin.buffer, sys.stdout.buffer, timeout=4, interva
             return self.factory.run("deploy", command, timeout, "Reviewed synthetic operator",
                                     revision=self.sha, admission_timeout=3)
 
+    def admission_log(self):
+        entry = self.factory.read().get("admissions", [{}])[-1]
+        return str(entry) + "\n" + Path(entry["log"]).read_text(errors="replace")
+
     def test_admission_waits_before_deploy_and_retains_real_flock(self):
         observed = self.production_ready()
         previous = self.factory.read()["events"][:]
-        self.assertTrue(self.admitted(self.admission_command(busy=2), observed))
+        self.assertTrue(self.admitted(self.admission_command(busy=2), observed), self.admission_log())
         data = self.factory.read()
         self.assertEqual(data["events"][:-1], previous)
         self.assertEqual(data["events"][-1]["result"], "passed")
@@ -283,9 +288,10 @@ a.serve(admit, validate, sys.stdin.buffer, sys.stdout.buffer, timeout=4, interva
 
     def test_native_supervisor_still_requires_preservation_before_official_deploy(self):
         observed = self.production_ready()
-        self.assertTrue(self.admitted(self.admission_command(native=True), observed))
+        self.assertTrue(self.admitted(self.admission_command(native=True), observed), self.admission_log())
         events = [json.loads(p.read_text())["state"]
                   for p in sorted((self.root / "native-attempt").glob("*.json"))]
+        self.assertTrue(events, self.admission_log())
         self.assertLess(events.index("PRECHECK"), events.index("STOP_INTENT"))
         self.assertLess(events.index("PRESERVED"), events.index("OFFICIAL_INTENT"))
         self.assertEqual(events[-1], "RUNTIME_VERIFIED")
@@ -295,6 +301,7 @@ a.serve(admit, validate, sys.stdin.buffer, sys.stdout.buffer, timeout=4, interva
         self.assertFalse(self.admitted(self.admission_command(native=True, native_busy=True), observed))
         events = [json.loads(p.read_text())["state"]
                   for p in sorted((self.root / "native-attempt").glob("*.json"))]
+        self.assertTrue(events, self.admission_log())
         self.assertEqual(events[-1], "HOLD")
         self.assertNotIn("STOP_INTENT", events)
         self.assertNotIn("OFFICIAL_INTENT", events)
@@ -385,7 +392,7 @@ a.send(sys.stdout.buffer, {{'state':'READY', 'binding':request['binding']}})
 
     def test_post_go_timeout_does_not_kill_operator(self):
         observed = self.production_ready()
-        self.assertTrue(self.admitted(self.admission_command(delay=1.2), observed, timeout=1))
+        self.assertTrue(self.admitted(self.admission_command(delay=1.2), observed, timeout=1), self.admission_log())
         self.assertEqual((self.root / "effects").read_text(), "official-intent\n")
 
     def test_exhausted_old_revision_cannot_launch_admission(self):
