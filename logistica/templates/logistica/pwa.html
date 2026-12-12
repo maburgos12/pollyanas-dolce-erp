@@ -4795,9 +4795,12 @@
         draft.fotoLlegadaPreview = "";
         const revision = draft.llegadaRevision || 0;
         const username = state.perfil?.username;
+        draft.llegadaReadFailed = true;
         try {
           const saved = await PollyanaRegresoDraft.read(key);
-          if (draft.llegadaKey !== key || state.perfil?.username !== username || (draft.llegadaRevision || 0) !== revision || !saved) return;
+          if (draft.llegadaKey !== key || state.perfil?.username !== username || (draft.llegadaRevision || 0) !== revision) return;
+          draft.llegadaReadFailed = false;
+          if (!saved) return;
           Object.assign(draft, saved);
           if (saved.foto_tablero_llegada) draft.fotoLlegadaPreview = URL.createObjectURL(saved.foto_tablero_llegada);
         } catch (_) {
@@ -4808,7 +4811,7 @@
       async function persistLlegadaDraft() {
         const draft = ensureBitacoraSalidaDraft();
         const key = draft.llegadaKey;
-        if (!key || state.previewRepartidor) return;
+        if (!key || state.previewRepartidor || draft.llegadaReadFailed) return;
         try {
           await PollyanaRegresoDraft.write(key, PollyanaRegresoDraft.snapshot(draft));
           draft.llegadaStorageError = "";
@@ -5620,8 +5623,14 @@
         const data = PollyanaRegresoDraft.snapshot(draft);
         const key = draft.llegadaKey;
         const username = state.perfil?.username;
+        const screen = state.pantallaActual;
+        const sameContext = () => state.perfil?.username === username &&
+          state.bitacoraSalidaDraft === draft && state.bitacoraSalidaDraft?.llegadaKey === key &&
+          Number(state.bitacoraSalida?.id) === Number(actual.id);
+        if (!PollyanaRegresoDraft.begin(key)) return;
         draft.llegada_enviando = true;
-        event.currentTarget.querySelector("fieldset").disabled = true;
+        const fieldset = event.currentTarget.querySelector("fieldset");
+        fieldset.disabled = true;
         const button = event.currentTarget.querySelector('button[type="submit"]');
         button.textContent = "Comprobando cierre…";
         let message = "";
@@ -5634,7 +5643,7 @@
           if (Number(receipt.id) !== Number(actual.id)) throw new Error("No se pudo identificar el recibo del turno.");
           if (!receipt.cerrada) {
             const payload = await PollyanaRegresoDraft.body(data);
-            if (state.perfil?.username !== username || draft.llegadaKey !== key) throw new Error("Cambió la sesión o el turno. Conservamos el regreso original sin enviarlo.");
+            if (!sameContext()) throw new Error("Cambió la sesión o el turno. Conservamos el regreso original sin enviarlo.");
             const response = await apiFetch(`/bitacora-salida/${actual.id}/`, {
               method: "PATCH", body: payload, skipOfflineQueue: true
             });
@@ -5647,8 +5656,9 @@
           if (!PollyanaRegresoDraft.receiptMatches(receipt, actual.id, data)) {
             throw new Error("El servidor no confirmó este regreso con sus datos y foto. Conservamos el borrador; no se volvió a enviar.");
           }
-          if (state.perfil?.username !== username || draft.llegadaKey !== key) return;
+          if (!sameContext()) throw new Error("El turno anterior quedó cerrado. Conservamos el formulario actual sin modificarlo.");
           await PollyanaRegresoDraft.write(key, null);
+          if (!sameContext()) return;
           state.bitacoraSalidaDraft = null;
           state.bitacoraSalida = null;
           message = `✅ Turno cerrado · ${receipt.hora_llegada ? formatDate(receipt.hora_llegada) : "sin hora de regreso acreditada"}`;
@@ -5658,8 +5668,11 @@
             : (error.message || "No se confirmó el cierre. Conservamos tus datos y foto.");
         } finally {
           draft.llegada_enviando = false;
+          fieldset.disabled = false;
+          button.textContent = "Cerrar turno";
+          PollyanaRegresoDraft.end(key);
         }
-        await renderBitacoraSalida(message);
+        if (state.pantallaActual === screen && state.perfil?.username === username) await renderBitacoraSalida(message);
       }
 
       function ensureInspeccionDraft() {
@@ -5916,7 +5929,7 @@
 
       async function boot() {
         if ("serviceWorker" in navigator) {
-          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v111-regreso-confirmado", { scope: "/logistica/" }).catch(() => {});
+          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v112-regreso-contexto", { scope: "/logistica/" }).catch(() => {});
         }
         window.addEventListener("online", () => {
           flushAllOfflineQueues();

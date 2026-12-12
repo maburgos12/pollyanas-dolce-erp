@@ -94,3 +94,40 @@ test('administrative closure without a historical arrival time is read without i
   assert.equal(s.calls.length,1);assert.equal(s.removed.length,1);
   assert.match(s.rendered.at(-1),/sin hora de regreso acreditada/);
 });
+
+
+test('a new form in the same session is neither submitted nor cleared by the old operation', async () => {
+  for (const phase of ['before-patch','after-patch']) {
+    let s;
+    const replacement = {km_llegada:'40000',nivel_gas_llegada:'lleno',llegadaKey:'ivan:724'};
+    const replace = () => {
+      s.context.state.bitacoraSalidaDraft = replacement;
+      s.context.state.bitacoraSalida = {id:724,km_salida:39000};
+      return phase==='before-patch'?open():Response.json(receipt());
+    };
+    s=setup(phase==='before-patch'?[replace]:[open(),replace]);
+    await s.context.guardarLlegada(s.event);
+    assert.equal(s.context.state.bitacoraSalidaDraft,replacement);
+    assert.equal(s.removed.length,0);
+    assert.equal(s.calls.length,phase==='before-patch'?1:2);
+    assert.equal(s.fieldset.disabled,false);
+    assert.equal(s.context.PollyanaRegresoDraft.begin('ivan:721'),true);
+  }
+});
+
+test('a changed session never leaves the old form locked', async () => {
+  let s;
+  s=setup([open(),()=>{s.context.state.perfil={username:'alex'};return Response.json(receipt());}]);
+  await s.context.guardarLlegada(s.event);
+  assert.equal(s.removed.length,0);assert.equal(s.fieldset.disabled,false);
+  assert.equal(s.rendered.length,0);
+});
+
+
+test('an unread prior draft is never overwritten by a later field edit', async () => {
+  const s=setup();s.draft.llegadaReadFailed=true;
+  const a=source.indexOf('async function persistLlegadaDraft('), b=source.indexOf('function setKmLlegada(',a);
+  vm.runInContext(source.slice(a,b),s.context);
+  await s.context.persistLlegadaDraft();
+  assert.equal(s.removed.length,0);
+});

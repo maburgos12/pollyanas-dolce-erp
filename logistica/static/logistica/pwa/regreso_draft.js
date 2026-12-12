@@ -4,6 +4,7 @@
   const DB_NAME = "pollyanas-logistica-regresos-v1";
   const STORE = "regresos";
   const writes = new Map();
+  const sending = new Set();
 
   function key(username, bitacora) {
     if (!username || !bitacora?.id || !bitacora?.unidad || !bitacora?.fecha) return null;
@@ -97,5 +98,13 @@
     ], { type: `multipart/form-data; boundary=${boundary}` });
   }
 
-  root.PollyanaRegresoDraft = { key, read, write, snapshot, receiptMatches, body };
+  function begin(id) {
+    if (!id || sending.has(id)) return false;
+    sending.add(id);
+    return true;
+  }
+
+  function end(id) { sending.delete(id); }
+
+  root.PollyanaRegresoDraft = { key, read, write, snapshot, receiptMatches, body, begin, end };
 })(globalThis);
