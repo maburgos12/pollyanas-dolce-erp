@@ -135,11 +135,11 @@ REMOVED_PWA_MARKERS = {
 }
 
 REQUIRED_TEMPLATE_MARKERS = {
-    "route-control-v109-safari-fotos": "versionado exacto del service worker para forzar actualizacion de la PWA",
+    "route-control-v110-mapa-osm-referer": "versionado exacto del service worker para forzar actualizacion de la PWA",
 }
 
 REQUIRED_SERVICE_WORKER_MARKERS = {
-    "pollyanas-logistica-pwa-v109-safari-fotos": "cache versionado de la PWA",
+    "pollyanas-logistica-pwa-v110-mapa-osm-referer": "cache versionado de la PWA",
     'event.request.mode === "navigate"': "estrategia network-first para navegacion",
     'url.pathname === "/logistica/app/"': "estrategia network-first para el app shell",
 }
