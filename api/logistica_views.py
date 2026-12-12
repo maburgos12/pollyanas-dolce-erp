@@ -955,10 +955,20 @@ class LogisticaLavadoUnidadView(_LogisticaBaseView):
 class LogisticaBitacoraSalidaDetailView(_LogisticaBaseView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
+    def get(self, request, bitacora_id: int):
+        repartidor = _get_repartidor_for_user(request.user)
+        bitacora = get_object_or_404(BitacoraSalidaLlegada, pk=bitacora_id)
+        if not repartidor or bitacora.repartidor_id != repartidor.id:
+            return Response({"detail": "No tienes permisos para consultar esta bitácora."}, status=status.HTTP_403_FORBIDDEN)
+        response = Response(LogisticaBitacoraSalidaLlegadaSerializer(bitacora).data)
+        response["Cache-Control"] = "no-store, private"
+        return response
+
+    @transaction.atomic
     def patch(self, request, bitacora_id: int):
         repartidor = _get_repartidor_for_user(request.user)
         bitacora = get_object_or_404(
-            BitacoraSalidaLlegada.objects.select_related("repartidor__user", "repartidor__user__empleado_rrhh", "unidad"),
+            BitacoraSalidaLlegada.objects.select_for_update(of=("self",)).select_related("repartidor__user", "repartidor__user__empleado_rrhh", "unidad"),
             pk=bitacora_id,
         )
         if not repartidor or bitacora.repartidor_id != repartidor.id:

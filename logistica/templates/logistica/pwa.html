@@ -1576,6 +1576,7 @@
       @media (prefers-reduced-motion: reduce) {
         .tutorial-carga-sheet { animation:none; }
       }
+      .regreso-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
     </style>
     <link rel="stylesheet" href="{% static 'operacion/app_theme.css' %}?v=20260702-home-icon-v1">
   </head>
@@ -1584,6 +1585,7 @@
     <div id="app"></div>
     {% include "logistica/_avisos_combustible.html" with iniciar_avisos=False %}
     <script src="{% static 'logistica/pwa/offline_queue_compat.js' %}?v=route-control-v63-carga-tramos-consolidada"></script>
+    <script src="{% static 'logistica/pwa/regreso_draft.js' %}?v=1"></script>
     <script>
       const API = "/api/logistica";
       const PHOTO_MAX_AGE_MS = 5 * 60 * 1000;
@@ -3006,7 +3008,8 @@
           state.bitacoraSalida = null;
           return state.bitacoraSalida;
         }
-        state.bitacoraSalida = response.ok ? await response.json() : null;
+        if (!response.ok) throw new Error("No se pudo consultar el turno.");
+        state.bitacoraSalida = await response.json();
         return state.bitacoraSalida;
       }
 
@@ -4780,6 +4783,49 @@
         `;
       }
 
+      async function restoreLlegadaDraft(actual) {
+        const draft = ensureBitacoraSalidaDraft();
+        const key = PollyanaRegresoDraft.key(state.perfil?.username, actual);
+        if (!key || draft.llegadaKey === key) return;
+        // Never mix a different driver's or day's return with the active shift.
+        draft.llegadaKey = key;
+        draft.km_llegada = "";
+        draft.nivel_gas_llegada = "";
+        draft.foto_tablero_llegada = null;
+        draft.fotoLlegadaPreview = "";
+        const revision = draft.llegadaRevision || 0;
+        const username = state.perfil?.username;
+        try {
+          const saved = await PollyanaRegresoDraft.read(key);
+          if (draft.llegadaKey !== key || state.perfil?.username !== username || (draft.llegadaRevision || 0) !== revision || !saved) return;
+          Object.assign(draft, saved);
+          if (saved.foto_tablero_llegada) draft.fotoLlegadaPreview = URL.createObjectURL(saved.foto_tablero_llegada);
+        } catch (_) {
+          draft.llegadaStorageError = "No se pudo abrir el borrador. Conserva esta pantalla y la foto original.";
+        }
+      }
+
+      async function persistLlegadaDraft() {
+        const draft = ensureBitacoraSalidaDraft();
+        const key = draft.llegadaKey;
+        if (!key || state.previewRepartidor) return;
+        try {
+          await PollyanaRegresoDraft.write(key, PollyanaRegresoDraft.snapshot(draft));
+          draft.llegadaStorageError = "";
+        } catch (_) {
+          draft.llegadaStorageError = "No se pudo guardar el borrador en este teléfono. No cierres la app; conserva la foto original.";
+        }
+        const status = document.getElementById("regreso-borrador-status");
+        if (status) status.textContent = draft.llegadaStorageError || "Borrador conservado en este teléfono hasta confirmar el cierre.";
+      }
+
+      function setKmLlegada(value) {
+        const draft = ensureBitacoraSalidaDraft();
+        draft.km_llegada = value;
+        draft.llegadaRevision = (draft.llegadaRevision || 0) + 1;
+        void persistLlegadaDraft();
+      }
+
       function ensureBitacoraSalidaDraft() {
         if (!state.bitacoraSalidaDraft) {
           const inspeccionDiariaChecks = {};
@@ -4834,14 +4880,15 @@
         requestLocation(draft, renderBitacoraSalida, "latitud_salida", "longitud_salida");
       }
 
-      function setFotoBitacora(input, campo, previewCampo) {
+      async function setFotoBitacora(input, campo, previewCampo) {
         const draft = ensureBitacoraSalidaDraft();
         const errores = {
           foto_tablero_llegada: "fotoLlegadaError",
           carga_foto_ticket: "cargaFotoTicketError"
         };
         const errorCampo = errores[campo] || "fotoSalidaError";
-        setLivePhoto(input, draft, campo, previewCampo, renderBitacoraSalida, errorCampo);
+        await setLivePhoto(input, draft, campo, previewCampo, renderBitacoraSalida, errorCampo);
+        if (campo === "foto_tablero_llegada" && state.bitacoraSalidaDraft === draft) await persistLlegadaDraft();
       }
 
       function setFotoCargaCombustible(input) {
@@ -5260,13 +5307,14 @@
 
       async function renderBitacoraSalida(message = "", alertTitle = "No se puede continuar") {
         if (message && !message.startsWith("✅")) operationalError(message, alertTitle);
-        let actual = null;
+        let actual = state.bitacoraSalida;
         try {
           actual = await loadTurnoActivo();
         } catch (error) {
-          actual = null;
+          message = message || "No se pudo consultar el turno. Conservamos tu regreso; revisa la conexión.";
         }
-        await loadUnidades();
+        if (actual?.id) await restoreLlegadaDraft(actual);
+        await loadUnidades().catch(() => {});
         const rutaData = actual?.id ? await loadRutaActiva().catch(() => null) : null;
         const draft = ensureBitacoraSalidaDraft();
         const tieneSalida = Boolean(actual?.id);
@@ -5393,9 +5441,10 @@
             <button class="fuel-route-btn" type="button" onclick="abrirRegistroCombustible()">${lucideIcon("fuel")} ${cargasRuta.length ? "Registrar otra carga de gasolina" : "Registrar gasolina"}</button>
             ${draft.registrando_combustible ? renderCombustibleRutaSheet(draft) : ""}
             <form onsubmit="guardarLlegada(event)" novalidate>
+              <fieldset class="regreso-fields" ${draft.llegada_enviando ? "disabled" : ""}>
               <div class="field">
                 <label for="km_llegada">KM llegada</label>
-                <input id="km_llegada" name="km_llegada" type="number" min="${escapeHtml(actual.km_salida)}" required value="${escapeHtml(draft.km_llegada)}" oninput="state.bitacoraSalidaDraft.km_llegada = this.value">
+                <input id="km_llegada" name="km_llegada" type="number" min="${escapeHtml(actual.km_salida)}" required value="${escapeHtml(draft.km_llegada)}" oninput="setKmLlegada(this.value)">
               </div>
               <div class="field">
                 <label>Nivel gas llegada</label>
@@ -5426,7 +5475,9 @@
                   Para cerrar turno falta: ${faltantesCierreTurno(draft, actual).filter((item) => item !== "registrar la carga de gasolina del recorrido").join(", ")}.
                 </div>
               ` : ""}
-              <button class="primary-btn" type="submit">Cerrar turno</button>
+              <p id="regreso-borrador-status" role="status">${escapeHtml(draft.llegadaStorageError || "El borrador se guarda en este teléfono; el turno sólo se cierra al confirmarlo el servidor.")}</p>
+              <button class="primary-btn" type="submit">${draft.llegada_enviando ? "Comprobando cierre…" : "Cerrar turno"}</button>
+              </fieldset>
             </form>
           `;
         }
@@ -5444,7 +5495,10 @@
       }
 
       function selectGasLlegada(value) {
-        ensureBitacoraSalidaDraft().nivel_gas_llegada = value;
+        const draft = ensureBitacoraSalidaDraft();
+        draft.nivel_gas_llegada = value;
+        draft.llegadaRevision = (draft.llegadaRevision || 0) + 1;
+        void persistLlegadaDraft();
         renderBitacoraSalida();
       }
 
@@ -5551,37 +5605,61 @@
       async function guardarLlegada(event) {
         event.preventDefault();
         if (previewBlocked("El cierre de turno está bloqueado en vista como repartidor.")) return;
-        const form = new FormData(event.currentTarget);
         const draft = ensureBitacoraSalidaDraft();
-        const kmLlegada = Number(form.get("km_llegada"));
+        if (draft.llegada_enviando) return;
+        const actual = state.bitacoraSalida;
+        if (!actual?.id) return renderBitacoraSalida("No se identificó el turno. Conservamos el borrador.");
+        const form = new FormData(event.currentTarget);
         draft.km_llegada = String(form.get("km_llegada") || "").trim();
-        const kmSalida = Number(state.bitacoraSalida?.km_salida || 0);
+        const kmLlegada = Number(draft.km_llegada);
         if (!kmLlegada) return renderBitacoraSalida("Captura el kilometraje de llegada.");
-        const faltantes = faltantesCierreTurno(draft, state.bitacoraSalida);
+        const faltantes = faltantesCierreTurno(draft, actual);
         if (faltantes.length) return renderBitacoraSalida(`Para cerrar turno falta: ${faltantes.join(", ")}.`);
-        if (kmSalida && kmLlegada < kmSalida) {
-          return renderBitacoraSalida(`El KM de llegada no puede ser menor al KM de salida (${kmSalida}).`);
-        }
-        const payload = new FormData();
-        payload.append("km_llegada", form.get("km_llegada"));
-        payload.append("nivel_gas_llegada", draft.nivel_gas_llegada);
-        payload.append("foto_tablero_llegada", draft.foto_tablero_llegada);
-        const response = await apiFetch(`/bitacora-salida/${state.bitacoraSalida.id}/`, {
-          method: "PATCH",
-          body: payload
-        });
-        if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          return renderBitacoraSalida(apiErrorMessage(error, "No se pudo registrar la llegada."));
-        }
-        if (responseQueuedOffline(response)) {
+        if (kmLlegada < Number(actual.km_salida)) return renderBitacoraSalida(`El KM de llegada no puede ser menor al KM de salida (${actual.km_salida}).`);
+        if (kmLlegada - Number(actual.km_salida) > 1000) return renderBitacoraSalida("Revisa el odómetro: el recorrido del turno supera 1,000 km.");
+        const data = PollyanaRegresoDraft.snapshot(draft);
+        const key = draft.llegadaKey;
+        const username = state.perfil?.username;
+        draft.llegada_enviando = true;
+        event.currentTarget.querySelector("fieldset").disabled = true;
+        const button = event.currentTarget.querySelector('button[type="submit"]');
+        button.textContent = "Comprobando cierre…";
+        let message = "";
+        try {
+          await persistLlegadaDraft();
+          // The previous response may have been lost. Read this exact shift before any new PATCH.
+          const status = await apiFetch(`/bitacora-salida/${actual.id}/`, { cache: "no-store" });
+          if (!status.ok) throw new Error("No se pudo comprobar el estado del turno. El borrador se conserva; no se reenvió.");
+          let receipt = await status.json();
+          if (Number(receipt.id) !== Number(actual.id)) throw new Error("No se pudo identificar el recibo del turno.");
+          if (!receipt.cerrada) {
+            const payload = await PollyanaRegresoDraft.body(data);
+            if (state.perfil?.username !== username || draft.llegadaKey !== key) throw new Error("Cambió la sesión o el turno. Conservamos el regreso original sin enviarlo.");
+            const response = await apiFetch(`/bitacora-salida/${actual.id}/`, {
+              method: "PATCH", body: payload, skipOfflineQueue: true
+            });
+            if (!response.ok) {
+              const error = await response.json().catch(() => ({}));
+              throw new Error(apiErrorMessage(error, `No se confirmó el cierre (HTTP ${response.status}). Conservamos tus datos y foto; puedes reintentar.`));
+            }
+            receipt = await response.json();
+          }
+          if (!PollyanaRegresoDraft.receiptMatches(receipt, actual.id, data)) {
+            throw new Error("El servidor no confirmó este regreso con sus datos y foto. Conservamos el borrador; no se volvió a enviar.");
+          }
+          if (state.perfil?.username !== username || draft.llegadaKey !== key) return;
+          await PollyanaRegresoDraft.write(key, null);
           state.bitacoraSalidaDraft = null;
-          return renderBitacoraSalida(queuedSuccessMessage("Bitácora de turno"));
+          state.bitacoraSalida = null;
+          message = `✅ Turno cerrado · ${receipt.hora_llegada ? formatDate(receipt.hora_llegada) : "sin hora de regreso acreditada"}`;
+        } catch (error) {
+          message = error instanceof TypeError
+            ? "Se interrumpió el envío. Conservamos tus datos y foto; comprueba la conexión y reintenta."
+            : (error.message || "No se confirmó el cierre. Conservamos tus datos y foto.");
+        } finally {
+          draft.llegada_enviando = false;
         }
-        const cerrada = await response.json();
-        state.bitacoraSalidaDraft = null;
-        state.bitacoraSalida = null;
-        await renderBitacoraSalida(`✅ Turno cerrado · ${formatDate(cerrada.hora_llegada)}`);
+        await renderBitacoraSalida(message);
       }
 
       function ensureInspeccionDraft() {
@@ -5838,7 +5916,7 @@
 
       async function boot() {
         if ("serviceWorker" in navigator) {
-          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v110-mapa-osm-referer", { scope: "/logistica/" }).catch(() => {});
+          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v111-regreso-confirmado", { scope: "/logistica/" }).catch(() => {});
         }
         window.addEventListener("online", () => {
           flushAllOfflineQueues();
