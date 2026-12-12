@@ -11,6 +11,7 @@ from reportes.models import (
     CategoriaGasto,
     CentroCosto,
     GastoOperativoMensual,
+    GastoRecurrente,
     GastoRecurrenteVersion,
     ObligacionGasto,
     ReglaFuenteRubro,
@@ -301,6 +302,97 @@ class MaterializarContratosRentaAutomaticosTests(TestCase):
         self.assertEqual(fila["resultado"], RESULTADO_OMITIDO)
         self.assertIn("inactivo", fila["causa"])
         self.assertEqual(ObligacionGasto.objects.count(), 0)
+
+    def test_actor_explicito_autorizado_genera_con_creador_null(self):
+        """Caso real: un contrato RENTA sin creado_por (p.ej. capturado antes
+        de exigir autor) puede automatizarse si el opt-in declara un actor_id
+        explícito y autorizado; su historia (creado_por) no se reescribe."""
+        contrato = self._crear_contrato()
+        GastoRecurrente.objects.filter(pk=contrato.pk).update(creado_por=None)
+        contrato.refresh_from_db()
+        self.assertIsNone(contrato.creado_por_id)
+        self.rubro.metadata = {
+            "automatizacion_recurrentes": {
+                "contratos": [contrato.pk], "desde": "2026-01",
+                "autorizacion": self.autorizacion, "actor_id": self.responsable.pk,
+            }
+        }
+        self.rubro.save(update_fields=["metadata"])
+
+        resultado = materializar_contratos_renta_automaticos(date(2026, 7, 1))
+
+        fila = resultado["resultados"][0]
+        self.assertEqual(fila["resultado"], RESULTADO_CREADO)
+        obligacion = ObligacionGasto.objects.get(pk=fila["obligacion_id"])
+        self.assertEqual(obligacion.creado_por, self.responsable)
+        contrato.refresh_from_db()
+        self.assertIsNone(contrato.creado_por_id)
+
+    def test_actor_explicito_inexistente_no_genera_sin_fallback(self):
+        contrato = self._crear_contrato()
+        self._opt_in(self.rubro, [contrato.pk])
+        self.rubro.metadata["automatizacion_recurrentes"]["actor_id"] = 999999
+        self.rubro.save(update_fields=["metadata"])
+
+        resultado = materializar_contratos_renta_automaticos(date(2026, 7, 1))
+
+        fila = resultado["resultados"][0]
+        self.assertEqual(fila["resultado"], RESULTADO_OMITIDO)
+        self.assertIn("no existe", fila["causa"])
+        self.assertEqual(ObligacionGasto.objects.count(), 0)
+
+    def test_actor_explicito_inactivo_no_genera_sin_fallback(self):
+        actor_inactivo = get_user_model().objects.create_user(
+            "actor_inactivo_renta", password="x", is_active=False,
+        )
+        AreaPresupuestoResponsable.objects.create(
+            area=self.area, usuario=actor_inactivo, puede_capturar=True,
+        )
+        contrato = self._crear_contrato()
+        self._opt_in(self.rubro, [contrato.pk])
+        self.rubro.metadata["automatizacion_recurrentes"]["actor_id"] = actor_inactivo.pk
+        self.rubro.save(update_fields=["metadata"])
+
+        resultado = materializar_contratos_renta_automaticos(date(2026, 7, 1))
+
+        fila = resultado["resultados"][0]
+        self.assertEqual(fila["resultado"], RESULTADO_OMITIDO)
+        self.assertIn("inactivo", fila["causa"])
+        self.assertEqual(ObligacionGasto.objects.count(), 0)
+
+    def test_actor_explicito_sin_permiso_no_genera_sin_fallback(self):
+        contrato = self._crear_contrato()
+        self._opt_in(self.rubro, [contrato.pk])
+        self.rubro.metadata["automatizacion_recurrentes"]["actor_id"] = self.ajena.pk
+        self.rubro.save(update_fields=["metadata"])
+        # self.ajena está activa pero no tiene AreaPresupuestoResponsable ni gestión de reportes.
+
+        resultado = materializar_contratos_renta_automaticos(date(2026, 7, 1))
+
+        fila = resultado["resultados"][0]
+        self.assertEqual(fila["resultado"], RESULTADO_OMITIDO)
+        self.assertIn("permiso", fila["causa"])
+        self.assertEqual(ObligacionGasto.objects.count(), 0)
+
+    def test_actor_id_bool_o_invalido_falla_cerrado(self):
+        contrato = self._crear_contrato()
+        for valor_invalido in (True, False, 0, -1, "5", 5.0, None):
+            with self.subTest(valor=valor_invalido):
+                self.rubro.metadata = {
+                    "automatizacion_recurrentes": {
+                        "contratos": [contrato.pk], "desde": "2026-01",
+                        "autorizacion": self.autorizacion, "actor_id": valor_invalido,
+                    }
+                }
+                self.rubro.save(update_fields=["metadata"])
+
+                resultado = materializar_contratos_renta_automaticos(date(2026, 7, 1))
+
+                self.assertEqual(len(resultado["resultados"]), 1)
+                fila = resultado["resultados"][0]
+                self.assertEqual(fila["resultado"], RESULTADO_OMITIDO)
+                self.assertIsNone(fila["contrato_id"])
+                self.assertEqual(ObligacionGasto.objects.count(), 0)
 
     def test_creador_sin_permiso_vigente_se_omite_sin_crear(self):
         contrato = self._crear_contrato()

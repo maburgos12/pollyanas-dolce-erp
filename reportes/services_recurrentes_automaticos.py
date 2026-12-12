@@ -5,17 +5,28 @@ esta capa sólo decide SI corresponde invocarla para un contrato y nunca crea
 GastoOperativoMensual/ObligacionGasto directamente. Sin opt-in no se crea nada.
 
 Contrato de opt-in, en RubroPresupuesto.metadata['automatizacion_recurrentes']:
-    {"contratos": [<GastoRecurrente.id>, ...], "desde": "YYYY-MM", "autorizacion": "<referencia>"}
+    {"contratos": [<GastoRecurrente.id>, ...], "desde": "YYYY-MM", "autorizacion": "<referencia>",
+     "actor_id": <id de usuario, OPCIONAL>}
 
-El actor de cada obligación es el propio creado_por del contrato (GastoRecurrente),
-nunca un usuario elevado o hardcodeado; se revalida permisos nativos antes de
-reconocer la obligación (sin garantías de protección concurrente del candado).
+El actor de cada obligación es, si el opt-in declara un 'actor_id' explícito,
+ESE usuario exacto (nunca se sustituye por el creador si resulta inválido);
+si no lo declara, es el propio creado_por del contrato (GastoRecurrente) —
+útil cuando ese campo es NULL en datos históricos, sin reescribir su historia.
+Nunca se autoeleva a un usuario distinto del declarado ni se hardcodea un id
+en código; no se crean permisos, grupos ni se toca can_manage_module.
+
+En ambos casos se revalida activo + permiso nativo vigente
+(usuario_puede_capturar_area) justo antes de invocar la escritura. Esa
+revalidación NO está protegida por los candados de rubro/contrato/centro: un
+cambio concurrente de is_active o de AreaPresupuestoResponsable en otra
+transacción no se bloquea ni se serializa con ésta — sólo se vuelve a leer
+cada vez que corre el lote, igual que el resto del opt-in.
 
 Toda la elegibilidad (opt-in, versión única, actor) se vuelve a leer DESPUÉS de
 tomar los candados (orden fijo: rubro → contrato → centro de costo, igual en
-cada corrida) para que una edición concurrente del opt-in, de la versión o del
-permiso no pueda colarse entre la lectura inicial y la escritura. El candado
-sobre CentroCosto sirve para que dos contratos de RUBROS distintos que apuntan
+cada corrida) para que una edición concurrente del opt-in o de la versión no
+pueda colarse entre la lectura inicial y la escritura. El candado sobre
+CentroCosto sirve para que dos contratos de RUBROS distintos que apuntan
 al mismo destino (centro+categoría) del mismo mes no generen ambos un real.
 
 Si, bajo ese mismo candado, existe OTRO contrato también autorizado (opt-in
@@ -37,6 +48,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 
@@ -78,11 +90,14 @@ def _parse_mes(valor) -> date | None:
         return None
 
 
-def _opt_in(rubro: RubroPresupuesto) -> tuple[list[int], date, str] | None:
+def _opt_in(rubro: RubroPresupuesto) -> tuple[list[int], date, str, int | None] | None:
     """Opt-in válido del rubro, o None si está ausente o malformado.
 
     rubro.metadata puede no ser un dict (dato corrupto/legado): se falla
-    cerrado (None) en vez de AttributeError.
+    cerrado (None) en vez de AttributeError. 'actor_id' es OPCIONAL: si está
+    presente debe ser un entero positivo estricto (nunca bool); si no lo es,
+    el opt-in completo se trata como malformado (falla cerrado), igual que un
+    'contratos'/'autorizacion'/'desde' inválidos.
     """
     metadata = rubro.metadata if isinstance(rubro.metadata, dict) else {}
     config = metadata.get("automatizacion_recurrentes")
@@ -100,7 +115,10 @@ def _opt_in(rubro: RubroPresupuesto) -> tuple[list[int], date, str] | None:
     desde = _parse_mes(config.get("desde"))
     if desde is None:
         return None
-    return contratos, desde, autorizacion
+    actor_id = config.get("actor_id")
+    if "actor_id" in config and (type(actor_id) is not int or actor_id < 1):
+        return None
+    return contratos, desde, autorizacion, actor_id
 
 
 def _destino_cubierto(*, centro_costo_id: int, categoria_gasto_id: int, periodo: date) -> bool:
@@ -147,7 +165,7 @@ def _contratos_competidores(*, excluir_id: int, centro_costo_id: int, categoria_
         opt_in = _opt_in(candidato.rubro)
         if opt_in is None:
             continue
-        contratos_ids, desde, _autorizacion = opt_in
+        contratos_ids, desde, _autorizacion, _actor_id = opt_in
         if candidato.pk not in contratos_ids or periodo < desde:
             continue
         tiene_version_vigente = candidato.versiones.filter(vigencia_inicio__lte=periodo).filter(
@@ -157,6 +175,30 @@ def _contratos_competidores(*, excluir_id: int, centro_costo_id: int, categoria_
             continue
         competidores.append(candidato.pk)
     return competidores
+
+
+def _resolver_actor(*, recurrente: GastoRecurrente, actor_id: int | None):
+    """Actor que ejecutará generar_obligacion_recurrente.
+
+    Si el opt-in declaró 'actor_id' explícito, es ESE usuario exacto, sin
+    sustituirlo nunca por el creador del contrato si resulta inválido. Si no
+    lo declaró, es el propio creado_por del contrato (comportamiento previo).
+    En ambos casos se revalida activo + permiso nativo vigente
+    (usuario_puede_capturar_area) antes de usarlo. Devuelve (actor, "") o
+    (None, causa) sin crear permisos, grupos ni tocar can_manage_module.
+    """
+    if actor_id is not None:
+        User = get_user_model()
+        actor = User.objects.filter(pk=actor_id).first()
+        origen = "El actor explícito del opt-in"
+    else:
+        actor = recurrente.creado_por
+        origen = "El creador del contrato"
+    if actor is None or not actor.is_active:
+        return None, f"{origen} no existe o está inactivo; no se autoeleva a otro usuario."
+    if not usuario_puede_capturar_area(actor, recurrente.area):
+        return None, f"{origen} no tiene permiso vigente para capturar el área del contrato."
+    return actor, ""
 
 
 def _fila(*, rubro_id, contrato_id, periodo, resultado, causa="", obligacion_id=None, autorizacion=None):
@@ -183,7 +225,7 @@ def _procesar_contrato(*, rubro: RubroPresupuesto, contrato_id: int, periodo: da
             if opt_in is None:
                 return _fila(**base, resultado=RESULTADO_OMITIDO,
                     causa="Opt-in ausente o malformado en metadata del rubro (revalidado bajo candado).")
-            contratos_ids, desde, autorizacion = opt_in
+            contratos_ids, desde, autorizacion, actor_id = opt_in
             if contrato_id not in contratos_ids:
                 return _fila(**base, resultado=RESULTADO_OMITIDO,
                     causa="El contrato ya no está autorizado en el opt-in vigente del rubro.",
@@ -248,15 +290,9 @@ def _procesar_contrato(*, rubro: RubroPresupuesto, contrato_id: int, periodo: da
                     causa=f"No hay una única versión vigente para el periodo ({len(versiones_vigentes)} encontradas).",
                     autorizacion=autorizacion)
 
-            actor = recurrente.creado_por
-            if actor is None or not actor.is_active:
-                return _fila(**base, resultado=RESULTADO_OMITIDO,
-                    causa="El creador del contrato no existe o está inactivo; no se autoeleva a otro usuario.",
-                    autorizacion=autorizacion)
-            if not usuario_puede_capturar_area(actor, recurrente.area):
-                return _fila(**base, resultado=RESULTADO_OMITIDO,
-                    causa="El creador del contrato ya no tiene permiso vigente para capturar su área.",
-                    autorizacion=autorizacion)
+            actor, causa_actor = _resolver_actor(recurrente=recurrente, actor_id=actor_id)
+            if actor is None:
+                return _fila(**base, resultado=RESULTADO_OMITIDO, causa=causa_actor, autorizacion=autorizacion)
 
             try:
                 obligacion, creada = generar_obligacion_recurrente(
@@ -304,7 +340,7 @@ def materializar_contratos_renta_automaticos(periodo: date) -> dict:
                 causa="Opt-in ausente o malformado en metadata del rubro.",
             ))
             continue
-        contratos_ids, _desde, _autorizacion = opt_in
+        contratos_ids, _desde, _autorizacion, _actor_id = opt_in
         for contrato_id in sorted(set(contratos_ids)):
             resultados.append(_procesar_contrato(rubro=rubro, contrato_id=contrato_id, periodo=periodo))
 
