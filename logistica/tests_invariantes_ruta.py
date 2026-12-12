@@ -5310,8 +5310,8 @@ if (operation === "refresh-during-capture") {
         html = Path("logistica/templates/logistica/pwa.html").read_text(encoding="utf-8")
         cache_match = re.search(r'const CACHE_NAME = "([^"]+)";', sw)
         self.assertIsNotNone(cache_match)
-        self.assertEqual(cache_match.group(1), "pollyanas-logistica-pwa-v109-safari-fotos")
-        self.assertIn("?v=route-control-v109-safari-fotos", html)
+        self.assertEqual(cache_match.group(1), "pollyanas-logistica-pwa-v110-mapa-osm-referer")
+        self.assertIn("?v=route-control-v110-mapa-osm-referer", html)
 
     def test_pwa_carga_por_sucursal_usa_un_solo_guardado_atomico(self):
         html = Path("logistica/templates/logistica/pwa.html").read_text(encoding="utf-8")

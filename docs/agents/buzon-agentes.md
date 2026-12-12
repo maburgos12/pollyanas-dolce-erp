@@ -239,6 +239,14 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Coordinación resuelta**: cambio agrupado revisado;233 pruebas afectadas en PostgreSQL16 y18 de consumidor bancario, `check` y navegador Chromium/WebKit correctos, con marca parcial y controles fiscal/bancario separados. Reserva liberada; ninguna petición a otros agentes. La publicación y verificación posteriores se acreditan sólo mediante el recibo productivo privado de esta tarea; esta nota no afirma despliegue.
 - **Seguimiento gerencial**: observación de Mauricio sobre octubre/noviembre y anteriores en Rentabilidad queda activa; no se declara cerrado ningún mes por este cambio bancario. Se reutilizan los lectores y recibos de CEDIS, nómina, servicios y reparto para cotejar el consumidor mensual.
 
+### 2026-12-11 · Mapa de control de rutas · America/Mazatlan
+
+- **Quién**: codex-mapa-rutas, tarea `erp-mapa-referer-20261211`, rama `codex/logistica-mapa-referer`.
+- **Archivos reclamados**: `logistica/views.py` (URL de mosaicos), `logistica/templates/logistica/control_rutas.html` (capa de mosaicos), `logistica/static/logistica/pwa/sw.js` (versión de caché), `logistica/tests.py` (contrato de mapa), `logistica/checks.py`, `logistica/templates/logistica/pwa.html` y pruebas de versión `tests_invariantes_ruta.py`, `tests_android_contract.py`, `test_pwa_ticket_photo.py`, `tests_tutorial_carga.py` (referencias de caché).
+- **Autorización/resultado**: Mauricio pidió corregir el bloqueo OSM; URL canónica y referencia de origen sólo en imágenes del mapa. Conservar política global, rutas, GPS y eventos.
+- **Orden/recursos**: PostgreSQL16 exclusivo `erp-mapa-referer-20261211`, puerto56124, volumen propio; pruebas, revisión, CI, publicación oficial y consumidor real. Nada pendiente de otros agentes. Evidencia externa `mapa-rutas-bloqueado-20261211`.
+- **Revisión/validación local**: ajuste acotado revisado con Claude;28 pruebas afectadas y `check` correctos en PostgreSQL16. Navegador Chromium muestra mapa real, mosaicos200 y Referer sólo de origen. Publicación y cierre se acreditan en los recibos privados de la tarea; esta nota no afirma despliegue. Reserva liberada, sin solicitudes a otros agentes.
+
 ### 2026-12-11 · Rentabilidad mensual: reparto real y cobertura de centros centrales · America/Mazatlan
 - **Responsable**: Claude Code Opus/Sonnet implementa; Codex revisa, publica y verifica. Tarea `erp-cierre-rentabilidad-oct-nov`, rama `codex/rentabilidad-cierre-oct-nov`.
 - **Alcance**: `reportes/services_rentabilidad_gastos.py`, `reportes/services_rentabilidad_mensual.py`, `rentabilidad/views_rentabilidad.py` y `reportes/tests_rentabilidad_cobertura_consolidada.py`. Sin modelos, migraciones ni plantillas.

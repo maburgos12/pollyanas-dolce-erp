@@ -1205,9 +1205,11 @@
       scrollWheelZoom: false,
     }).setView([25.57, -108.47], 12);
 
-    L.tileLayer((payload.tiles && payload.tiles.url) || "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    L.tileLayer((payload.tiles && payload.tiles.url) || "https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: (payload.tiles && payload.tiles.attribution) || "© OpenStreetMap contributors",
       maxZoom: 19,
+      // OSM exige Referer: compartir sólo el origen, sin rutas ni filtros internos.
+      referrerPolicy: "strict-origin-when-cross-origin",
     }).addTo(map);
 
     const bounds = L.latLngBounds();
