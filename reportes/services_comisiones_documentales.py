@@ -3,8 +3,8 @@ la extracción del estado de cuenta ORIGINAL (PDF) ya cotejada contra CFDI,
 para los meses donde el importador de movimientos bancarios (``manual_csv``)
 no tiene el archivo cargado. Nunca sustituye un mes con fallback silencioso
 ni cero: si el mes no está en ``controles_documentales``, delega íntegro en
-``services_comisiones_bancarias.corte_comisiones`` (mismo comportamiento, sin
-tocarlo); si está, exige el control documental completo y falla cerrado ante
+``services_comisiones_bancarias.corte_comisiones`` (subtotal bancario parcial
+y diferencia fiscal separada); si está, exige el control documental completo y falla cerrado ante
 cualquier falta o alteración.
 
 Custodia: el control es un JSON content-addressed (nombre = sha256 de su

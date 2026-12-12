@@ -24,6 +24,8 @@
   .pvr-var.is-neutral { color:var(--texto-light); }
   .pvr-breakdown summary { cursor:pointer; color:var(--vino); font-size:0.8rem; }
   .pvr-breakdown ul { margin:6px 0 0 14px; padding:0; font-size:0.8rem; color:var(--texto-light); }
+  .pvr-conciliacion { max-inline-size:26rem; white-space:normal; }
+  .pvr-conciliacion summary { min-block-size:44px; padding-block:0.5rem; }
   .pvr-cobertura-bar { background:var(--gris-suave); border-radius:var(--radius-sm); height:10px; overflow:hidden; }
   .pvr-cobertura-bar span { display:block; height:100%; background:var(--vino); width:var(--pct, 0%); }
 </style>
@@ -208,6 +210,21 @@
                 <li>{{ parte.tipo_fuente }}: ${{ parte.monto|floatformat:2|intcomma }}</li>
                 {% endfor %}
               </ul>
+            </details>
+            {% endif %}
+            {% if row.conciliacion_fiscal %}
+            <details class="pvr-breakdown pvr-conciliacion">
+              <summary>Conciliación bancaria y fiscal</summary>
+              <ul>
+                <li>Banco: base ${{ row.conciliacion_fiscal.control_bancario.base|floatformat:2|intcomma }}, IVA ${{ row.conciliacion_fiscal.control_bancario.iva|floatformat:2|intcomma }}</li>
+                <li>Fiscal (CFDI): base ${{ row.conciliacion_fiscal.control_fiscal.base|floatformat:2|intcomma }}, IVA ${{ row.conciliacion_fiscal.control_fiscal.iva|floatformat:2|intcomma }}</li>
+                <li>Diferencia banco − CFDI: base ${{ row.conciliacion_fiscal.diferencia.base|floatformat:2|intcomma }}, IVA ${{ row.conciliacion_fiscal.diferencia.iva|floatformat:2|intcomma }}</li>
+                <li>Estado: {% if row.conciliacion_fiscal.estado == "conciliado" %}controles conciliados{% else %}diferencia fiscal separada{% endif %}</li>
+                {% if row.conciliacion_fiscal.rango_observado %}
+                <li>Rango observado: {{ row.conciliacion_fiscal.rango_observado.desde }} a {{ row.conciliacion_fiscal.rango_observado.hasta }} — {{ row.conciliacion_fiscal.rango_observado.nota }}</li>
+                {% endif %}
+              </ul>
+              <p class="muted">Cobertura bancaria parcial. No acredita cierre ni recuperación fiscal. Son controles de cuenta: no se suman al subtotal del grupo ni entre partidas.</p>
             </details>
             {% endif %}
           </td>
