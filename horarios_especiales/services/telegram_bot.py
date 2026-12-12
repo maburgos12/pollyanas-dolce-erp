@@ -297,7 +297,10 @@ def higher_priority_conflicts(branch_ids, rule):
             continue
         shared = set(branch_ids).intersection(row['branch_id'] for row in payload['locations'])
         if any(any(rule_priority(old, day) > rule_priority(rule, day) for day in overlapping_days(old, rule))
-               for branch_id in shared for _, old in indexed_branch_rules(payload, branch_id)):
+               for branch_id in shared for _, old in indexed_branch_rules(payload, branch_id)
+               if not (rule['kind'] == 'weekly'
+                       and old['closed_all_day'] == rule['closed_all_day']
+                       and old['time_windows'] == rule['time_windows'])):
             conflicts.append(obj.request_code)
     return sorted(set(conflicts))
 
@@ -554,8 +557,9 @@ def build_preview(row, text, config, actor, ids, rules, *, note='', after=None):
     row.revision = payload['revision']
     row.nonce = secrets.token_hex(16)
     row.expires_at = timezone.now() + timedelta(minutes=20)
-    warning = ('\n\n<b>Revisa antes de aprobar</b>\nPuede reemplazar horarios aprobados: '
-               + ', '.join(escape(item['code']) for item in snapshot) + '.') if snapshot else ''
+    warning = ('\n\n<b>Revisa antes de aprobar</b>\nPuede reemplazar horarios aprobados de igual prioridad: '
+               + ', '.join(escape(item['code']) for item in snapshot)
+               + '. Las excepciones de mayor prioridad se conservan.') if snapshot else ''
     preview = preview_text(obj) + warning
     if len(preview.encode('utf-16-le')) // 2 > 3800:
         raise ValueError('La vista previa completa no cabe en un mensaje. Envía un periodo más corto.')
