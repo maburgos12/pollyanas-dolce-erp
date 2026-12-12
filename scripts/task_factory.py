@@ -14,6 +14,10 @@ import sys
 import time
 import uuid
 
+# Also loaded by file path in lifecycle tests and reviewed external operators.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from task_factory_admission import Operator
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -164,11 +168,14 @@ class Factory:
         data["events"].append(event)
         self.save(data)
 
-    def run(self, stage, args, timeout, note, revision=None):
+    def run(self, stage, args, timeout, note, revision=None, admission_timeout=None):
         if stage not in ("local", "review", "deploy", "verify", "cleanup"):
             raise ValueError("CI and integration must be observed through GitHub")
         if not args or not note.strip() or not 1 <= timeout <= 3600:
             raise ValueError("command, observation note and timeout 1..3600 are required")
+        if admission_timeout is not None and (stage != "deploy" or self.read()["delivery"] != "production"
+                                             or type(admission_timeout) is not int or not 1 <= admission_timeout <= 3600):
+            raise ValueError("admission requires production deploy and timeout 1..3600")
         with self.lock(production=stage in ("deploy", "verify") and self.read()["delivery"] == "production"):
             sha = self.head(clean=True)
             valid = self.require(stage, sha)
@@ -182,6 +189,8 @@ class Factory:
                 raise ValueError("retry limit reached; diagnose before a new revision")
             logs = self.path.parent / self.task
             logs.mkdir(exist_ok=True)
+            if admission_timeout is not None:
+                return self.run_admitted(args, timeout, note, revision, sha, logs, admission_timeout)
             log = logs / f"{stage}-{uuid.uuid4().hex}.log"
             event = dict(stage=stage, sha=sha, result="running", started_at=now(),
                          command=args, note=note, log=str(log), release_sha=revision)
@@ -214,6 +223,72 @@ class Factory:
                 unchanged=unchanged, runtime_revision_observed=runtime_ok if production and stage == "verify" else None)
             self.save(data)
             return passed
+
+    def run_admitted(self, args, timeout, note, revision, sha, logs, admission_timeout):
+        """Called only under both Factory locks, after the unchanged attempt cap.
+
+        Admission observations are separate from deploy history. The command is
+        launched exactly once and must own native leases through READY/GO/deploy.
+        This protocol does not authorize a command or attest its native checks.
+        """
+        binding = dict(task=self.task, head=sha, release=revision, challenge=uuid.uuid4().hex)
+        log = logs / f"admission-{binding['challenge']}.log"
+        started = time.monotonic()
+        owner = self.record_path.read_bytes()
+        data = self.read()
+        data.setdefault("admissions", []).append(dict(binding=binding, result="running",
+            started_at=now(), command=args, note=note, log=str(log)))
+        self.save(data)
+        operator = None
+        deployed = False
+        exit_code = 127
+        failure = None
+        with log.open("wb") as output:
+            os.chmod(log, 0o600)
+            try:
+                operator = Operator(args, self.worktree, output, binding, admission_timeout)
+                operator.ready()
+                if not self.record_path.exists() or self.record_path.read_bytes() != owner:
+                    raise ValueError("admission_owner_changed")
+                if self.head(clean=True) != sha:
+                    raise ValueError("admission_head_changed")
+                valid = self.require("deploy", sha)
+                if valid["integration"]["release_sha"] != revision:
+                    raise ValueError("admission_release_changed")
+                observed = self.github_pr(valid["ci"]["pr"])
+                self.validate_ci(observed, sha)
+                if observed["state"] != "MERGED" or observed.get("mergeCommit", {}).get("oid") != revision:
+                    raise ValueError("admission_merge_changed")
+                if operator.process.poll() is not None or time.monotonic() >= operator.deadline:
+                    raise ValueError("admission_expired_before_go")
+                # Durable intent precedes GO; the existing Supervisor still
+                # rechecks live workers, Point and pins before STOP_INTENT.
+                self.append(dict(stage="deploy", sha=sha, result="running", started_at=now(),
+                    command=args, note=note, log=str(log), release_sha=revision,
+                    admission_challenge=binding["challenge"]))
+                deployed = True
+                exit_code = operator.deploy(timeout)
+            except (Exception, KeyboardInterrupt) as error:
+                failure = type(error).__name__  # Never log potentially sensitive exception text.
+            finally:
+                if operator is not None:
+                    operator.close()
+        try:
+            unchanged = self.head(clean=True) == sha
+        except (ValueError, OSError, subprocess.SubprocessError):
+            unchanged = False
+        passed = deployed and exit_code == 0 and unchanged and failure is None
+        data = self.read()
+        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        data["admissions"][-1].update(result="admitted" if deployed else "rejected",
+            finished_at=now(), duration_seconds=round(time.monotonic() - started, 3),
+            log_sha256=digest, error_type=failure)
+        if deployed:
+            data["events"][-1].update(result="passed" if passed else "failed", exit_code=exit_code,
+                finished_at=now(), duration_seconds=round(time.monotonic() - started, 3),
+                log_sha256=digest, unchanged=unchanged, runtime_revision_observed=None)
+        self.save(data)
+        return passed
 
     def github_pr(self, pr):
         origin = command(["git", "remote", "get-url", "origin"], self.repo)
@@ -376,6 +451,8 @@ def main():
     run.add_argument("--timeout", type=int, default=600)
     run.add_argument("--note", required=True)
     run.add_argument("--revision")
+    run.add_argument("--admission-timeout", type=int,
+                     help="Use a reviewed READY/GO operator before recording production deploy (seconds)")
     run.add_argument("command", nargs=argparse.REMAINDER)
     ci = sub.add_parser("ci")
     ci.add_argument("--pr", required=True)
@@ -392,7 +469,7 @@ def main():
             factory.initialize(args.acceptance, args.authorization, args.delivery)
         elif args.action == "run":
             argv = args.command[1:] if args.command[:1] == ["--"] else args.command
-            if not factory.run(args.stage, argv, args.timeout, args.note, args.revision):
+            if not factory.run(args.stage, argv, args.timeout, args.note, args.revision, args.admission_timeout):
                 print(json.dumps(factory.status(), ensure_ascii=False, indent=2))
                 return 1
         elif args.action == "ci":

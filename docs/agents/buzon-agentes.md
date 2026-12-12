@@ -1,5 +1,12 @@
 # Buzón de coordinación entre agentes
 
+### 2026-12-12 · Admisión previa a deploy Factory · codex-logistica
+- **Tarea**: `factory-admision-point-1933`, rama `codex/factory-admision-point`, base `8aeed8bc8d7691c890b720be1757bf7840e3bf0a`.
+- **Reserva**: `scripts/task_factory.py`, `scripts/task_factory_admission.py`, `scripts/tests/test_task_factory.py` y contrato de admisión en `docs/software-factory.md`. Sin modificar publicador nativo, perfiles, contadores ni datos operativos.
+- **Autorización**: Mauricio autorizó PR, revisión y CI para corregir la admisión. Una publicación nueva requiere aprobación concreta; PR1933 integrado sigue sin desplegarse. Se conservan sus tres fallos anteriores a efectos, sin reintento de esa revisión.
+- **Contrato**: una instancia retiene leases durante READY/GO; los rechazos previos se registran separados de deploy. Revalidación de propietario/HEAD/integración/CI antes de GO y controles nativos antes de STOP intactos. No repetición tras GO incierto ni KILL al transporte en publicación.
+- **Recursos**: pruebas de herramientas con procesos y repositorios temporales propios, sin Django, Docker o datos reales; se retiran al terminar cada prueba. GS-PM1-0251 cerrada y fuera de esta modificación; capturas y entregas preservadas. Worktree y evidencia privados conservados por codex-logistica, revisión 2026-12-13.
+
 Varios agentes trabajan este repo a la vez: hilos de Codex, sesiones de Claude Code
 y las que abra el equipo. Ninguno ve la conversación del otro, así que dos agentes
 pueden tocar el mismo archivo sin saberlo, o uno puede desplegar un cambio que sólo
