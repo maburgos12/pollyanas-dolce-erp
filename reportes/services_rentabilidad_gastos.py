@@ -546,6 +546,14 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         version = obligacion.version_recurrente if obligacion else None
         version_fuente = version or (contratos[0] if not obligacion and len(contratos) == 1
             and all(r.rubro_id == contratos[0].gasto_recurrente.rubro_id for r in candidatas) else None)
+        # Real sin obligación ni regla aplicable (regla=None en la asignación)
+        # cuyo único vínculo es el contrato recurrente nativo inequívoco de SU
+        # PROPIA categoría/centro: identifica el rubro con la misma certeza que
+        # una regla, sin comparar nombre ni importe. Acotado a la familia
+        # "renta" (alcance de los seis enlaces de este cambio): no amplía
+        # cobertura automática a otros servicios recurrentes.
+        contrato_unico_sin_obligacion = (version_fuente is not None and obligacion is None
+                                          and len(contratos) == 1 and familia == "renta")
         if version_fuente:
             fila.update(version_recurrente_id=version_fuente.pk, vigencia_inicio=version_fuente.vigencia_inicio,
                         vigencia_fin=version_fuente.vigencia_fin)
@@ -665,6 +673,13 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 # rubro/área/sucursal ya identifica el contrato de forma
                 # inequívoca, sin comparar monto ni nombre.
                 destinos_cubiertos_rubro.add((regla.rubro_id, area, salida['sucursal_id']))
+            elif contrato_unico_sin_obligacion and salida['estado'] == 'COMPLETO':
+                # Sin obligación ni regla GASTO_OPERATIVO aplicable (regla=None):
+                # el contrato recurrente nativo inequívoco de la propia
+                # categoría/centro del real identifica igual el rubro del
+                # destino para la regla OBLIGACION_GASTO vacía del MISMO rubro.
+                destinos_cubiertos_rubro.add(
+                    (version_fuente.gasto_recurrente.rubro_id, area, salida['sucursal_id']))
             if regla:
                 destinos_con_real.add((regla.rubro_id, categoria.pk, area, salida['sucursal_id']))
             resultado["filas"].append(salida)

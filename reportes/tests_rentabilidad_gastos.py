@@ -1403,6 +1403,187 @@ class ObligacionVaciaSinVinculoRealTests(TestCase):
                             for p in resultado['pendientes']))
 
 
+class ObligacionVaciaConVersionNativaSinReglaTests(TestCase):
+    """Reproduce rentas2710–2715: el real tiene CFDI, no está enlazado a
+    ``ObligacionGasto`` y ninguna regla GASTO_OPERATIVO coincide en su
+    categoría/centro (``regla_id`` sale ``None``). El único vínculo es el
+    contrato recurrente nativo inequívoco (``GastoRecurrenteVersion`` único
+    para esa categoría/centro). La regla OBLIGACION_GASTO vacía del MISMO
+    rubro (``categoria_gasto=None``, ``centro_costo=None``) debe considerarse
+    satisfecha, aunque el importe del CFDI difiera del monto plano del
+    contrato — sin comparar nombre ni importe."""
+
+    def setUp(self):
+        self.mes = date(2026, 11, 1)
+        self.area = AreaPresupuesto.objects.create(codigo='gastos-venta', nombre='Venta renta CFDI nativa')
+        self.sucursal = Sucursal.objects.create(codigo='RENTA-CFDI-NAT', nombre='Sucursal renta CFDI nativa')
+        self.centro = CentroCosto.objects.create(
+            codigo='RENTA-CFDI-NAT-C', nombre='Centro renta CFDI nativa', tipo='SUCURSAL_VENTA', sucursal=self.sucursal)
+        self.rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=self.sucursal, tipo='EGRESO')
+        self.categoria = CategoriaGasto.objects.create(
+            codigo='RENTA', nombre='Renta', capa_objetivo='SUCURSAL')
+        self.regla_obligacion_vacia = ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        self.recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto='Arrendamiento local')
+        # Contrato plano (monto fijo); el CFDI real difiere a propósito.
+        self.version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=self.recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('4000.00'))
+
+    def leer(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        return leer_gastos_mensuales(self.mes)
+
+    def _gasto_con_cfdi(self, *, centro=None, categoria=None, monto, rfc_receptor='GEF211230KR2'):
+        from uuid import uuid4
+        from sat_client.models import CfdiDescargado
+        folio = str(uuid4()).upper()
+        rfc_emisor = 'AAA010101AAA'
+        xml = (f'<Comprobante xmlns="http://www.sat.gob.mx/cfd/4" TipoDeComprobante="I" Moneda="MXN" '
+               f'SubTotal="{monto}" Total="{monto}">'
+               f'<Emisor Rfc="{rfc_emisor}"/><Receptor Rfc="{rfc_receptor}"/>'
+               f'<Complemento><TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" '
+               f'UUID="{folio}"/></Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=folio, rfc_emisor=rfc_emisor, rfc_receptor=rfc_receptor, subtotal=monto, total=monto,
+            tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        return GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=centro or self.centro, categoria_gasto=categoria or self.categoria,
+            monto=monto, cfdi_soporte=cfdi)
+
+    def test_real_con_cfdi_y_version_nativa_unica_exime_obligacion_vacia(self):
+        # Monto CFDI distinto al contrato plano ($4000.00): no se compara importe.
+        self._gasto_con_cfdi(monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == self.sucursal.pk]
+        self.assertEqual(len(filas), 1)
+        self.assertEqual((filas[0]['estado'], filas[0]['regla_id'], filas[0]['version_recurrente_id']),
+                         ('COMPLETO', None, self.version.pk))
+        self.assertFalse(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                              for p in resultado['pendientes']))
+
+    def test_sin_real_el_contrato_sigue_pendiente(self):
+        # Control: sin el real nativo enlazado, la regla OBLI sigue exigiendo.
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_dos_contratos_aplicables_no_exime_obligacion_vacia(self):
+        # Negativo: una segunda versión vigente para la MISMA categoría/centro
+        # vuelve ambiguo el contrato (``contratos`` ya no es único); no se
+        # amplía la equivalencia con un vínculo ambiguo.
+        otro_rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Otro concepto', sucursal=self.sucursal, tipo='EGRESO')
+        otro_recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=otro_rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto='Otro concepto')
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=otro_recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('500.00'))
+        self._gasto_con_cfdi(monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_otro_rubro_no_se_exime_por_el_contrato_de_este(self):
+        # Negativo: destino incompatible. El real de ESTE rubro no exime la
+        # regla OBLI vacía de OTRO rubro, aunque comparta familia/concepto.
+        otra_sucursal = Sucursal.objects.create(codigo='RENTA-CFDI-NAT-2', nombre='Otra sucursal CFDI nativa')
+        otro_centro = CentroCosto.objects.create(
+            codigo='RENTA-CFDI-NAT-2-C', nombre='Centro otra', tipo='SUCURSAL_VENTA', sucursal=otra_sucursal)
+        otro_rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=otra_sucursal, tipo='EGRESO')
+        otra_regla_obligacion_vacia = ReglaFuenteRubro.objects.create(
+            rubro=otro_rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        self._gasto_con_cfdi(monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        self.assertFalse(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                              for p in resultado['pendientes']))
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == otra_regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_regla_con_categoria_propia_no_se_exime_por_version_nativa(self):
+        # Negativo: una regla OBLIGACION_GASTO con categoría/centro propios
+        # (no vacía) no se exime por este mecanismo, aunque coincida el rubro.
+        self.regla_obligacion_vacia.categoria_gasto = self.categoria
+        self.regla_obligacion_vacia.centro_costo = self.centro
+        self.regla_obligacion_vacia.save()
+        self._gasto_con_cfdi(monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_real_parcial_no_exime_obligacion_vacia(self):
+        # Negativo: sin CFDI ni archivo el real queda PARCIAL; no exime.
+        GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == self.sucursal.pk]
+        self.assertEqual(filas[0]['estado'], 'PARCIAL')
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_contrato_con_area_distinta_del_rubro_no_exime(self):
+        # Negativo: misma sucursal/rubro, pero el contrato (``GastoRecurrente.area``)
+        # tiene un área distinta de ``RubroPresupuesto.area``. El real queda
+        # COMPLETO con su soporte intacto, pero el destino que identifica (área
+        # del contrato) no coincide con el área del rubro que exige la
+        # regla OBLI vacía; no se amplía la equivalencia.
+        otra_area = AreaPresupuesto.objects.create(codigo='administracion-area-x', nombre='Área distinta')
+        otra_categoria = CategoriaGasto.objects.create(
+            codigo='RENTA-AREA-X', nombre='Renta área distinta', capa_objetivo='SUCURSAL',
+            metadata={'familia': 'renta'})
+        otro_recurrente = GastoRecurrente.objects.create(
+            area=otra_area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=otra_categoria, concepto='Arrendamiento local')
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=otro_recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('4000.00'))
+        self._gasto_con_cfdi(categoria=otra_categoria, monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_otra_familia_con_version_unica_no_se_exime(self):
+        # Negativo: el alcance es sólo familia "renta" (los seis enlaces de
+        # este cambio); un servicio de OTRA familia con contrato único y sin
+        # obligación/regla sigue pendiente. ``codigo='TELEFONO_SUC'`` está en
+        # ``FAMILIA_CODIGO``: la familia se reconoce sin ambigüedad.
+        sucursal = Sucursal.objects.create(codigo='TEL-CFDI-NAT', nombre='Sucursal teléfono CFDI nativa')
+        centro = CentroCosto.objects.create(
+            codigo='TEL-CFDI-NAT-C', nombre='Centro teléfono CFDI nativa', tipo='SUCURSAL_VENTA', sucursal=sucursal)
+        rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Teléfono e internet', sucursal=sucursal, tipo='EGRESO')
+        categoria = CategoriaGasto.objects.create(
+            codigo='TELEFONO_SUC', nombre='Teléfono', capa_objetivo='SUCURSAL')
+        regla_obligacion_vacia_tel = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=rubro, centro_costo=centro,
+            categoria_gasto=categoria, concepto='Teléfono e internet')
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('500.00'))
+        self._gasto_con_cfdi(centro=centro, categoria=categoria, monto=Decimal('538.40'))
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == regla_obligacion_vacia_tel.pk
+                             for p in resultado['pendientes']))
+
+
 class AlceExclusionDocumentadaTests(TestCase):
     """Exclusión de servicio ALCE ya aprobada (DG) y acreditada contra
     ``core.AuditLog`` — contrato mínimo en ``RubroPresupuesto.metadata``,
