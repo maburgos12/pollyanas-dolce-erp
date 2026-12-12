@@ -325,6 +325,27 @@ a.serve(admit, validate, sys.stdin.buffer, sys.stdout.buffer, timeout=4, interva
         self.assertEqual(self.factory.read()["events"], previous)
         self.assertFalse((self.root / "effects").exists())
 
+    def test_failed_intent_record_never_sends_go(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        with patch.object(self.factory, "append", side_effect=OSError("synthetic fsync failure")):
+            self.assertFalse(self.admitted(self.admission_command(), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_ready_from_another_attempt_is_rejected(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        code = f'''import sys,time
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import task_factory_admission as a
+request = a.receive(sys.stdin.buffer, time.monotonic()+2)
+request['binding']['challenge'] = '0'*32
+a.send(sys.stdout.buffer, {{'state':'READY', 'binding':request['binding']}})
+'''
+        self.assertFalse(self.admitted([sys.executable, "-c", code], observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+
     def test_admission_rejects_changed_merge_before_go(self):
         observed = self.production_ready() | {"mergeCommit": {"oid": "d" * 40}}
         previous = self.factory.read()["events"][:]
