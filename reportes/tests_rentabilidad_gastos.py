@@ -784,6 +784,22 @@ class RepartoAlcePostgreSQLTests(TestCase):
         GastoRecurrenteVersion.objects.create(
             gasto_recurrente=recurrente_obsoleto, vigencia_inicio=date(2026, 1, 1),
             periodicidad_meses=1, monto=Decimal('489.78'))
+        rubro_sin_cuenta = RubroPresupuesto.objects.create(
+            area=ventas, sucursal=sinaloa, concepto='Alarma sin cuenta', tipo='EGRESO')
+        sin_cuenta = GastoRecurrente.objects.create(
+            area=ventas, rubro=rubro_sin_cuenta, centro_costo=centro_sinaloa_venta,
+            categoria_gasto=categoria, concepto='Contrato sin cuenta mapeada')
+        version_sin_cuenta = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=sin_cuenta, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('123.45'))
+        otra_categoria = CategoriaGasto.objects.create(
+            codigo='TELEFONO_SUC', nombre='Telefonía', capa_objetivo='SUCURSAL')
+        otro_servicio = GastoRecurrente.objects.create(
+            area=ventas, rubro=rubro_sin_cuenta, centro_costo=centro_sinaloa_venta,
+            categoria_gasto=otra_categoria, concepto='Telefonía independiente')
+        otra_version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=otro_servicio, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('321.09'))
         gasto = GastoOperativoMensual.objects.create(
             periodo=mes, centro_costo=centro, categoria_gasto=categoria,
             monto=1392, cfdi_soporte=cfdi)
@@ -800,7 +816,15 @@ class RepartoAlcePostgreSQLTests(TestCase):
         # El previsto del contrato obsoleto de Sinaloa no resucita: el real de
         # ALCE ya respondió (sin cargo) por ese rubro este mes.
         previstos_sinaloa = [p for p in resultado['previstos'] if p['sucursal_id'] == sinaloa.pk]
-        self.assertEqual(previstos_sinaloa, [])
+        self.assertEqual(
+            {p['version_recurrente_id'] for p in previstos_sinaloa}, {otra_version.pk})
+        self.assertFalse(ReglaFuenteRubro.objects.filter(rubro=rubro_sin_cuenta).exists())
+        self.assertNotIn(version_sin_cuenta.pk,
+                         {p['version_recurrente_id'] for p in resultado['previstos']})
+        # Sin factura global en el mes siguiente, ambos contratos se proyectan.
+        noviembre = leer_gastos_mensuales(date(2026, 11, 1))
+        self.assertTrue({version_sin_cuenta.pk, otra_version.pk}.issubset(
+            {p['version_recurrente_id'] for p in noviembre['previstos']}))
         from .services_presupuesto_real import PresupuestoRealConsolidacionService
 
         regla = ReglaFuenteRubro.objects.get(pk=filas['2416']['regla_id'])

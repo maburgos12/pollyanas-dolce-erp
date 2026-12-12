@@ -353,6 +353,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
     # registro de ese destino y sustituye al previsto, aunque no cuente como
     # "cubierto" para la exigencia documental de ``destinos_cubiertos``.
     destinos_con_real = set()
+    categorias_alce_con_factura = set()
     for gasto, obligacion in fuentes:
         periodificacion = _prorrateo_aprobado(gasto, reglas, periodo) if gasto and gasto.es_estimado else None
         if gasto and gasto.es_estimado and not periodificacion:
@@ -457,6 +458,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 _pendiente_destinos(resultado, fila, str(exc), candidatas)
                 continue
             reparto_alce = True
+            categorias_alce_con_factura.add(categoria.pk)
             vistas_reglas.update(r.pk for r in candidatas)
             resultado.setdefault('rubros_alce_sin_cargo', set()).update(
                 r.rubro_id for r in candidatas if r.filtros['cuenta_alce'] not in cuentas)
@@ -635,10 +637,11 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                          area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
                          monto=version.monto, inicio=periodo, fin=periodo)
             _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
-        # Si el CFDI real del mes (ALCE) ya determinó que esta cuenta no se
-        # facturó/está excluida, el contrato plano anterior de ese rubro no
-        # resucita como previsto: el real ya respondió por ese destino.
-        if recurrente.rubro_id in rubros_alce_sin_cargo:
+        # La factura global validada ya determina el cobro ALCE del mes.
+        # No revivir contratos planos de esa categoría, incluso sin cuenta
+        # mapeada; los pendientes documentales anteriores se conservan.
+        if (recurrente.rubro_id in rubros_alce_sin_cargo
+                or recurrente.categoria_gasto_id in categorias_alce_con_factura):
             continue
         # El previsto se evalúa por destino repartido, no por el destino único
         # del contrato: una factura real puede cubrir una sucursal del reparto
