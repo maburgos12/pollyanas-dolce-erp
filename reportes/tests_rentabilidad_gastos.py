@@ -781,7 +781,7 @@ class RepartoAlcePostgreSQLTests(TestCase):
         recurrente_obsoleto = GastoRecurrente.objects.create(
             area=ventas, rubro=rubro_sinaloa, centro_costo=centro_sinaloa_venta,
             categoria_gasto=categoria, concepto='Alarmas Sinaloa (plano obsoleto)')
-        GastoRecurrenteVersion.objects.create(
+        version_obsoleta = GastoRecurrenteVersion.objects.create(
             gasto_recurrente=recurrente_obsoleto, vigencia_inicio=date(2026, 1, 1),
             periodicidad_meses=1, monto=Decimal('489.78'))
         rubro_sin_cuenta = RubroPresupuesto.objects.create(
@@ -821,12 +821,873 @@ class RepartoAlcePostgreSQLTests(TestCase):
         self.assertFalse(ReglaFuenteRubro.objects.filter(rubro=rubro_sin_cuenta).exists())
         self.assertNotIn(version_sin_cuenta.pk,
                          {p['version_recurrente_id'] for p in resultado['previstos']})
-        # Sin factura global en el mes siguiente, ambos contratos se proyectan.
+        # La ausencia documentada (cuenta 2496 sin cargo en la factura global)
+        # sustituye la exigencia de recibo de ese contrato puntual: no genera
+        # pendiente ALCE ni fila económica/importe $0, y trae su referencia.
+        pendientes_contrato_sinaloa = {
+            p['registro_id'] for p in resultado['pendientes']
+            if p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['sucursal_id'] == sinaloa.pk}
+        self.assertNotIn(version_obsoleta.pk, pendientes_contrato_sinaloa)
+        self.assertFalse(any(f.get('version_recurrente_id') == version_obsoleta.pk for f in resultado['filas']))
+        ausencia = next(a for a in resultado['ausencias_documentadas'] if a['sucursal_id'] == sinaloa.pk)
+        self.assertEqual((ausencia['cuenta_alce'], ausencia['referencia_cfdi'], ausencia['registro_id']),
+                         ('2496', folio, gasto.pk))
+        # Un contrato sin cuenta ALCE mapeada (ausencia no acreditada) y un
+        # servicio de otra categoría no quedan eximidos por esa misma factura.
+        self.assertIn(version_sin_cuenta.pk, pendientes_contrato_sinaloa)
+        self.assertIn(otra_version.pk, {p['registro_id'] for p in resultado['pendientes']
+                                        if p['origen'] == 'GASTO_RECURRENTE_VERSION'})
+        # Sin factura global en el mes siguiente, ambos contratos se proyectan
+        # y el contrato de Sinaloa vuelve a quedar pendiente (no hay ausencia
+        # documentada ese mes).
         noviembre = leer_gastos_mensuales(date(2026, 11, 1))
         self.assertTrue({version_sin_cuenta.pk, otra_version.pk}.issubset(
             {p['version_recurrente_id'] for p in noviembre['previstos']}))
+        self.assertIn(version_obsoleta.pk, {
+            p['registro_id'] for p in noviembre['pendientes']
+            if p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['sucursal_id'] == sinaloa.pk})
+        self.assertFalse(noviembre.get('ausencias_documentadas'))
         from .services_presupuesto_real import PresupuestoRealConsolidacionService
 
         regla = ReglaFuenteRubro.objects.get(pk=filas['2416']['regla_id'])
         self.assertEqual(PresupuestoRealConsolidacionService()._monto_regla(regla, mes, {}),
                          (Decimal('464'), True))
+        # Diciembre: la cuenta 2496 sí se factura; el real conserva su importe
+        # y ya no hay ausencia documentada ni rubro "sin cargo" para ella.
+        diciembre = date(2026, 12, 1)
+        folio_dic = str(uuid4()).upper()
+        xml_dic = (
+            f'<Comprobante xmlns="http://www.sat.gob.mx/cfd/4" TipoDeComprobante="I" Moneda="MXN" '
+            f'SubTotal="400" Total="464"><Emisor Rfc="{ALCE_RFC}"/><Receptor Rfc="{receptor}"/>'
+            '<Conceptos><Concepto Descripcion="MONITOREO DE ALARMA # 2496 DEL MES DE DICIEMBRE DE 2026" '
+            'Importe="400"><Impuestos><Traslados><Traslado Impuesto="002" TipoFactor="Tasa" '
+            'Base="400" TasaOCuota="0.16" Importe="64"/></Traslados></Impuestos></Concepto></Conceptos>'
+            '<Impuestos TotalImpuestosTrasladados="64"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{folio_dic}"/>'
+            '</Complemento></Comprobante>')
+        cfdi_dic = CfdiDescargado.objects.create(
+            uuid=folio_dic, rfc_emisor=ALCE_RFC, rfc_receptor=receptor, subtotal=400, total=464,
+            tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml_dic)
+        gasto_dic = GastoOperativoMensual.objects.create(
+            periodo=diciembre, centro_costo=centro, categoria_gasto=categoria, monto=464, cfdi_soporte=cfdi_dic)
+        resultado_dic = leer_gastos_mensuales(diciembre)
+        fila_dic = next(f for f in resultado_dic['filas'] if f['registro_id'] == gasto_dic.pk)
+        self.assertEqual((fila_dic['monto_mensual'], fila_dic['sucursal_id'], fila_dic['estado']),
+                         (Decimal('464'), sinaloa.pk, 'COMPLETO'))
+        self.assertNotIn(rubro_sinaloa.pk, resultado_dic.get('rubros_alce_sin_cargo', []))
+        self.assertFalse(any(a['sucursal_id'] == sinaloa.pk for a in resultado_dic.get('ausencias_documentadas', [])))
+
+
+class MantenimientoEquipoRealTests(TestCase):
+    """Real nativo de mantenimiento de equipo (órdenes cerradas), reutilizando
+    la política de ``PresupuestoRealConsolidacionService`` — nunca el espejo
+    ``AUTO:`` como prueba por sí mismo."""
+
+    def _fixture(self, *, sucursal_codigo='MANT-SUC'):
+        from activos.models import Activo
+
+        mes = date(2026, 11, 1)
+        area = AreaPresupuesto.objects.create(
+            codigo='gastos-venta-%s' % sucursal_codigo, nombre='Venta mant %s' % sucursal_codigo)
+        sucursal = Sucursal.objects.create(codigo=sucursal_codigo, nombre='Sucursal %s' % sucursal_codigo)
+        rubro = RubroPresupuesto.objects.create(
+            area=area, concepto='Mantenimiento equipo/maquinaria', sucursal=sucursal, tipo='EGRESO')
+        regla_equipo = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente=ReglaFuenteRubro.FUENTE_MANTENIMIENTO_EQUIPO,
+            filtros={'por_sucursal': True, 'desde': '2026-06'})
+        centro = CentroCosto.objects.create(
+            codigo='%s-C' % sucursal_codigo, nombre='Centro %s' % sucursal_codigo,
+            tipo='SUCURSAL_VENTA', sucursal=sucursal)
+        categoria = CategoriaGasto.objects.create(
+            codigo='MANTENIMIENTO-%s' % sucursal_codigo, nombre='Mantenimiento', capa_objetivo='SUCURSAL')
+        # Regla GASTO_OPERATIVO "vacía" del mismo rubro (sin recibo propio del
+        # mes): el real nativo de mantenimiento no debe exigirle un segundo
+        # recibo para el mismo destino.
+        regla_vacia = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='GASTO_OPERATIVO', categoria_gasto=categoria,
+            centro_costo=centro, filtros={'desde': '2026-10'})
+        activo = Activo.objects.create(nombre='Activo %s' % sucursal_codigo, ubicacion=sucursal.nombre, sucursal=sucursal)
+        return mes, sucursal, rubro, regla_equipo, regla_vacia, activo
+
+    def test_ordenes_cerradas_respaldan_real_sin_duplicar_regla_vacia_ni_espejo_auto(self):
+        from activos.models import OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture()
+        for i, fecha in enumerate((date(2026, 11, 5), date(2026, 11, 20))):
+            OrdenMantenimiento.objects.create(
+                activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+                fecha_cierre=fecha, descripcion='orden%s' % i,
+                costo_repuestos=Decimal('400.00'), costo_mano_obra=0, costo_otros=0)
+        # Espejo AUTO ya consolidado (como en producción): no debe tomarse
+        # como prueba por sí mismo, pero tampoco debe quedar pendiente si el
+        # real nativo ya respalda el mismo rubro.
+        linea_auto = LineaPresupuestoMensual.objects.create(
+            rubro=rubro, periodo=mes, version='ORIGINAL',
+            monto_real=Decimal('800.00'), fuente_real='AUTO:MANTENIMIENTO_EQUIPO')
+
+        resultado = leer_gastos_mensuales(mes)
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk]
+        self.assertEqual(len(filas), 1)
+        fila = filas[0]
+        self.assertEqual(
+            (fila['origen'], fila['registro_id'], fila['monto_mensual'], fila['estado'], fila['familia']),
+            ('MANTENIMIENTO_EQUIPO', regla_equipo.pk, Decimal('800.00'), 'COMPLETO', 'mantenimiento'))
+        self.assertFalse(any(p['regla_id'] == regla_vacia.pk for p in resultado['pendientes']))
+        self.assertFalse(any(p['registro_id'] == linea_auto.pk for p in resultado['pendientes']))
+
+    def test_distribucion_sin_reparto_acreditado_no_suma_importe_completo(self):
+        from activos.models import OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        mes, sucursal, _, regla, _, activo = self._fixture()
+        regla.modo_asignacion = 'DISTRIBUCION'
+        regla.filtros = {**regla.filtros, 'porcentaje': 35}
+        regla.save()
+        OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=mes, descripcion='Trabajo con reparto no acreditado',
+            costo_otros=Decimal('1000.00'))
+        resultado = leer_gastos_mensuales(mes)
+        self.assertFalse(any(f['origen'] == 'MANTENIMIENTO_EQUIPO'
+                             and f['sucursal_id'] == sucursal.pk for f in resultado['filas']))
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == regla.pk
+                            for p in resultado['pendientes']))
+
+    def test_reparto_produccion_no_acreditado_conserva_pendiente_central(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        from .services_rentabilidad_mensual import costos_de_sucursal
+        mes, sucursal, rubro, regla, _, _ = self._fixture(sucursal_codigo='MANT-PROD-PEND')
+        produccion = AreaPresupuesto.objects.create(codigo='produccion', nombre='Producción pendiente')
+        rubro.area = produccion
+        rubro.save()
+        regla.sucursal = sucursal
+        regla.modo_asignacion = 'DISTRIBUCION'
+        regla.save()
+        resultado = leer_gastos_mensuales(mes)
+        pendiente = next(p for p in resultado['pendientes'] if p['regla_id'] == regla.pk)
+        self.assertEqual(pendiente['area'], 'produccion')
+        self.assertIsNone(pendiente['sucursal_id'])
+        corte = costos_de_sucursal(resultado, sucursal.pk)
+        # Producción conserva el pendiente en su fuente; el adaptador de tienda
+        # excluye áreas centrales de sus dos listas comerciales.
+        self.assertFalse(any(p.get('regla_id') == regla.pk for p in corte['pendientes_globales']))
+        self.assertFalse(any(p.get('regla_id') == regla.pk for p in corte['pendientes']))
+
+    def test_mes_sin_ordenes_cerradas_conserva_pendientes(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture(sucursal_codigo='MANT-SIN')
+        linea_auto = LineaPresupuestoMensual.objects.create(
+            rubro=rubro, periodo=mes, version='ORIGINAL',
+            monto_real=Decimal('0.00'), fuente_real='AUTO:MANTENIMIENTO_EQUIPO',
+            metadata={'sin_datos_fuente': True})
+
+        resultado = leer_gastos_mensuales(mes)
+        self.assertFalse([f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk])
+        self.assertIn(regla_vacia.pk, {p['regla_id'] for p in resultado['pendientes']})
+
+    def test_orden_abierta_no_cuenta_como_real(self):
+        from activos.models import OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture(sucursal_codigo='MANT-ABIERTA')
+        OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='EN_PROCESO',
+            fecha_cierre=None, descripcion='orden abierta',
+            costo_repuestos=Decimal('400.00'), costo_mano_obra=0, costo_otros=0)
+
+        resultado = leer_gastos_mensuales(mes)
+        self.assertFalse([f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk])
+        self.assertIn(regla_vacia.pk, {p['regla_id'] for p in resultado['pendientes']})
+
+    def test_area_produccion_no_asigna_sucursal(self):
+        from activos.models import Activo, OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes = date(2026, 11, 1)
+        produccion = AreaPresupuesto.objects.create(codigo='produccion', nombre='Producción mant')
+        rubro_prod = RubroPresupuesto.objects.create(
+            area=produccion, concepto='Mantenimiento equipo/maquinaria', tipo='EGRESO')
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_prod, tipo_fuente=ReglaFuenteRubro.FUENTE_MANTENIMIENTO_EQUIPO,
+            filtros={'ubicaciones_produccion': True, 'desde': '2026-06'})
+        horno = Activo.objects.create(nombre='Horno mant', ubicacion='HORNOS')
+        OrdenMantenimiento.objects.create(
+            activo_ref=horno, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 10), descripcion='orden horno',
+            costo_repuestos=Decimal('500.00'), costo_mano_obra=0, costo_otros=0)
+
+        resultado = leer_gastos_mensuales(mes)
+        fila = next(f for f in resultado['filas'] if f['registro_id'] == rubro_prod.pk
+                    or f['area'] == 'produccion')
+        self.assertIsNone(fila['sucursal_id'])
+        self.assertEqual(fila['monto_mensual'], Decimal('500.00'))
+
+    def test_falla_cerrada_solo_estimado_no_cuenta_como_real(self):
+        from datetime import datetime
+        from django.contrib.auth import get_user_model
+        from fallas.models import CategoriaFalla, ReporteFalla
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture(sucursal_codigo='MANT-EST')
+        categoria_falla = CategoriaFalla.objects.create(nombre='Refrigeración MANT-EST')
+        usuario = get_user_model().objects.create_user('mant-est-usuario')
+        falla = ReporteFalla.objects.create(
+            sucursal=sucursal, categoria=categoria_falla, activo_relacionado=activo,
+            titulo='Solo estimado', descripcion='Sin costo real capturado',
+            estatus=ReporteFalla.ESTATUS_CERRADO, costo_estimado=Decimal('500.00'),
+            reportado_por=usuario)
+        ReporteFalla.objects.filter(pk=falla.pk).update(
+            fecha_cierre=timezone.make_aware(datetime(2026, 11, 12, 12, 0)))
+
+        resultado = leer_gastos_mensuales(mes)
+        # El lector REAL excluye estimado sin costo_real: no se marca COMPLETO.
+        self.assertFalse([f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk])
+        self.assertIn(regla_vacia.pk, {p['regla_id'] for p in resultado['pendientes']})
+
+    def test_orden_ya_capturada_por_external_key_no_se_duplica(self):
+        from activos.models import OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture(sucursal_codigo='MANT-CAP')
+        orden_capturada = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 5), descripcion='orden ya capturada',
+            costo_repuestos=Decimal('2900.00'), costo_mano_obra=0, costo_otros=0)
+        orden_nueva = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 20), descripcion='orden nueva',
+            costo_repuestos=Decimal('400.00'), costo_mano_obra=0, costo_otros=0)
+        # El bucle de GastoOperativoMensual ya reconoció esta orden con su
+        # propio recibo/CFDI, bajo la referencia canónica usada en producción.
+        centro_ajeno = CentroCosto.objects.create(
+            codigo='MANT-CAP-GASTO-C', nombre='Centro gasto capturado', tipo='COMPARTIDO')
+        categoria_ajena = CategoriaGasto.objects.create(
+            codigo='MANT-CAP-CAT', nombre='Mantenimiento capturado', capa_objetivo='SUCURSAL')
+        GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro_ajeno, categoria_gasto=categoria_ajena,
+            monto=Decimal('2900.00'),
+            external_key='cierre_test_mantenimiento_fuentes_canonicas:orden:%s' % orden_capturada.pk)
+
+        resultado = leer_gastos_mensuales(mes)
+        fila = next(f for f in resultado['filas']
+                    if f['sucursal_id'] == sucursal.pk and f['origen'] == 'MANTENIMIENTO_EQUIPO')
+        # Sólo la orden NO capturada entra al real nativo; la ya capturada no se suma otra vez.
+        self.assertEqual(fila['monto_mensual'], Decimal('400.00'))
+        fuentes_ids = {f['id'] for f in fila['soporte']['fuentes']}
+        self.assertEqual(fuentes_ids, {orden_nueva.pk})
+
+    def test_varias_ordenes_con_cfdi_compartido_no_se_duplican(self):
+        from activos.models import OrdenMantenimiento
+        from mantenimiento.models import DocumentoFinancieroTrabajo
+        from django.contrib.auth import get_user_model
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal, rubro, regla_equipo, regla_vacia, activo = self._fixture(sucursal_codigo='MANT-M2M')
+        orden_a = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 3), descripcion='orden A factura compartida',
+            costo_repuestos=Decimal('1000.00'), costo_mano_obra=0, costo_otros=0)
+        orden_b = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 4), descripcion='orden B factura compartida',
+            costo_repuestos=Decimal('1200.00'), costo_mano_obra=0, costo_otros=0)
+        orden_c_no_compartida = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 22), descripcion='orden C distinta',
+            costo_repuestos=Decimal('300.00'), costo_mano_obra=0, costo_otros=0)
+        centro_ajeno = CentroCosto.objects.create(
+            codigo='MANT-M2M-GASTO-C', nombre='Centro factura compartida', tipo='COMPARTIDO')
+        categoria_ajena = CategoriaGasto.objects.create(
+            codigo='MANT-M2M-CAT', nombre='Mantenimiento compartido', capa_objetivo='SUCURSAL')
+        gasto_compartido = GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro_ajeno, categoria_gasto=categoria_ajena, monto=Decimal('2200.00'))
+        usuario = get_user_model().objects.create_user('mant-m2m-usuario')
+        for orden in (orden_a, orden_b):
+            DocumentoFinancieroTrabajo.objects.create(
+                tipo_trabajo='orden', trabajo_original_id=orden.pk, orden=orden, orden_original_id=orden.pk,
+                tipo_documento='gasto', documento_original_id=gasto_compartido.pk,
+                gasto=gasto_compartido, gasto_original_id=gasto_compartido.pk,
+                motivo='Factura compartida ya capturada', evidencia='test',
+                autor=usuario, autor_original_id=usuario.pk)
+
+        resultado = leer_gastos_mensuales(mes)
+        fila = next(f for f in resultado['filas']
+                    if f['sucursal_id'] == sucursal.pk and f['origen'] == 'MANTENIMIENTO_EQUIPO')
+        # Ni orden_a ni orden_b (ligadas a la MISMA factura) se vuelven a
+        # sumar: sólo la orden distinta, no compartida, entra al real nativo.
+        self.assertEqual(fila['monto_mensual'], Decimal('300.00'))
+        self.assertEqual({f['id'] for f in fila['soporte']['fuentes']}, {orden_c_no_compartida.pk})
+
+    def test_documento_solo_cfdi_ya_registrado_no_duplica_trabajo(self):
+        from uuid import uuid4
+        from activos.models import OrdenMantenimiento
+        from mantenimiento.models import DocumentoFinancieroTrabajo
+        from sat_client.models import CfdiDescargado
+        from django.contrib.auth import get_user_model
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        mes, sucursal, _, _, regla_gasto, activo = self._fixture(sucursal_codigo='MANT-CFDI')
+        orden = OrdenMantenimiento.objects.create(
+            activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=mes, descripcion='Trabajo ya contenido en factura', costo_otros=100)
+        cfdi = CfdiDescargado.objects.create(
+            uuid=str(uuid4()).upper(), rfc_emisor='AAA010101AAA', rfc_receptor='BBB010101BBB',
+            subtotal=100, total=100, tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now())
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=regla_gasto.centro_costo,
+            categoria_gasto=regla_gasto.categoria_gasto, monto=100, cfdi_soporte=cfdi)
+        actor = get_user_model().objects.create_user('mant-cfdi-actor')
+        DocumentoFinancieroTrabajo.objects.create(
+            tipo_trabajo='orden', trabajo_original_id=orden.pk, orden=orden, orden_original_id=orden.pk,
+            tipo_documento='cfdi', documento_original_id=cfdi.pk, cfdi=cfdi, cfdi_original_id=cfdi.pk,
+            motivo='Mismo CFDI ya capturado', evidencia='test', autor=actor, autor_original_id=actor.pk)
+        resultado = leer_gastos_mensuales(mes)
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk]
+        self.assertEqual(sum(f['monto_mensual'] for f in filas), Decimal('100'))
+        self.assertFalse(any(f['origen'] == 'MANTENIMIENTO_EQUIPO' for f in filas))
+        self.assertTrue(any(f['origen'] == 'GASTO_OPERATIVO' and f['registro_id'] == gasto.pk for f in filas))
+
+    def test_documento_con_estimado_o_cancelado_no_hace_desaparecer_costo_real(self):
+        from activos.models import OrdenMantenimiento
+        from mantenimiento.models import DocumentoFinancieroTrabajo
+        from django.contrib.auth import get_user_model
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        actor = get_user_model().objects.create_user('mant-no-real-actor')
+        for caso in ('estimado', 'cancelado'):
+            with self.subTest(caso=caso):
+                mes, sucursal, rubro, _, regla_gasto, activo = self._fixture(sucursal_codigo='MANT-' + caso)
+                orden = OrdenMantenimiento.objects.create(
+                    activo_ref=activo, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+                    fecha_cierre=mes, descripcion='Costo real del trabajo', costo_otros=100)
+                gasto = GastoOperativoMensual.objects.create(
+                    periodo=mes, centro_costo=regla_gasto.centro_costo,
+                    categoria_gasto=regla_gasto.categoria_gasto, monto=100, es_estimado=caso == 'estimado')
+                if caso == 'cancelado':
+                    ObligacionGasto.objects.create(
+                        area=rubro.area, rubro=rubro, centro_costo=gasto.centro_costo,
+                        categoria_gasto=gasto.categoria_gasto, concepto='Obligación cancelada',
+                        periodo=mes, fecha_gasto=mes, fecha_vencimiento=mes,
+                        monto_reconocido=100, gasto_operativo=gasto, estado='CANCELADO')
+                DocumentoFinancieroTrabajo.objects.create(
+                    tipo_trabajo='orden', trabajo_original_id=orden.pk, orden=orden, orden_original_id=orden.pk,
+                    tipo_documento='gasto', documento_original_id=gasto.pk, gasto=gasto,
+                    gasto_original_id=gasto.pk, motivo='Documento sin real vigente', evidencia='test',
+                    autor=actor, autor_original_id=actor.pk)
+                resultado = leer_gastos_mensuales(mes)
+                filas = [f for f in resultado['filas'] if f['sucursal_id'] == sucursal.pk
+                         and f['origen'] == 'MANTENIMIENTO_EQUIPO']
+                self.assertEqual(sum(f['monto_mensual'] for f in filas), Decimal('100'))
+
+    def test_exclusion_de_una_sucursal_no_afecta_a_otra(self):
+        from activos.models import OrdenMantenimiento
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes, sucursal_a, rubro_a, regla_equipo_a, regla_vacia_a, activo_a = self._fixture(sucursal_codigo='MANT-X-A')
+        mes, sucursal_b, rubro_b, regla_equipo_b, regla_vacia_b, activo_b = self._fixture(sucursal_codigo='MANT-X-B')
+        orden_capturada_a = OrdenMantenimiento.objects.create(
+            activo_ref=activo_a, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 5), descripcion='orden A ya capturada',
+            costo_repuestos=Decimal('900.00'), costo_mano_obra=0, costo_otros=0)
+        OrdenMantenimiento.objects.create(
+            activo_ref=activo_b, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=date(2026, 11, 6), descripcion='orden B normal',
+            costo_repuestos=Decimal('600.00'), costo_mano_obra=0, costo_otros=0)
+        centro_ajeno = CentroCosto.objects.create(
+            codigo='MANT-X-GASTO-C', nombre='Centro gasto A', tipo='COMPARTIDO')
+        categoria_ajena = CategoriaGasto.objects.create(
+            codigo='MANT-X-CAT', nombre='Mantenimiento A capturado', capa_objetivo='SUCURSAL')
+        GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro_ajeno, categoria_gasto=categoria_ajena, monto=Decimal('900.00'),
+            external_key='cierre_test_mantenimiento_fuentes_canonicas:orden:%s' % orden_capturada_a.pk)
+
+        resultado = leer_gastos_mensuales(mes)
+        self.assertFalse([f for f in resultado['filas']
+                           if f['sucursal_id'] == sucursal_a.pk and f['origen'] == 'MANTENIMIENTO_EQUIPO'])
+        fila_b = next(f for f in resultado['filas']
+                      if f['sucursal_id'] == sucursal_b.pk and f['origen'] == 'MANTENIMIENTO_EQUIPO')
+        self.assertEqual(fila_b['monto_mensual'], Decimal('600.00'))
+
+
+class ObligacionRecurrenteNativaTests(TestCase):
+    """Reproduce la forma real de las reglas OBLIGACION_GASTO de rentas
+    (categoria_gasto=None, centro_costo=None, filtros sólo con ``desde``; el
+    rubro identifica el contrato) y confirma que un real inequívoco del MISMO
+    rubro/destino (vía ``ObligacionGasto.version_recurrente``) no exige una
+    obligación adicional, aunque el real no tenga CFDI/archivo (PARCIAL) ni
+    coincida su monto con el contrato plano."""
+
+    def setUp(self):
+        self.mes = date(2026, 11, 1)
+        self.area = AreaPresupuesto.objects.create(codigo='gastos-venta', nombre='Venta renta nativa')
+        self.sucursal = Sucursal.objects.create(codigo='RENTA-NAT', nombre='Sucursal renta nativa')
+        self.centro = CentroCosto.objects.create(
+            codigo='RENTA-NAT-C', nombre='Centro renta nativa', tipo='SUCURSAL_VENTA', sucursal=self.sucursal)
+        self.rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=self.sucursal, tipo='EGRESO')
+        self.categoria = CategoriaGasto.objects.create(
+            codigo='RENTA-NAT', nombre='Renta', capa_objetivo='SUCURSAL')
+        # Forma real de las reglas OBLI del lote: sin categoría ni centro
+        # propios, sólo vigencia; el rubro identifica el contrato.
+        self.regla = ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        self.recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto='Arrendamiento local')
+        # El contrato plano (monto fijo) difiere del real variable a propósito.
+        self.version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=self.recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('4000.00'))
+
+    def leer(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        return leer_gastos_mensuales(self.mes)
+
+    def test_real_sin_cfdi_de_la_misma_version_no_exige_obligacion_doble(self):
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('3960.00'))  # variable: no coincide con el monto plano del contrato
+        ObligacionGasto.objects.create(
+            origen='RECURRENTE', area=self.area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto='Arrendamiento local', periodo=self.mes,
+            fecha_gasto=self.mes, fecha_vencimiento=date(2026, 12, 1),
+            monto_reconocido=Decimal('3960.00'), gasto_operativo=gasto,
+            version_recurrente=self.version)
+
+        resultado = self.leer()
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == self.sucursal.pk]
+        self.assertEqual(len(filas), 1)
+        self.assertEqual((filas[0]['estado'], filas[0]['monto_mensual'], filas[0]['familia']),
+                         ('PARCIAL', Decimal('3960.00'), 'renta'))
+        self.assertFalse(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == self.version.pk
+                              for p in resultado['pendientes']))
+        self.assertFalse(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla.pk
+                              for p in resultado['pendientes']))
+
+    def test_sin_real_vinculado_el_contrato_sigue_pendiente(self):
+        # Control negativo: sin obligación/real enlazado, el mismo contrato
+        # sigue exigiendo su obligación — no se exime por existir el mapeo.
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == self.version.pk
+                             for p in resultado['pendientes']))
+
+    def test_otra_sucursal_con_contrato_propio_no_se_exime_por_la_primera(self):
+        otra_sucursal = Sucursal.objects.create(codigo='RENTA-NAT-2', nombre='Otra sucursal renta nativa')
+        otro_centro = CentroCosto.objects.create(
+            codigo='RENTA-NAT-2-C', nombre='Centro otra', tipo='SUCURSAL_VENTA', sucursal=otra_sucursal)
+        otro_rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=otra_sucursal, tipo='EGRESO')
+        ReglaFuenteRubro.objects.create(
+            rubro=otro_rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        otro_recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=otro_rubro, centro_costo=otro_centro,
+            categoria_gasto=self.categoria, concepto='Arrendamiento local')
+        otra_version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=otro_recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('4000.00'))
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria, monto=Decimal('3960.00'))
+        ObligacionGasto.objects.create(
+            origen='RECURRENTE', area=self.area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto='Arrendamiento local', periodo=self.mes,
+            fecha_gasto=self.mes, fecha_vencimiento=date(2026, 12, 1),
+            monto_reconocido=Decimal('3960.00'), gasto_operativo=gasto, version_recurrente=self.version)
+
+        resultado = self.leer()
+        self.assertFalse(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == self.version.pk
+                              for p in resultado['pendientes']))
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == otra_version.pk
+                             for p in resultado['pendientes']))
+
+
+class ObligacionVaciaSinVinculoRealTests(TestCase):
+    """Defecto real (hallado por revisión del coordinador): los gastos de
+    renta capturados (CFDI 2710–2716) NO tienen ``ObligacionGasto`` ni
+    ``version_recurrente`` — llegan por una regla GASTO_OPERATIVO corriente
+    (categoría/centro). La regla OBLIGACION_GASTO del MISMO rubro, vacía
+    (``categoria_gasto=None``, ``centro_costo=None``), no debe exigir un
+    recibo adicional cuando ese rubro/área/sucursal ya tiene un real
+    COMPLETO — ni aunque el importe real difiera del monto plano del
+    contrato o no exista contrato alguno."""
+
+    def setUp(self):
+        self.mes = date(2026, 11, 1)
+        self.area = AreaPresupuesto.objects.create(codigo='gastos-venta', nombre='Venta OBLI vacía')
+        self.sucursal = Sucursal.objects.create(codigo='OBLI-VACIA', nombre='Sucursal OBLI vacía')
+        self.centro = CentroCosto.objects.create(
+            codigo='OBLI-VACIA-C', nombre='Centro OBLI vacía', tipo='SUCURSAL_VENTA', sucursal=self.sucursal)
+        self.rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=self.sucursal, tipo='EGRESO')
+        self.categoria = CategoriaGasto.objects.create(
+            codigo='OBLI-VACIA-RENTA', nombre='Renta', capa_objetivo='SUCURSAL')
+        self.regla_obligacion_vacia = ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        self.regla_gasto_operativo = ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente='GASTO_OPERATIVO', categoria_gasto=self.categoria,
+            centro_costo=self.centro, modo_asignacion='DISTRIBUCION', filtros={'desde': '2026-10'})
+
+    def leer(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        return leer_gastos_mensuales(self.mes)
+
+    def test_real_completo_sin_obligacion_no_exige_obli_vacia(self):
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        archivo = default_storage.save('test/obli-vacia-real.txt', ContentFile(b'soporte'))
+        self.addCleanup(default_storage.delete, archivo)
+        GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('4665.87'), archivo_soporte=archivo)  # sin ObligacionGasto
+
+        resultado = self.leer()
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == self.sucursal.pk]
+        self.assertEqual(len(filas), 1)
+        self.assertEqual((filas[0]['estado'], filas[0]['monto_mensual'], filas[0]['origen']),
+                         ('COMPLETO', Decimal('4665.87'), 'GASTO_OPERATIVO'))
+        self.assertFalse(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                              for p in resultado['pendientes']))
+
+    def test_real_parcial_no_exime_la_obli_vacia(self):
+        # Sin soporte (ni CFDI ni archivo): el real queda PARCIAL y el
+        # faltante de soporte no se oculta exentando la regla OBLI.
+        GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('4665.87'))
+
+        resultado = self.leer()
+        filas = [f for f in resultado['filas'] if f['sucursal_id'] == self.sucursal.pk]
+        self.assertEqual(filas[0]['estado'], 'PARCIAL')
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == self.regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+    def test_otro_rubro_no_se_exime_por_este_real(self):
+        otra_sucursal = Sucursal.objects.create(codigo='OBLI-VACIA-2', nombre='Otra sucursal OBLI vacía')
+        otro_centro = CentroCosto.objects.create(
+            codigo='OBLI-VACIA-2-C', nombre='Centro otra', tipo='SUCURSAL_VENTA', sucursal=otra_sucursal)
+        otro_rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto='Arrendamiento local', sucursal=otra_sucursal, tipo='EGRESO')
+        otra_regla_obligacion_vacia = ReglaFuenteRubro.objects.create(
+            rubro=otro_rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None,
+            centro_costo=None, filtros={'desde': '2026-10'})
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        archivo = default_storage.save('test/obli-vacia-otro-rubro.txt', ContentFile(b'soporte'))
+        self.addCleanup(default_storage.delete, archivo)
+        GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('4665.87'), archivo_soporte=archivo)
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == otra_regla_obligacion_vacia.pk
+                             for p in resultado['pendientes']))
+
+
+    def test_obligacion_con_categoria_propia_no_se_exime_por_otro_real(self):
+        from django.core.files.base import ContentFile
+        from django.core.files.storage import default_storage
+        otra_categoria = CategoriaGasto.objects.create(
+            codigo='TELEFONO_SUC', nombre='Telefonía propia', capa_objetivo='SUCURSAL')
+        self.regla_obligacion_vacia.categoria_gasto = otra_categoria
+        self.regla_obligacion_vacia.centro_costo = self.centro
+        self.regla_obligacion_vacia.save()
+        archivo = default_storage.save('test/obli-otra-categoria.txt', ContentFile(b'soporte'))
+        self.addCleanup(default_storage.delete, archivo)
+        GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+            monto=Decimal('4665.87'), archivo_soporte=archivo)
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE'
+                            and p['regla_id'] == self.regla_obligacion_vacia.pk
+                            for p in resultado['pendientes']))
+
+
+class AlceExclusionDocumentadaTests(TestCase):
+    """Exclusión de servicio ALCE ya aprobada (DG) y acreditada contra
+    ``core.AuditLog`` — contrato mínimo en ``RubroPresupuesto.metadata``,
+    nunca por nombre/motivo en texto libre. Sólo exime cuando la factura
+    GLOBAL ALCE del PROPIO periodo ya fue validada y coincide exactamente
+    con los IDs/UUID/hash de la prueba auditada."""
+
+    mes = date(2026, 10, 1)
+
+    def leer(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        return leer_gastos_mensuales(self.mes)
+
+    def _factura_global(self, *, suffix='A'):
+        import hashlib
+        from uuid import uuid4
+        from sat_client.models import CfdiDescargado
+        from .services_reparto_alce import ALCE_RFC
+        from .tests_reparto_alce import _xml
+        folio = str(uuid4()).upper()
+        receptor = 'AAA010101AAA'
+        xml = _xml('2130').replace(
+            '</Comprobante>',
+            f'<Receptor Rfc="{receptor}"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{folio}"/>'
+            '</Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=folio, rfc_emisor=ALCE_RFC, rfc_receptor=receptor, subtotal=400, total=464,
+            tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        centro = CentroCosto.objects.create(codigo='ALCE-EXCL-C-%s' % suffix, nombre='ALCE', tipo='COMPARTIDO')
+        categoria = CategoriaGasto.objects.create(
+            codigo='ALCE-EXCL-CAT-%s' % suffix, nombre='ALCE', capa_objetivo='SUCURSAL')
+        # ``asignaciones_alce`` exige el código de área EXACTO 'administracion'
+        # para cuentas administrativas (2130/2416); una sola vez por test.
+        admin_area, _ = AreaPresupuesto.objects.get_or_create(
+            codigo='administracion', defaults={'nombre': 'Administración ALCE'})
+        rubro_admin = RubroPresupuesto.objects.create(
+            area=admin_area, concepto='Servicio de monitoreo de alarmas y seguridad', tipo='EGRESO')
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_admin, modo_asignacion='DISTRIBUCION', tipo_fuente='GASTO_OPERATIVO',
+            centro_costo=centro, categoria_gasto=categoria,
+            filtros={'desde': '2026-10', 'cuenta_alce': '2130'})
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=centro, categoria_gasto=categoria, monto=464, cfdi_soporte=cfdi)
+        xml_sha256 = hashlib.sha256(xml.encode('utf-8')).hexdigest()
+        return {'gasto_operativo_id': gasto.pk, 'cfdi_id': cfdi.pk, 'cfdi_uuid': folio, 'xml_sha256': xml_sha256}
+
+    def _exclusion_fixture(self, *, suffix='TUNEL'):
+        area = AreaPresupuesto.objects.create(codigo='gastos-venta-%s' % suffix, nombre='Venta %s' % suffix)
+        sucursal = Sucursal.objects.create(codigo='ALCE-EXCL-%s' % suffix, nombre='Sucursal %s' % suffix)
+        centro = CentroCosto.objects.create(
+            codigo='ALCE-EXCL-%s-C' % suffix, nombre='Centro %s' % suffix, tipo='SUCURSAL_VENTA', sucursal=sucursal)
+        rubro = RubroPresupuesto.objects.create(
+            area=area, concepto='Servicio de monitoreo de alarmas y seguridad', sucursal=sucursal, tipo='EGRESO')
+        categoria = CategoriaGasto.objects.create(
+            codigo='ALARMAS_SUC-%s' % suffix, nombre='Alarmas', capa_objetivo='SUCURSAL')
+        regla_obli = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='OBLIGACION_GASTO', categoria_gasto=None, centro_costo=None,
+            filtros={'desde': '2026-10'})
+        recurrente = GastoRecurrente.objects.create(
+            area=area, rubro=rubro, centro_costo=centro, categoria_gasto=categoria,
+            concepto='Servicio de monitoreo de alarmas y seguridad')
+        version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=recurrente, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('489.78'))
+        return sucursal, rubro, regla_obli, version
+
+    def _marcar_exclusion(self, rubro, *, periodos, estado='SIN_SERVICIO', rubro_id=None,
+                           model='reportes.RubroPresupuesto', object_id=None, action='UPDATE'):
+        from core.models import AuditLog
+        audit = AuditLog.objects.create(
+            action=action, model=model, object_id=object_id if object_id is not None else str(rubro.pk),
+            payload={'alce_exclusion_documentada': {
+                'estado': estado, 'rubro_id': rubro_id if rubro_id is not None else rubro.pk,
+                'periodos': periodos, 'motivo': 'Prueba sintética de exclusión ALCE.',
+            }, 'authority_ref': {'artifact': 'test', 'sha256': 'x', 'field': 'x', 'value': ['x']}})
+        rubro.metadata = {**(rubro.metadata or {}), 'alce_exclusion_documentada': {'audit_id': audit.pk}}
+        rubro.save(update_fields=['metadata'])
+        return audit
+
+    def test_exclusion_valida_suprime_pendientes_sin_economico(self):
+        factura = self._factura_global()
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture()
+        audit = self._marcar_exclusion(rubro, periodos={'2026-10': factura})
+
+        resultado = self.leer()
+        self.assertFalse(any(f['sucursal_id'] == sucursal.pk for f in resultado['filas']))
+        self.assertFalse(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                              for p in resultado['pendientes']))
+        self.assertFalse(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == regla_obli.pk
+                              for p in resultado['pendientes']))
+        ausencia = next(a for a in resultado['ausencias_documentadas'] if a['sucursal_id'] == sucursal.pk)
+        self.assertEqual(ausencia['origen'], 'ALCE_EXCLUSION_DOCUMENTADA')
+        self.assertEqual(ausencia['audit_id'], audit.pk)
+        self.assertEqual(ausencia['referencia_cfdi'], factura['cfdi_uuid'])
+        self.assertEqual(ausencia['familia'], 'alarmas')
+        # Cobertura del consumidor mensual: sólo cubre la familia del propio
+        # rubro, sin marcar completo con pendientes genuinos de otra familia.
+        from .services_rentabilidad_mensual import costos_de_sucursal
+        resultado['sucursales_centrales'] = set()
+        resumen = costos_de_sucursal(resultado, sucursal.pk)
+        self.assertNotIn('alarmas', resumen['familias_faltantes'])
+        self.assertIn('alarmas', resumen['familias_cubiertas'])
+        self.assertEqual(resumen['total'], Decimal('0'))
+        self.assertIn('telefono', resumen['familias_faltantes'])
+        self.assertFalse(resumen['completo'])
+
+    def test_decision_alce_no_exime_otra_familia_del_mismo_rubro(self):
+        factura = self._factura_global()
+        sucursal, rubro, regla, version = self._exclusion_fixture()
+        rubro.metadata = {'familia': 'telefono'}
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura})
+        resultado = self.leer()
+        self.assertFalse(any(a['sucursal_id'] == sucursal.pk
+                             for a in resultado.get('ausencias_documentadas', [])))
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION'
+                            and p['registro_id'] == version.pk for p in resultado['pendientes']))
+
+    def test_audit_id_malformado_conserva_pendiente_sin_error_sql(self):
+        self._factura_global()
+        _, rubro, _, version = self._exclusion_fixture()
+        for valor in [10**100, True, -1, '1', [], {}]:
+            with self.subTest(audit_id=valor):
+                rubro.metadata = {'alce_exclusion_documentada': {'audit_id': valor}}
+                rubro.save(update_fields=['metadata'])
+                resultado = self.leer()
+                self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION'
+                                    and p['registro_id'] == version.pk for p in resultado['pendientes']))
+
+    def test_rubro_id_alterado_en_payload_no_exime(self):
+        factura = self._factura_global(suffix='B')
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-B')
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura}, rubro_id=rubro.pk + 999999)
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_estado_alterado_no_exime(self):
+        factura = self._factura_global(suffix='C')
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-C')
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura}, estado='OTRO')
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_uuid_alterado_no_exime(self):
+        factura = self._factura_global(suffix='D')
+        factura_alterada = {**factura, 'cfdi_uuid': 'UUID-DISTINTO-NO-COINCIDE'}
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-D')
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura_alterada})
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_hash_alterado_no_exime(self):
+        factura = self._factura_global(suffix='E')
+        factura_alterada = {**factura, 'xml_sha256': 'x' * 64}
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-E')
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura_alterada})
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_model_object_id_action_alterados_no_eximen(self):
+        factura = self._factura_global(suffix='F')
+        casos = (('M', dict(model='reportes.OtroModelo')), ('O', dict(object_id='999999')),
+                 ('C', dict(action='CREATE')))
+        for etiqueta, kwargs in casos:
+            with self.subTest(kwargs=kwargs):
+                sucursal_i, rubro_i, regla_obli_i, version_i = self._exclusion_fixture(suffix='TUNEL-F%s' % etiqueta)
+                self._marcar_exclusion(rubro_i, periodos={'2026-10': factura}, **kwargs)
+                resultado = self.leer()
+                self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version_i.pk
+                                     for p in resultado['pendientes']))
+
+    def test_mes_sin_prueba_en_payload_mantiene_pendiente(self):
+        factura = self._factura_global(suffix='G')
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-G')
+        # El payload sólo documenta noviembre; octubre (el mes leído) no tiene prueba.
+        self._marcar_exclusion(rubro, periodos={'2026-11': factura})
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_sin_factura_global_validada_del_mes_mantiene_pendiente(self):
+        # Prueba auditada correcta, pero este mes no hay ninguna factura
+        # global ALCE validada: no hay nada contra qué cotejarla.
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-H')
+        self._marcar_exclusion(rubro, periodos={'2026-10': {
+            'gasto_operativo_id': 1, 'cfdi_id': 1, 'cfdi_uuid': 'X', 'xml_sha256': 'y' * 64}})
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_audit_inexistente_mantiene_pendiente(self):
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-I')
+        self._factura_global(suffix='I')
+        rubro.metadata = {**(rubro.metadata or {}), 'alce_exclusion_documentada': {'audit_id': 999999999}}
+        rubro.save(update_fields=['metadata'])
+
+        resultado = self.leer()
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == version.pk
+                             for p in resultado['pendientes']))
+
+    def test_otra_sucursal_sin_prueba_no_se_exime(self):
+        factura = self._factura_global(suffix='J')
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-J')
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura})
+        otra_sucursal, otro_rubro, otra_regla_obli, otra_version = self._exclusion_fixture(suffix='SINALOA-J')
+        # Sin metadata de exclusión propia: el rubro de otra sucursal sigue pendiente.
+
+        resultado = self.leer()
+        self.assertFalse(any(p['registro_id'] == version.pk for p in resultado['pendientes']))
+        self.assertTrue(any(p['origen'] == 'GASTO_RECURRENTE_VERSION' and p['registro_id'] == otra_version.pk
+                             for p in resultado['pendientes']))
+
+    def test_cuenta_facturada_mantiene_real_y_no_oculta_telefono(self):
+        # La cuenta de Sinaloa SÍ se facturó en la factura global: su real se
+        # conserva y la ausencia de otra sucursal no lo afecta ni oculta un
+        # faltante genuino de otra familia (teléfono).
+        from uuid import uuid4
+        from sat_client.models import CfdiDescargado
+        from .services_reparto_alce import ALCE_RFC
+        from .tests_reparto_alce import _xml
+
+        folio = str(uuid4()).upper()
+        receptor = 'AAA010101AAA'
+        xml = _xml('2130', '2496').replace(
+            '</Comprobante>',
+            f'<Receptor Rfc="{receptor}"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{folio}"/>'
+            '</Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=folio, rfc_emisor=ALCE_RFC, rfc_receptor=receptor, subtotal=800, total=928,
+            tipo_comprobante='I', tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        centro = CentroCosto.objects.create(codigo='ALCE-EXCL-C-K', nombre='ALCE', tipo='COMPARTIDO')
+        categoria = CategoriaGasto.objects.create(codigo='ALCE-EXCL-CAT-K', nombre='ALCE', capa_objetivo='SUCURSAL')
+        # ``asignaciones_alce`` exige los códigos de área EXACTOS
+        # 'administracion' / 'gastos-venta'.
+        admin_area, _ = AreaPresupuesto.objects.get_or_create(
+            codigo='administracion', defaults={'nombre': 'Administración ALCE'})
+        ventas_area, _ = AreaPresupuesto.objects.get_or_create(
+            codigo='gastos-venta', defaults={'nombre': 'Venta ALCE'})
+        rubro_admin = RubroPresupuesto.objects.create(
+            area=admin_area, concepto='Servicio de monitoreo de alarmas y seguridad', tipo='EGRESO')
+        sinaloa = Sucursal.objects.create(codigo='ALCE-EXCL-SINALOA-K', nombre='Sinaloa K')
+        rubro_sinaloa = RubroPresupuesto.objects.create(
+            area=ventas_area, concepto='Servicio de monitoreo de alarmas y seguridad',
+            sucursal=sinaloa, tipo='EGRESO')
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_admin, modo_asignacion='DISTRIBUCION', tipo_fuente='GASTO_OPERATIVO',
+            centro_costo=centro, categoria_gasto=categoria,
+            filtros={'desde': '2026-10', 'cuenta_alce': '2130'})
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_sinaloa, modo_asignacion='DISTRIBUCION', tipo_fuente='GASTO_OPERATIVO',
+            centro_costo=centro, categoria_gasto=categoria,
+            filtros={'desde': '2026-10', 'cuenta_alce': '2496'})
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=self.mes, centro_costo=centro, categoria_gasto=categoria, monto=928, cfdi_soporte=cfdi)
+        # Teléfono: faltante genuino de otra familia que no debe ocultarse.
+        centro_sinaloa_venta = CentroCosto.objects.create(
+            codigo='ALCE-EXCL-SINALOA-K-C', nombre='Sinaloa venta K', tipo='SUCURSAL_VENTA', sucursal=sinaloa)
+        categoria_tel = CategoriaGasto.objects.create(
+            codigo='ALCE-EXCL-TEL-K', nombre='Teléfono', capa_objetivo='SUCURSAL')
+        rubro_tel = RubroPresupuesto.objects.create(
+            area=ventas_area, concepto='Teléfono e internet', sucursal=sinaloa, tipo='EGRESO')
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_tel, tipo_fuente='GASTO_OPERATIVO', categoria_gasto=categoria_tel,
+            centro_costo=centro_sinaloa_venta, filtros={'desde': '2026-10'})
+
+        sucursal, rubro, regla_obli, version = self._exclusion_fixture(suffix='TUNEL-K')
+        factura = {'gasto_operativo_id': gasto.pk, 'cfdi_id': cfdi.pk, 'cfdi_uuid': folio,
+                   'xml_sha256': __import__('hashlib').sha256(xml.encode('utf-8')).hexdigest()}
+        self._marcar_exclusion(rubro, periodos={'2026-10': factura})
+
+        resultado = self.leer()
+        fila_sinaloa = next(f for f in resultado['filas'] if f['sucursal_id'] == sinaloa.pk)
+        self.assertEqual((fila_sinaloa['estado'], fila_sinaloa['monto_mensual']), ('COMPLETO', Decimal('464')))
+        self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == ReglaFuenteRubro.objects.get(
+            rubro=rubro_tel).pk for p in resultado['pendientes']))
+        # La exclusión de Túnel sí se acredita con esta misma factura.
+        self.assertFalse(any(p['registro_id'] == version.pk for p in resultado['pendientes']))

@@ -288,6 +288,123 @@ def _previsto_version(version, reglas, periodo):
     return asignaciones
 
 
+def _filas_mantenimiento_equipo(resultado, periodo):
+    """Real nativo de mantenimiento de equipo (órdenes/fallas cerradas del
+    propio periodo), reutilizando la misma política de índice/monto de
+    ``PresupuestoRealConsolidacionService`` que ya usa la consolidación de
+    presupuesto — nunca el espejo ``AUTO:`` como prueba por sí mismo.
+
+    ``excluir_capturados`` evita sumar aquí un trabajo que ya tiene su propio
+    gasto real capturado (confirmación documental o referencia canónica de
+    ``external_key`` del mismo periodo): esta lectura no debe repetir lo que
+    el bucle de ``GastoOperativoMensual`` ya reconoció por su recibo/CFDI
+    propio. ``excluir_estimado`` descarta reportes de falla sin costo_real
+    capturado: un estimado histórico nunca se marca como real respaldado aquí.
+
+    ``modo_asignacion`` CONTROL (espejo, no sumable) se excluye igual que en
+    el lector principal. ``clave_fuente`` —la huella estable que el propio
+    modelo calcula para impedir doble conteo— es la selección canónica: dos
+    reglas que coincidan en ella representan el mismo origen económico, así
+    que sólo la primera (por ``pk``) se suma; una regla sin huella identificable
+    no se acredita aquí (su distribución no está probada) y queda a la
+    exigencia normal, nunca repetida como importe completo. El signo de la
+    regla se aplica igual que en el lector principal.
+
+    Devuelve ``{rubro_id: (familia, area, sucursal_id)}`` con el real
+    respaldado por cierres documentados (ni estimados, ni órdenes abiertas,
+    ni trabajos ya capturados por otra fuente, ni reglas de control o
+    solapadas): sirve para no reportar pendiente el espejo automático de ese
+    rubro ni exigir doble una regla GASTO_OPERATIVO/OBLIGACION_GASTO vacía
+    del MISMO destino (familia+área+sucursal), nunca de otra categoría.
+    """
+    from .services_presupuesto_real import PresupuestoRealConsolidacionService
+    reglas = sorted((r for r in ReglaFuenteRubro.objects.filter(
+        activa=True, rubro__activo=True, tipo_fuente=ReglaFuenteRubro.FUENTE_MANTENIMIENTO_EQUIPO,
+    ).exclude(modo_asignacion=ReglaFuenteRubro.MODO_CONTROL).select_related(
+        "rubro__area", "rubro__sucursal", "categoria_gasto") if _vigente(r, periodo)), key=lambda r: r.pk)
+    if not reglas:
+        return {}
+    servicio = PresupuestoRealConsolidacionService()
+    index = servicio._build_mant_equipo_index(
+        periodo, excluir_capturados=True, excluir_estimado=True, con_fuentes=True)
+    rubros_con_real = {}
+    claves_vistas = set()
+    for regla in reglas:
+        clave = regla.clave_fuente
+        familia = _familia(regla.categoria_gasto, regla.rubro)
+        if not familia:
+            continue
+        if regla.modo_asignacion != ReglaFuenteRubro.MODO_CANONICA or not clave or clave in claves_vistas:
+            fila = _fila("REGLA_FUENTE", regla.pk,
+                         sucursal_id=None if regla.rubro.area.codigo == "produccion" else _sucursal(regla),
+                         area=regla.rubro.area.codigo, familia=familia,
+                         concepto=regla.rubro.concepto, inicio=periodo, fin=periodo, regla=regla)
+            _pendiente(resultado, fila, "Asignación de mantenimiento sin origen canónico único; requiere conciliar el reparto.")
+            continue
+        monto, hubo_datos, fuentes = servicio._monto_mantenimiento_equipo(regla, index, periodo, con_fuentes=True)
+        if not hubo_datos or monto <= 0 or not familia:
+            continue
+        claves_vistas.add(clave)
+        area = regla.rubro.area.codigo
+        sucursal_id = None if area == "produccion" else _sucursal(regla)
+        monto_firmado = monto * regla.signo
+        fila = _fila("MANTENIMIENTO_EQUIPO", regla.pk, sucursal_id=sucursal_id,
+                     area=area, familia=familia, concepto=regla.rubro.concepto, monto=monto_firmado,
+                     inicio=periodo, fin=periodo, regla=regla,
+                     soporte={"origen": "ordenes_y_fallas_cerradas", "filtros": regla.filtros, "fuentes": fuentes})
+        fila.update(monto_mensual=monto_firmado, porcentaje=Decimal("100"), estado="COMPLETO",
+                    referencia_soporte="Órdenes/fallas de mantenimiento cerradas del periodo")
+        resultado["filas"].append(fila)
+        rubros_con_real[regla.rubro_id] = (familia, area, sucursal_id)
+    return rubros_con_real
+
+
+def _alce_exclusion_documentada(rubro, periodo, factura_validada, cache):
+    """Ausencia de servicio ALCE ya aprobada y acreditada contra ``core.AuditLog``.
+
+    Contrato mínimo reutilizando campos existentes (sin modelo/API nueva):
+    ``RubroPresupuesto.metadata['alce_exclusion_documentada']['audit_id']``
+    referencia un ``AuditLog`` con ``action='UPDATE'``, ``model='reportes.RubroPresupuesto'``,
+    ``object_id`` igual al propio rubro, y
+    ``payload['alce_exclusion_documentada']`` con ``estado='SIN_SERVICIO'``,
+    el mismo ``rubro_id`` y, por periodo ``YYYY-MM``, los IDs/UUID/hash del
+    CFDI global ALCE que la acreditó. Sólo exime cuando la factura global
+    ALCE del PROPIO periodo ya fue validada por el lector (``factura_validada``)
+    y coincide exactamente con esos cuatro campos; nunca por nombre, motivo
+    o coincidencia parcial. Cualquier tipo, periodo o dato inconsistente —o
+    la ausencia de la propia factura validada— conserva el pendiente; nunca
+    una excepción silenciosa marca cubierto.
+    """
+    if rubro.pk in cache:
+        return cache[rubro.pk]
+    evidencia = None
+    if factura_validada is not None:
+        try:
+            referencia = (rubro.metadata or {}).get("alce_exclusion_documentada")
+            audit_id = referencia.get("audit_id") if isinstance(referencia, dict) else None
+            if type(audit_id) is int and 0 < audit_id <= 2**63 - 1:
+                from core.models import AuditLog
+                audit = AuditLog.objects.filter(
+                    pk=int(audit_id), model="reportes.RubroPresupuesto",
+                    object_id=str(rubro.pk), action="UPDATE").first()
+                payload = audit.payload if audit else None
+                exclusion = payload.get("alce_exclusion_documentada") if isinstance(payload, dict) else None
+                if (isinstance(exclusion, dict) and exclusion.get("estado") == "SIN_SERVICIO"
+                        and exclusion.get("rubro_id") == rubro.pk):
+                    prueba = (exclusion.get("periodos") or {}).get(f"{periodo:%Y-%m}")
+                    if (isinstance(prueba, dict)
+                            and prueba.get("gasto_operativo_id") == factura_validada["gasto_operativo_id"]
+                            and prueba.get("cfdi_id") == factura_validada["cfdi_id"]
+                            and prueba.get("cfdi_uuid") == factura_validada["cfdi_uuid"]
+                            and prueba.get("xml_sha256") == factura_validada["xml_sha256"]):
+                        evidencia = {"audit_id": int(audit_id), "cfdi_uuid": factura_validada["cfdi_uuid"],
+                                     "gasto_operativo_id": factura_validada["gasto_operativo_id"]}
+        except (TypeError, ValueError, AttributeError):
+            evidencia = None
+    cache[rubro.pk] = evidencia
+    return evidencia
+
+
 def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_indirectos_produccion=False):
     """Devuelve filas económicas, pendientes y previstos; importes originales
     siempre intactos.
@@ -349,11 +466,24 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 .prefetch_related("pagos")]
     vistas_reglas, vistas_versiones, rubros_con_fuente = set(), set(), set()
     destinos_cubiertos = set()
+    destinos_cubiertos_rubro = set()
     # Para previstos: un real PARCIAL (sin soporte acreditado) ya es un
     # registro de ese destino y sustituye al previsto, aunque no cuente como
     # "cubierto" para la exigencia documental de ``destinos_cubiertos``.
     destinos_con_real = set()
     categorias_alce_con_factura = set()
+    rubros_mantenimiento_real = _filas_mantenimiento_equipo(resultado, periodo)
+    rubros_con_fuente.update(rubros_mantenimiento_real)
+    # Referencia de fuente (no el conjunto público ``rubros_alce_sin_cargo``)
+    # para acompañar, con CFDI/cuenta concretos, la ausencia documentada que
+    # sustituye la exigencia de recibo de ese contrato puntual.
+    alce_sin_cargo_evidencia = {}
+    # Huella de la factura global ALCE validada de este periodo (si alguna lo
+    # fue): única prueba contra la que se coteja una exclusión documentada
+    # (p. ej. Túnel "sin servicio"); None mientras no haya factura validada.
+    alce_factura_validada = None
+    alce_exclusion_cache = {}
+    rubros_alce_exclusion_registrada = set()
     for gasto, obligacion in fuentes:
         periodificacion = _prorrateo_aprobado(gasto, reglas, periodo) if gasto and gasto.es_estimado else None
         if gasto and gasto.es_estimado and not periodificacion:
@@ -459,9 +589,21 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 continue
             reparto_alce = True
             categorias_alce_con_factura.add(categoria.pk)
+            if alce_factura_validada is None:
+                import hashlib
+                alce_factura_validada = {
+                    "gasto_operativo_id": gasto.pk, "cfdi_id": gasto.cfdi_soporte_id,
+                    "cfdi_uuid": referencia_cfdi,
+                    "xml_sha256": hashlib.sha256(gasto.cfdi_soporte.xml_raw.encode("utf-8")).hexdigest(),
+                }
             vistas_reglas.update(r.pk for r in candidatas)
-            resultado.setdefault('rubros_alce_sin_cargo', set()).update(
-                r.rubro_id for r in candidatas if r.filtros['cuenta_alce'] not in cuentas)
+            sin_cargo_candidatas = [r for r in candidatas if r.filtros['cuenta_alce'] not in cuentas]
+            resultado.setdefault('rubros_alce_sin_cargo', set()).update(r.rubro_id for r in sin_cargo_candidatas)
+            for r in sin_cargo_candidatas:
+                alce_sin_cargo_evidencia[r.rubro_id] = {
+                    "referencia_cfdi": referencia_cfdi, "cuenta_alce": r.filtros['cuenta_alce'],
+                    "gasto_operativo_id": gasto.pk,
+                }
         elif not candidatas and len(contratos) == 1:
             contrato = contratos[0].gasto_recurrente
             fila.update(area=contrato.area.codigo, sucursal_id=contrato.rubro.sucursal_id or centro.sucursal_id)
@@ -518,6 +660,11 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                     "la distribución conserva su carácter estimado y el periodo original del recibo.").strip()
             if regla and salida['estado'] == 'COMPLETO':
                 destinos_cubiertos.add((regla.rubro_id, categoria.pk, area, salida['sucursal_id']))
+                # Destino real COMPLETO sin su propia categoría (p. ej. una
+                # regla OBLIGACION_GASTO vacía del mismo rubro): el mismo
+                # rubro/área/sucursal ya identifica el contrato de forma
+                # inequívoca, sin comparar monto ni nombre.
+                destinos_cubiertos_rubro.add((regla.rubro_id, area, salida['sucursal_id']))
             if regla:
                 destinos_con_real.add((regla.rubro_id, categoria.pk, area, salida['sucursal_id']))
             resultado["filas"].append(salida)
@@ -605,12 +752,51 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
     ciclos_cfe = _ciclos_cfe_intermedios(periodo, sin_fuente_cfe) if sin_fuente_cfe else {}
     for regla in reglas:
         familia = _familia(regla.categoria_gasto, regla.rubro)
-        if (not _vigente(regla, periodo) or not familia or regla.pk in vistas_reglas
-                or (regla.tipo_fuente == "MANUAL" and regla.rubro_id in rubros_con_fuente)
-                or (regla.tipo_fuente == "GASTO_OPERATIVO" and (
-                    regla.rubro_id, regla.categoria_gasto_id, regla.rubro.area.codigo,
-                    None if regla.rubro.area.codigo == 'produccion' else _sucursal(regla)) in destinos_cubiertos)):
+        if not _vigente(regla, periodo) or not familia or regla.pk in vistas_reglas:
             continue
+        if regla.tipo_fuente == "MANUAL" and regla.rubro_id in rubros_con_fuente:
+            continue
+        if regla.tipo_fuente == "GASTO_OPERATIVO" and (
+                (regla.rubro_id, regla.categoria_gasto_id, regla.rubro.area.codigo,
+                 None if regla.rubro.area.codigo == 'produccion' else _sucursal(regla)) in destinos_cubiertos
+                # Mismo rubro ya con real nativo de mantenimiento de equipo
+                # (órdenes/fallas cerradas): la regla GASTO_OPERATIVO vacía
+                # del mismo destino no exige un segundo recibo. Se exige
+                # familia+área+sucursal idénticas, no sólo el rubro: una
+                # categoría distinta que coincida en rubro no se exime.
+                or rubros_mantenimiento_real.get(regla.rubro_id) == (
+                    familia, regla.rubro.area.codigo,
+                    None if regla.rubro.area.codigo == 'produccion' else _sucursal(regla))):
+            continue
+        if regla.tipo_fuente == "OBLIGACION_GASTO":
+            # Regla OBLIGACION_GASTO sin categoría/centro propios (el rubro
+            # identifica el contrato): un real COMPLETO del mismo
+            # rubro/área/sucursal, aunque llegó por una regla GASTO_OPERATIVO
+            # distinta y con un importe variable que no coincide con el
+            # monto plano del contrato, ya lo acredita. No exime otro
+            # rubro/centro ni se basa en nombre o monto.
+            if (regla.categoria_gasto_id is None and regla.centro_costo_id is None
+                    and (regla.rubro_id, regla.rubro.area.codigo,
+                         None if regla.rubro.area.codigo == 'produccion' else _sucursal(regla))
+                    in destinos_cubiertos_rubro):
+                continue
+            evidencia_exclusion = (_alce_exclusion_documentada(
+                regla.rubro, periodo, alce_factura_validada, alce_exclusion_cache)
+                if familia == "alarmas" else None)
+            if evidencia_exclusion:
+                if regla.rubro_id not in rubros_alce_exclusion_registrada:
+                    resultado.setdefault("ausencias_documentadas", []).append({
+                        "origen": "ALCE_EXCLUSION_DOCUMENTADA",
+                        "registro_id": evidencia_exclusion["gasto_operativo_id"],
+                        "sucursal_id": _sucursal(regla), "area": regla.rubro.area.codigo,
+                        "familia": familia, "concepto": regla.rubro.concepto,
+                        "detalle": "Exclusión de servicio ALCE ya aprobada, acreditada contra la factura "
+                                   "global validada del periodo.",
+                        "referencia_cfdi": evidencia_exclusion["cfdi_uuid"],
+                        "audit_id": evidencia_exclusion["audit_id"],
+                    })
+                    rubros_alce_exclusion_registrada.add(regla.rubro_id)
+                continue
         if regla.pk in ciclos_cfe:
             resultado.setdefault("ciclos_facturacion", []).append(ciclos_cfe[regla.pk])
             continue
@@ -633,10 +819,46 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                    None if area_rubro == "produccion"
                    else recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id)
         if destino not in destinos_cubiertos:
-            fila = _fila("GASTO_RECURRENTE_VERSION", version.pk, sucursal_id=recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
-                         area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
-                         monto=version.monto, inicio=periodo, fin=periodo)
-            _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
+            evidencia_sin_cargo = alce_sin_cargo_evidencia.get(recurrente.rubro_id)
+            if evidencia_sin_cargo:
+                # Ausencia documentada por la factura global de ALCE del propio
+                # periodo: esta cuenta no se cobró. No es un pendiente ni una
+                # fila económica (sin importe), sólo la referencia de la fuente
+                # que acredita la ausencia para este rubro/periodo concretos.
+                resultado.setdefault("ausencias_documentadas", []).append({
+                    "origen": "ALCE_SIN_CARGO", "registro_id": evidencia_sin_cargo["gasto_operativo_id"],
+                    "sucursal_id": recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
+                    "area": recurrente.area.codigo, "familia": familia, "concepto": recurrente.concepto,
+                    "detalle": "Cuenta ALCE sin cargo en la factura global validada del periodo.",
+                    "referencia_cfdi": evidencia_sin_cargo["referencia_cfdi"],
+                    "cuenta_alce": evidencia_sin_cargo["cuenta_alce"],
+                })
+            else:
+                evidencia_exclusion = (_alce_exclusion_documentada(
+                    recurrente.rubro, periodo, alce_factura_validada, alce_exclusion_cache)
+                    if familia == "alarmas" else None)
+                if evidencia_exclusion:
+                    # Exclusión de servicio ALCE ya aprobada y acreditada (DG)
+                    # contra la MISMA factura global validada del periodo: no
+                    # es un pendiente ni una fila económica, sólo la referencia
+                    # auditada que sustenta la ausencia de este rubro/periodo.
+                    if recurrente.rubro_id not in rubros_alce_exclusion_registrada:
+                        resultado.setdefault("ausencias_documentadas", []).append({
+                            "origen": "ALCE_EXCLUSION_DOCUMENTADA",
+                            "registro_id": evidencia_exclusion["gasto_operativo_id"],
+                            "sucursal_id": recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
+                            "area": recurrente.area.codigo, "familia": familia, "concepto": recurrente.concepto,
+                            "detalle": "Exclusión de servicio ALCE ya aprobada, acreditada contra la factura "
+                                       "global validada del periodo.",
+                            "referencia_cfdi": evidencia_exclusion["cfdi_uuid"],
+                            "audit_id": evidencia_exclusion["audit_id"],
+                        })
+                        rubros_alce_exclusion_registrada.add(recurrente.rubro_id)
+                else:
+                    fila = _fila("GASTO_RECURRENTE_VERSION", version.pk, sucursal_id=recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
+                                 area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
+                                 monto=version.monto, inicio=periodo, fin=periodo)
+                    _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
         # La factura global validada ya determina el cobro ALCE del mes.
         # No revivir contratos planos de esa categoría, incluso sin cuenta
         # mapeada; los pendientes documentales anteriores se conservan.
