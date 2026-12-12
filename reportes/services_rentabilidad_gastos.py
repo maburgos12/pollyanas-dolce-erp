@@ -335,7 +335,8 @@ def _filas_mantenimiento_equipo(resultado, periodo):
         if not familia:
             continue
         if regla.modo_asignacion != ReglaFuenteRubro.MODO_CANONICA or not clave or clave in claves_vistas:
-            fila = _fila("REGLA_FUENTE", regla.pk, sucursal_id=_sucursal(regla),
+            fila = _fila("REGLA_FUENTE", regla.pk,
+                         sucursal_id=None if regla.rubro.area.codigo == "produccion" else _sucursal(regla),
                          area=regla.rubro.area.codigo, familia=familia,
                          concepto=regla.rubro.concepto, inicio=periodo, fin=periodo, regla=regla)
             _pendiente(resultado, fila, "Asignación de mantenimiento sin origen canónico único; requiere conciliar el reparto.")

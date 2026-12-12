@@ -953,6 +953,26 @@ class MantenimientoEquipoRealTests(TestCase):
         self.assertTrue(any(p['origen'] == 'REGLA_FUENTE' and p['regla_id'] == regla.pk
                             for p in resultado['pendientes']))
 
+    def test_reparto_produccion_no_acreditado_conserva_pendiente_central(self):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        from .services_rentabilidad_mensual import costos_de_sucursal
+        mes, sucursal, rubro, regla, _, _ = self._fixture(sucursal_codigo='MANT-PROD-PEND')
+        produccion = AreaPresupuesto.objects.create(codigo='produccion', nombre='Producción pendiente')
+        rubro.area = produccion
+        rubro.save()
+        regla.sucursal = sucursal
+        regla.modo_asignacion = 'DISTRIBUCION'
+        regla.save()
+        resultado = leer_gastos_mensuales(mes)
+        pendiente = next(p for p in resultado['pendientes'] if p['regla_id'] == regla.pk)
+        self.assertEqual(pendiente['area'], 'produccion')
+        self.assertIsNone(pendiente['sucursal_id'])
+        corte = costos_de_sucursal(resultado, sucursal.pk)
+        # Producción conserva el pendiente en su fuente; el adaptador de tienda
+        # excluye áreas centrales de sus dos listas comerciales.
+        self.assertFalse(any(p.get('regla_id') == regla.pk for p in corte['pendientes_globales']))
+        self.assertFalse(any(p.get('regla_id') == regla.pk for p in corte['pendientes']))
+
     def test_mes_sin_ordenes_cerradas_conserva_pendientes(self):
         from .services_rentabilidad_gastos import leer_gastos_mensuales
 
