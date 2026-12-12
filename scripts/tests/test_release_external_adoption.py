@@ -51,7 +51,9 @@ class ExternalAdoptionTests(unittest.TestCase):
             return {'parents': [{'sha': p} for p in self.merge_parents], 'tree': {'sha': self.merge_tree}}
         if path.endswith('/git/commits/' + HEAD): return {'tree': {'sha': self.head_tree}}
         if '/compare/' in path:
-            older, newer = path.split('/compare/')[1].split('...')
+            endpoint, query = path.split('?')
+            self.assertEqual(query, 'per_page=1&page=2')
+            older, newer = endpoint.split('/compare/')[1].split('...')
             return {'status': 'ahead', 'ahead_by': 1, 'behind_by': 0,
                     'base_commit': {'sha': older}, 'merge_base_commit': {'sha': older}}
         raise AssertionError(path)
