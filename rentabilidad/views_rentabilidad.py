@@ -190,25 +190,32 @@ def _build_gastos_panel(resultado, sucursal_ids):
 
     por_categoria = defaultdict(lambda: {"total": Decimal("0"), "registros": 0})
     por_sucursal, pendientes, globales = [], [], []
+    total_general, registros_general = Decimal("0"), 0
     for sucursal in Sucursal.objects.filter(pk__in=sucursal_ids):
         resumen = costos_de_sucursal(resultado, sucursal.pk)
-        por_sucursal.append({
-            "centro_costo__sucursal__nombre": sucursal.nombre, "total": resumen["total"],
-            "registros": len(resumen["filas"]), "completo": resumen["completo"],
-            "cobertura_pct": resumen["cobertura_pct"],
-            "faltantes": resumen["familias_faltantes_display"],
-        })
-        pendientes.extend(resumen["pendientes"])
-        # Los pendientes sin sucursal son los mismos para todas: se listan una vez.
         globales = resumen["pendientes_globales"]
+        pendientes.extend(resumen["pendientes"])
+        total_general += resumen["total"]
+        registros_general += len(resumen["filas"])
+        # Un centro central (CEDIS) no es tienda minorista: no aparece en la
+        # tabla de cobertura por tienda ni exige familias de piso de venta,
+        # pero su costo real y sus pendientes propios no se pierden: siguen
+        # sumando al total, por categoría y a la lista de pendientes.
+        if resumen["es_comercial"]:
+            por_sucursal.append({
+                "centro_costo__sucursal__nombre": sucursal.nombre, "total": resumen["total"],
+                "registros": len(resumen["filas"]), "completo": resumen["completo"],
+                "cobertura_pct": resumen["cobertura_pct"],
+                "faltantes": resumen["familias_faltantes_display"],
+            })
         for fila in resumen["filas"]:
             categoria = por_categoria[fila["familia"]]
             categoria.update(categoria_gasto__codigo=fila["familia"], categoria_gasto__nombre=ETIQUETAS[fila["familia"]])
             categoria["total"] += fila["monto_mensual"]
             categoria["registros"] += 1
     return {
-        "total": sum((f["total"] for f in por_sucursal), Decimal("0")),
-        "registros": sum(f["registros"] for f in por_sucursal),
+        "total": total_general,
+        "registros": registros_general,
         "por_categoria": sorted(por_categoria.values(), key=lambda f: f["total"], reverse=True),
         "por_sucursal": sorted(por_sucursal, key=lambda f: f["total"], reverse=True),
         "pendientes": pendientes + globales,
@@ -225,7 +232,10 @@ def _build_alertas_panel(sucursales_data, productos_panel, gastos_panel, max_sal
     alertas = []
     for item in sucursales_data:
         r = item["obj"]
-        if r.ventas_netas > 0 and r.gasto_fijo_total == 0:
+        # Un centro central no se mide con la cobertura de gasto fijo de piso de
+        # venta: sus costos van a los centrales, no a esta alerta minorista.
+        es_comercial = (getattr(r, "gastos_mensuales", None) or {}).get("es_comercial", True)
+        if es_comercial and r.ventas_netas > 0 and r.gasto_fijo_total == 0:
             alertas.append({
                 "nivel": "alto",
                 "titulo": f"{r.sucursal.nombre}: sin gastos reales",
@@ -237,7 +247,7 @@ def _build_alertas_panel(sucursales_data, productos_panel, gastos_panel, max_sal
                 "titulo": f"{r.sucursal.nombre}: margen bruto bajo",
                 "detalle": f"Margen bruto {r.porcentaje_margen_bruto}%. Revisar mezcla de venta, costos de producción/reventa y descuentos.",
             })
-        if r.gasto_fijo_total > 0 and r.fuente_gastos_incompleta:
+        if es_comercial and r.gasto_fijo_total > 0 and r.fuente_gastos_incompleta:
             faltan = ", ".join(r.gastos_faltantes_display) or "algunas fuentes"
             alertas.append({
                 "nivel": "medio",
