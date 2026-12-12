@@ -71,6 +71,7 @@ def leer_costos_mensuales(periodo):
         "pendientes": gastos["pendientes"] + personal["pendientes"],
         "previstos": gastos.get("previstos", []),
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
+        "ausencias_documentadas": gastos.get("ausencias_documentadas", []),
         "sucursales_centrales": _sucursales_centrales(),
     }
 
@@ -98,12 +99,18 @@ def costos_de_sucursal(resultado, sucursal_id):
                            if f["sucursal_id"] is None and f["area"] not in AREAS_EXCLUIDAS]
     ciclos = [c for c in resultado.get("ciclos_facturacion", [])
               if c["sucursal_id"] == sucursal_id and c["area"] not in AREAS_EXCLUIDAS]
+    # Ausencia documentada (p. ej. cuenta ALCE sin cargo en el periodo): no es
+    # una fila económica ni cuenta como pendiente, pero sí cubre la familia
+    # para no exigir un real ficticio de un contrato que el propio periodo
+    # acredita como ausente.
+    ausencias = [dict(f) for f in resultado.get("ausencias_documentadas", [])
+                 if f["sucursal_id"] == sucursal_id and f["area"] not in AREAS_EXCLUIDAS]
     centrales = resultado.get("sucursales_centrales")
     es_comercial = sucursal_id not in centrales if centrales is not None else True
     # Un centro central no exige las familias minoristas; sólo se mide lo que
     # realmente tiene fuente, sin inventar faltantes de piso de venta.
     requeridas = REQUERIDAS if es_comercial else set()
-    presentes = {f["familia"] for f in filas} | {c["familia"] for c in ciclos}
+    presentes = {f["familia"] for f in filas} | {c["familia"] for c in ciclos} | {a["familia"] for a in ausencias}
     faltantes = requeridas - presentes
     ya_pendientes = {f["familia"] for f in pendientes}
     for familia in sorted(faltantes - ya_pendientes):
@@ -141,7 +148,7 @@ def costos_de_sucursal(resultado, sucursal_id):
         "filas": filas, "pendientes": pendientes, "pendientes_globales": pendientes_globales,
         "previstos": previstos, "totales_previsto": dict(totales_previsto),
         "total_previsto": sum(totales_previsto.values(), ZERO),
-        "ciclos_facturacion": ciclos, "es_comercial": es_comercial,
+        "ciclos_facturacion": ciclos, "ausencias_documentadas": ausencias, "es_comercial": es_comercial,
         "totales": dict(totales), "campos": dict(campos), "total": sum(totales.values(), ZERO),
         "familias_cubiertas": sorted(cubiertas),
         "familias_faltantes": sorted(faltantes_exigibles),

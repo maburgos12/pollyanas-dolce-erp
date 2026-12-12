@@ -233,6 +233,41 @@ class CostosDeSucursalPurezaTests(SimpleTestCase):
         self.assertEqual(resumen["previstos"], [])
         self.assertEqual(resumen["total_previsto"], Decimal("0"))
 
+    def test_ausencia_documentada_cubre_familia_sin_fila_ni_pendiente(self):
+        # Evidencia nativa de "sin cargo/no aplica" (p. ej. ALCE sin cuenta):
+        # cubre la familia para cobertura sin generar fila económica ni
+        # importe $0, y sin ocultar otra familia genuinamente faltante.
+        resultado = {
+            "filas": [], "pendientes": [], "sucursales_centrales": set(),
+            "ausencias_documentadas": [{
+                "sucursal_id": 1, "area": "gastos-venta", "familia": "alarmas",
+                "concepto": "Monitoreo de alarma", "origen": "ALCE_SIN_CARGO",
+                "registro_id": 55, "referencia_cfdi": "UUID-CFDI-55", "cuenta_alce": "2496",
+                "detalle": "Cuenta ALCE sin cargo en la factura global validada del periodo.",
+            }],
+        }
+        resumen = costos_de_sucursal(resultado, 1)
+        self.assertNotIn("alarmas", resumen["familias_faltantes"])
+        self.assertIn("alarmas", resumen["familias_cubiertas"])
+        self.assertEqual([p for p in resumen["pendientes"] if p["familia"] == "alarmas"], [])
+        self.assertEqual(resumen["total"], Decimal("0"))  # sin fila económica ni importe $0
+        self.assertEqual(resumen["filas"], [])
+        self.assertEqual(resumen["ausencias_documentadas"][0]["referencia_cfdi"], "UUID-CFDI-55")
+        # Otra familia genuinamente faltante sigue exigida: la ausencia no
+        # oculta comprobantes verdaderamente faltantes de otro servicio.
+        self.assertIn("telefono", resumen["familias_faltantes"])
+
+    def test_ausencia_documentada_de_otra_sucursal_no_exime_esta(self):
+        resultado = {
+            "filas": [], "pendientes": [], "sucursales_centrales": set(),
+            "ausencias_documentadas": [{
+                "sucursal_id": 2, "area": "gastos-venta", "familia": "alarmas",
+                "concepto": "Monitoreo de alarma", "origen": "ALCE_SIN_CARGO", "registro_id": 55,
+            }],
+        }
+        resumen = costos_de_sucursal(resultado, 1)
+        self.assertIn("alarmas", resumen["familias_faltantes"])
+
     def test_previstos_se_filtran_por_sucursal_y_no_se_suman_al_confirmado(self):
         resultado = {
             "filas": [], "pendientes": [],

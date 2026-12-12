@@ -920,13 +920,28 @@ class PresupuestoRealConsolidacionService:
         return (total, hubo_datos)
 
     @staticmethod
-    def _build_mant_equipo_index(periodo: date) -> list[dict]:
+    def _build_mant_equipo_index(
+        periodo: date, *, excluir_capturados: bool = False, excluir_estimado: bool = False,
+        con_fuentes: bool = False,
+    ) -> list[dict]:
         """Trabajos concluidos del mes, agrupados por sucursal y ubicación.
 
         Las órdenes usan únicamente su fecha de cierre. Los reportes históricos
         cerrados/resueltos usan costo real y, cuando nunca se capturó, conservan
         el importe estimado con el que ya fueron concluidos.
+
+        Ninguna opción está activa por defecto: el espejo de presupuesto
+        (``AUTO:MANTENIMIENTO_EQUIPO``) conserva su comportamiento histórico.
+        ``excluir_capturados``: omite trabajos ya confirmados contra un gasto
+        real propio (``mantenimiento.DocumentoFinancieroTrabajo`` con gasto
+        enlazado, o la referencia canónica ``external_key`` del mismo
+        periodo) para que un lector real no los vuelva a sumar.
+        ``excluir_estimado``: para reportes de falla, sólo cuenta costo_real
+        capturado; nunca sustituye por el estimado histórico.
+        ``con_fuentes``: agrega a cada fila la lista de trabajos (tipo/id/monto)
+        que la respaldan, para trazabilidad del lector real.
         """
+        import re
         from datetime import datetime, time
 
         from django.db.models import DecimalField, F as _F, Q, Value
@@ -940,36 +955,87 @@ class PresupuestoRealConsolidacionService:
         inicio_dt = timezone.make_aware(datetime.combine(inicio, time.min))
         siguiente_dt = timezone.make_aware(datetime.combine(siguiente, time.min))
         acumulado: dict[tuple[str, str], Decimal] = {}
+        fuentes_por_clave: dict[tuple[str, str], list] = {}
 
+        excluir_orden_ids, excluir_falla_ids = set(), set()
+        if excluir_capturados:
+            from mantenimiento.models import DocumentoFinancieroTrabajo
+            # Sólo un gasto REAL, no estimado y no cancelado acredita que el
+            # trabajo ya se capturó; un documento ligado a un estimado o a una
+            # obligación cancelada nunca hace desaparecer un costo real.
+            excluir_orden_ids |= set(DocumentoFinancieroTrabajo.objects.filter(
+                tipo_trabajo="orden", gasto__isnull=False, gasto__tipo_dato="REAL",
+                gasto__es_estimado=False,
+            ).exclude(gasto__obligacion_gasto__estado="CANCELADO").values_list(
+                "trabajo_original_id", flat=True))
+            excluir_falla_ids |= set(DocumentoFinancieroTrabajo.objects.filter(
+                tipo_trabajo="falla", gasto__isnull=False, gasto__tipo_dato="REAL",
+                gasto__es_estimado=False,
+            ).exclude(gasto__obligacion_gasto__estado="CANCELADO").values_list(
+                "trabajo_original_id", flat=True))
+            # Documento confirmado sólo contra el CFDI (sin gasto propio aún)
+            # cuyo mismo CFDI ya está capturado como gasto real en otro lugar:
+            # también evita sumarlo dos veces, sin repartir el total de la
+            # factura compartida por cada orden/falla.
+            cfdi_ya_capturado = set(GastoOperativoMensual.objects.filter(
+                tipo_dato="REAL", es_estimado=False, cfdi_soporte_id__isnull=False,
+            ).exclude(obligacion_gasto__estado="CANCELADO").values_list("cfdi_soporte_id", flat=True))
+            if cfdi_ya_capturado:
+                excluir_orden_ids |= set(DocumentoFinancieroTrabajo.objects.filter(
+                    tipo_trabajo="orden", gasto__isnull=True, cfdi_id__in=cfdi_ya_capturado,
+                ).values_list("trabajo_original_id", flat=True))
+                excluir_falla_ids |= set(DocumentoFinancieroTrabajo.objects.filter(
+                    tipo_trabajo="falla", gasto__isnull=True, cfdi_id__in=cfdi_ya_capturado,
+                ).values_list("trabajo_original_id", flat=True))
+            patron_trabajo = re.compile(r":(orden|falla):(\d+)$")
+            for external_key in GastoOperativoMensual.objects.filter(
+                    periodo=periodo, tipo_dato="REAL", es_estimado=False).exclude(
+                    external_key__isnull=True).exclude(external_key="").exclude(
+                    obligacion_gasto__estado="CANCELADO").values_list(
+                    "external_key", flat=True):
+                coincide = patron_trabajo.search(external_key)
+                if coincide:
+                    destino = excluir_orden_ids if coincide.group(1) == "orden" else excluir_falla_ids
+                    destino.add(int(coincide.group(2)))
+
+        ordenes_qs = OrdenMantenimiento.objects.filter(
+            estatus=OrdenMantenimiento.ESTATUS_CERRADA,
+            fecha_cierre__gte=inicio,
+            fecha_cierre__lt=siguiente,
+        )
+        if excluir_orden_ids:
+            ordenes_qs = ordenes_qs.exclude(pk__in=excluir_orden_ids)
         ordenes = (
-            OrdenMantenimiento.objects.filter(
-                estatus=OrdenMantenimiento.ESTATUS_CERRADA,
-                fecha_cierre__gte=inicio,
-                fecha_cierre__lt=siguiente,
-            )
+            ordenes_qs
             .annotate(total=_F("costo_repuestos") + _F("costo_mano_obra") + _F("costo_otros"))
             .filter(total__gt=0)
-            .values("activo_ref__sucursal__codigo", "activo_ref__ubicacion")
-            .annotate(monto=Sum("total"))
+            .values("pk", "activo_ref__sucursal__codigo", "activo_ref__ubicacion", "total")
         )
         for fila in ordenes:
             clave = (
                 fila["activo_ref__sucursal__codigo"] or "",
                 fila["activo_ref__ubicacion"] or "",
             )
-            acumulado[clave] = acumulado.get(clave, Decimal("0")) + (fila["monto"] or Decimal("0"))
+            acumulado[clave] = acumulado.get(clave, Decimal("0")) + (fila["total"] or Decimal("0"))
+            if con_fuentes:
+                fuentes_por_clave.setdefault(clave, []).append(
+                    {"tipo": "orden", "id": fila["pk"], "monto": fila["total"]})
 
         cerrados = [ReporteFalla.ESTATUS_CERRADO, ReporteFalla.ESTATUS_RESUELTO]
-        reportes = (
-            ReporteFalla.objects.filter(estatus__in=cerrados)
-            .filter(
-                Q(fecha_cierre__gte=inicio_dt, fecha_cierre__lt=siguiente_dt)
-                | Q(
-                    fecha_cierre__isnull=True,
-                    fecha_resolucion__gte=inicio_dt,
-                    fecha_resolucion__lt=siguiente_dt,
-                )
+        reportes_qs = ReporteFalla.objects.filter(estatus__in=cerrados).filter(
+            Q(fecha_cierre__gte=inicio_dt, fecha_cierre__lt=siguiente_dt)
+            | Q(
+                fecha_cierre__isnull=True,
+                fecha_resolucion__gte=inicio_dt,
+                fecha_resolucion__lt=siguiente_dt,
             )
+        )
+        if excluir_estimado:
+            reportes_qs = reportes_qs.filter(costo_real__isnull=False)
+        if excluir_falla_ids:
+            reportes_qs = reportes_qs.exclude(pk__in=excluir_falla_ids)
+        reportes = (
+            reportes_qs
             .annotate(
                 monto_final=Coalesce(
                     "costo_real",
@@ -979,30 +1045,36 @@ class PresupuestoRealConsolidacionService:
                 )
             )
             .filter(monto_final__gt=0)
-            .values("sucursal__codigo", "activo_relacionado__ubicacion")
-            .annotate(monto=Sum("monto_final"))
+            .values("pk", "sucursal__codigo", "activo_relacionado__ubicacion", "monto_final")
         )
         for fila in reportes:
             clave = (
                 fila["sucursal__codigo"] or "",
                 fila["activo_relacionado__ubicacion"] or "",
             )
-            acumulado[clave] = acumulado.get(clave, Decimal("0")) + (fila["monto"] or Decimal("0"))
+            acumulado[clave] = acumulado.get(clave, Decimal("0")) + (fila["monto_final"] or Decimal("0"))
+            if con_fuentes:
+                fuentes_por_clave.setdefault(clave, []).append(
+                    {"tipo": "falla", "id": fila["pk"], "monto": fila["monto_final"]})
 
-        return [
-            {
+        resultado = []
+        for (sucursal, ubicacion), monto in sorted(acumulado.items()):
+            item = {
                 "activo_ref__sucursal__codigo": sucursal,
                 "activo_ref__ubicacion": ubicacion,
                 "monto": monto,
             }
-            for (sucursal, ubicacion), monto in sorted(acumulado.items())
-        ]
+            if con_fuentes:
+                item["fuentes"] = fuentes_por_clave.get((sucursal, ubicacion), [])
+            resultado.append(item)
+        return resultado
 
     def _monto_mantenimiento_equipo(
-        self, regla: ReglaFuenteRubro, index: list[dict], periodo: date
-    ) -> tuple[Decimal, bool]:
+        self, regla: ReglaFuenteRubro, index: list[dict], periodo: date, *, con_fuentes: bool = False,
+    ):
+        vacio = (Decimal("0"), False, []) if con_fuentes else (Decimal("0"), False)
         if self._fuera_de_vigencia(regla, periodo):
-            return (Decimal("0"), False)
+            return vacio
         filtros = regla.filtros or {}
         sucursal_codigo = str(filtros.get("sucursal_codigo") or "").strip()
         if not sucursal_codigo and filtros.get("por_sucursal"):
@@ -1011,12 +1083,13 @@ class PresupuestoRealConsolidacionService:
             sucursal = regla.sucursal_efectiva()
             sucursal_codigo = sucursal.codigo if sucursal is not None else ""
             if not sucursal_codigo:
-                return (Decimal("0"), False)
+                return vacio
         solo_produccion = bool(filtros.get("ubicaciones_produccion"))
         if not sucursal_codigo and not solo_produccion:
             raise ValueError("regla MANTENIMIENTO_EQUIPO sin sucursal_codigo ni ubicaciones_produccion")
         total = Decimal("0")
         hubo_datos = False
+        fuentes = []
         for fila in index:
             ubicacion = str(fila.get("activo_ref__ubicacion") or "").upper()
             es_produccion = "PRODUCCION" in ubicacion or "HORNOS" in ubicacion or fila.get("activo_ref__sucursal__codigo") == "CEDIS"
@@ -1026,7 +1099,9 @@ class PresupuestoRealConsolidacionService:
                 continue
             total += fila["monto"] or Decimal("0")
             hubo_datos = True
-        return (total, hubo_datos)
+            if con_fuentes:
+                fuentes.extend(fila.get("fuentes", []))
+        return (total, hubo_datos, fuentes) if con_fuentes else (total, hubo_datos)
 
 
     def _build_costo_reventa_index(self, periodo: date, *, fact_ids=None) -> dict:
