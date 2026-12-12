@@ -39,15 +39,21 @@ def _sucursales_centrales():
 
     Se identifican por el catálogo canónico de centros de costo, no por nombre ni
     ID. Ante la duda —sin centro registrado— la sucursal se trata como tienda.
+
+    El código ``CEDIS`` de ``core.Sucursal`` es una identidad canónica aparte:
+    un centro de costo legado puede seguir tipado ``SUCURSAL_VENTA`` (p. ej.
+    ``SUC_CEDIS``) sin que eso lo convierta en piso de venta real.
     """
+    from core.models import Sucursal
     from reportes.models import CentroCosto
+    cedis_canonico = set(Sucursal.objects.filter(codigo="CEDIS").values_list("id", flat=True))
     con_venta = set(CentroCosto.objects.filter(
         tipo=CentroCosto.TIPO_SUCURSAL, sucursal__isnull=False
-    ).values_list("sucursal_id", flat=True))
+    ).exclude(sucursal_id__in=cedis_canonico).values_list("sucursal_id", flat=True))
     centrales = set(CentroCosto.objects.filter(activo=True, sucursal__isnull=False)
                     .exclude(tipo=CentroCosto.TIPO_SUCURSAL)
                     .values_list("sucursal_id", flat=True))
-    return centrales - con_venta
+    return (centrales | cedis_canonico) - con_venta
 
 
 def leer_costos_mensuales(periodo):
@@ -63,6 +69,7 @@ def leer_costos_mensuales(periodo):
         "resultado": leer_resultado_mensual(periodo),
         "filas": gastos["filas"] + personal["filas"],
         "pendientes": gastos["pendientes"] + personal["pendientes"],
+        "previstos": gastos.get("previstos", []),
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
         "sucursales_centrales": _sucursales_centrales(),
     }
@@ -85,6 +92,8 @@ def costos_de_sucursal(resultado, sucursal_id):
              if f["sucursal_id"] == sucursal_id and f["area"] not in AREAS_EXCLUIDAS]
     pendientes = [dict(f) for f in resultado["pendientes"]
                   if f["sucursal_id"] == sucursal_id and f["area"] not in AREAS_EXCLUIDAS]
+    previstos = [dict(f) for f in resultado.get("previstos", [])
+                 if f["sucursal_id"] == sucursal_id and f["area"] not in AREAS_EXCLUIDAS]
     pendientes_globales = [dict(f) for f in resultado["pendientes"]
                            if f["sucursal_id"] is None and f["area"] not in AREAS_EXCLUIDAS]
     ciclos = [c for c in resultado.get("ciclos_facturacion", [])
@@ -124,8 +133,14 @@ def costos_de_sucursal(resultado, sucursal_id):
     cubiertas = exigibles & presentes
     faltantes_exigibles = exigibles - presentes
     bloqueantes = [p for p in pendientes if p["familia"] not in SIN_FUENTE_ACTIVA]
+    totales_previsto = defaultdict(lambda: ZERO)
+    for fila in previstos:
+        fila["familia_display"] = ETIQUETAS.get(fila["familia"], "Pendiente de clasificación")
+        totales_previsto[fila["familia"]] += fila["monto_previsto"]
     return {
         "filas": filas, "pendientes": pendientes, "pendientes_globales": pendientes_globales,
+        "previstos": previstos, "totales_previsto": dict(totales_previsto),
+        "total_previsto": sum(totales_previsto.values(), ZERO),
         "ciclos_facturacion": ciclos, "es_comercial": es_comercial,
         "totales": dict(totales), "campos": dict(campos), "total": sum(totales.values(), ZERO),
         "familias_cubiertas": sorted(cubiertas),

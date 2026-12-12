@@ -199,7 +199,7 @@ class LectorGastosMensualesTests(TestCase):
         empaque = CategoriaGasto.objects.create(codigo="EMPAQUE", nombre="Empaque", capa_objetivo="SUCURSAL", bucket="EMPAQUE_PROD")
         self.gasto(categoria_gasto=empaque)
         resultado = self.leer()
-        self.assertEqual(resultado, {"filas": [], "pendientes": []})
+        self.assertEqual(resultado, {"filas": [], "pendientes": [], "previstos": []})
 
     def test_consolidado_incluye_indirecto_planta_sin_sumar_fabricacion_y_empaque(self):
         from .services_rentabilidad_gastos import leer_gastos_mensuales
@@ -529,6 +529,161 @@ class LectorGastosMensualesTests(TestCase):
         self.assertEqual(resultado["pendientes"], [])
 
 
+class PrevistoMensualTests(TestCase):
+    """PREVISTOS: derivados de contratos/versiones recurrentes vigentes, nunca
+    de un GastoOperativoMensual REAL ni de generar_obligacion_recurrente."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.sucursal = Sucursal.objects.create(codigo="PREV", nombre="Sucursal previsto")
+        cls.area = AreaPresupuesto.objects.create(codigo="gastos-venta", nombre="Venta previsto")
+        cls.categoria = CategoriaGasto.objects.create(codigo="RENTA", nombre="Renta", capa_objetivo="SUCURSAL")
+        cls.centro = CentroCosto.objects.create(
+            codigo="PREV", nombre="Sucursal previsto", tipo="SUCURSAL_VENTA", sucursal=cls.sucursal)
+        cls.rubro = RubroPresupuesto.objects.create(
+            area=cls.area, concepto="Arrendamiento previsto", tipo="EGRESO", sucursal=cls.sucursal)
+
+    def leer(self, mes):
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+        return leer_gastos_mensuales(mes)
+
+    def contrato(self, **extra):
+        recurrente = GastoRecurrente.objects.create(
+            area=self.area, rubro=self.rubro, centro_costo=self.centro,
+            categoria_gasto=self.categoria, concepto="Renta previsto")
+        datos = dict(gasto_recurrente=recurrente, vigencia_inicio=date(2026, 1, 1),
+                     periodicidad_meses=1, monto=Decimal("1200.00"))
+        datos.update(extra)
+        return GastoRecurrenteVersion.objects.create(**datos)
+
+    def gasto(self, mes, **extra):
+        datos = dict(periodo=mes, centro_costo=self.centro, categoria_gasto=self.categoria,
+                     monto=Decimal("1200.00"), archivo_soporte="recibos/previsto.pdf")
+        datos.update(extra)
+        return GastoOperativoMensual.objects.create(**datos)
+
+    def previstos_de(self, resultado):
+        return [p for p in resultado["previstos"] if p["sucursal_id"] == self.sucursal.pk]
+
+    def test_previsto_sin_real_aparece_con_monto_util(self):
+        self.contrato()
+        resultado = self.leer(date(2026, 2, 1))
+        previstos = self.previstos_de(resultado)
+        self.assertEqual(len(previstos), 1)
+        self.assertEqual(previstos[0]["monto_previsto"], Decimal("1200.00"))
+        self.assertEqual(previstos[0]["familia"], "renta")
+        self.assertEqual(previstos[0]["concepto"], "Renta previsto")
+
+    def test_cadencia_bimestral_prorratea_el_previsto_mensual(self):
+        self.contrato(periodicidad_meses=2, monto=Decimal("1000.00"))
+        resultado = self.leer(date(2026, 2, 1))
+        previstos = self.previstos_de(resultado)
+        self.assertEqual(previstos[0]["monto_previsto"], Decimal("500.00"))
+
+    def test_mes_fuera_de_vigencia_no_aparece(self):
+        self.contrato(vigencia_inicio=date(2026, 3, 1))
+        resultado = self.leer(date(2026, 2, 1))
+        self.assertEqual(self.previstos_de(resultado), [])
+
+    def test_cambiar_mes_recalcula_vigencia_sin_persistir_nada(self):
+        self.contrato(vigencia_inicio=date(2026, 3, 1))
+        self.assertEqual(self.previstos_de(self.leer(date(2026, 2, 1))), [])
+        antes = GastoRecurrenteVersion.objects.count()
+        self.assertEqual(len(self.previstos_de(self.leer(date(2026, 3, 1)))), 1)
+        self.assertEqual(len(self.previstos_de(self.leer(date(2026, 4, 1)))), 1)
+        self.assertEqual(GastoRecurrenteVersion.objects.count(), antes)  # nada se persistió
+
+    def test_real_sustituye_previsto_del_mismo_destino_sin_doble_conteo(self):
+        mes = date(2026, 2, 1)
+        self.contrato()
+        self.gasto(mes)
+        resultado = self.leer(mes)
+        self.assertEqual(self.previstos_de(resultado), [])
+        reales = [f for f in resultado["filas"] if f["sucursal_id"] == self.sucursal.pk]
+        self.assertTrue(reales)
+
+    def test_real_de_otro_mes_no_apaga_el_previsto_del_mes_sin_recibo(self):
+        self.contrato()
+        self.gasto(date(2026, 1, 1))
+        resultado = self.leer(date(2026, 2, 1))
+        self.assertEqual(len(self.previstos_de(resultado)), 1)
+
+    def test_real_parcial_sustituye_previsto_del_mismo_destino(self):
+        """Un real sin soporte (PARCIAL) ya es un registro de ese destino:
+        sustituye el previsto aunque no cuente como cobertura documental."""
+        mes = date(2026, 2, 1)
+        version = self.contrato()
+        self.gasto(mes, archivo_soporte="")  # sin soporte -> PARCIAL
+        resultado = self.leer(mes)
+        reales = [f for f in resultado["filas"] if f["sucursal_id"] == self.sucursal.pk]
+        self.assertEqual([f["estado"] for f in reales], ["PARCIAL"])
+        self.assertEqual(self.previstos_de(resultado), [])
+
+    def test_reparto_ambiguo_no_inventa_destino_al_100(self):
+        """Ante reglas superpuestas (``_repartir`` lanza ValueError), el
+        previsto no inventa el destino único del contrato al 100%."""
+        mes = date(2026, 2, 1)
+        self.contrato()
+        ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente="GASTO_OPERATIVO", categoria_gasto=self.categoria,
+            centro_costo=self.centro, modo_asignacion="DISTRIBUCION")
+        ReglaFuenteRubro.objects.create(
+            rubro=self.rubro, tipo_fuente="GASTO_OPERATIVO", categoria_gasto=self.categoria,
+            centro_costo=self.centro, modo_asignacion="DISTRIBUCION")
+        resultado = self.leer(mes)
+        self.assertEqual(self.previstos_de(resultado), [])
+
+    def test_candidatas_no_mezclan_reglas_de_otro_contrato_mismo_centro_y_categoria(self):
+        """Dos contratos distintos comparten centro compartido y categoría;
+        cada uno reparte sólo con la regla de SU rubro, no con la del otro."""
+        mes = date(2026, 2, 1)
+        compartido = CentroCosto.objects.create(codigo="PREV-COMP2", nombre="Compartido previsto 2", tipo="CORPORATIVO")
+        tienda_y = Sucursal.objects.create(codigo="PREV-Y", nombre="Tienda Y")
+        rubro_x = RubroPresupuesto.objects.create(area=self.area, concepto="Contrato X", tipo="EGRESO", sucursal=self.sucursal)
+        rubro_y = RubroPresupuesto.objects.create(area=self.area, concepto="Contrato Y", tipo="EGRESO", sucursal=tienda_y)
+        recurrente_x = GastoRecurrente.objects.create(
+            area=self.area, rubro=rubro_x, centro_costo=compartido,
+            categoria_gasto=self.categoria, concepto="Contrato X")
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=recurrente_x, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal("600.00"))
+        recurrente_y = GastoRecurrente.objects.create(
+            area=self.area, rubro=rubro_y, centro_costo=compartido,
+            categoria_gasto=self.categoria, concepto="Contrato Y")
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=recurrente_y, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal("900.00"))
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_x, tipo_fuente="GASTO_OPERATIVO", categoria_gasto=self.categoria,
+            centro_costo=compartido, sucursal=self.sucursal, modo_asignacion="DISTRIBUCION",
+            filtros={"porcentaje": 100})
+        ReglaFuenteRubro.objects.create(
+            rubro=rubro_y, tipo_fuente="GASTO_OPERATIVO", categoria_gasto=self.categoria,
+            centro_costo=compartido, sucursal=tienda_y, modo_asignacion="DISTRIBUCION",
+            filtros={"porcentaje": 100})
+        resultado = self.leer(mes)
+        previstos_x = [p for p in resultado["previstos"]
+                       if p["sucursal_id"] == self.sucursal.pk and p["concepto"] == "Contrato X"]
+        previstos_y = [p for p in resultado["previstos"]
+                       if p["sucursal_id"] == tienda_y.pk and p["concepto"] == "Contrato Y"]
+        self.assertEqual(len(previstos_x), 1)
+        self.assertEqual(previstos_x[0]["monto_previsto"], Decimal("600.00"))
+        self.assertEqual(len(previstos_y), 1)
+        self.assertEqual(previstos_y[0]["monto_previsto"], Decimal("900.00"))
+
+    def test_renovar_version_no_duplica_el_previsto_del_contrato(self):
+        version_vieja = self.contrato(monto=Decimal("1000.00"))
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=version_vieja.gasto_recurrente, vigencia_inicio=date(2026, 3, 1),
+            periodicidad_meses=1, monto=Decimal("1100.00"))
+        version_vieja.vigencia_fin = date(2026, 2, 28)
+        version_vieja.save(update_fields=["vigencia_fin"])
+        resultado = self.leer(date(2026, 3, 1))
+        previstos = self.previstos_de(resultado)
+        self.assertEqual(len(previstos), 1)
+        self.assertEqual(previstos[0]["monto_previsto"], Decimal("1100.00"))
+
+
 class RepartoDocumentadoCosteoTests(LectorGastosMensualesTests):
     def test_septiembre_lee_reparto_guardado_y_conserva_el_total_compartido(self):
         from .services_rentabilidad_mensual import leer_costos_mensuales, costos_de_sucursal
@@ -600,6 +755,9 @@ class RepartoAlcePostgreSQLTests(TestCase):
         colosio = Sucursal.objects.create(codigo='TEST-COLOSIO', nombre='Colosio')
         sinaloa = Sucursal.objects.create(codigo='TEST-SINALOA', nombre='Sinaloa')
         sin_cargo = None
+        rubro_sinaloa = None
+        centro_sinaloa_venta = CentroCosto.objects.create(
+            codigo='TEST-SINALOA-V', nombre='Sinaloa venta', tipo='SUCURSAL_VENTA', sucursal=sinaloa)
         for cuenta, area, sucursal, concepto in (
             ('2382', ventas, colosio, 'Alarmas Colosio'),
             ('2130', adm, None, 'Alarmas oficina'),
@@ -615,6 +773,33 @@ class RepartoAlcePostgreSQLTests(TestCase):
             regla.save()
             if cuenta == '2496':
                 sin_cargo = rubro.pk
+                rubro_sinaloa = rubro
+        # Contrato plano "obsoleto" del mismo rubro de Sinaloa: el real de
+        # ALCE ya determinó este mes que esa cuenta no se facturó/excluyó, así
+        # que no debe resucitar como previsto (no se hardcodean montos/IDs: se
+        # usa el mismo rubro que ``rubros_alce_sin_cargo`` detectó).
+        recurrente_obsoleto = GastoRecurrente.objects.create(
+            area=ventas, rubro=rubro_sinaloa, centro_costo=centro_sinaloa_venta,
+            categoria_gasto=categoria, concepto='Alarmas Sinaloa (plano obsoleto)')
+        GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=recurrente_obsoleto, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('489.78'))
+        rubro_sin_cuenta = RubroPresupuesto.objects.create(
+            area=ventas, sucursal=sinaloa, concepto='Alarma sin cuenta', tipo='EGRESO')
+        sin_cuenta = GastoRecurrente.objects.create(
+            area=ventas, rubro=rubro_sin_cuenta, centro_costo=centro_sinaloa_venta,
+            categoria_gasto=categoria, concepto='Contrato sin cuenta mapeada')
+        version_sin_cuenta = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=sin_cuenta, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('123.45'))
+        otra_categoria = CategoriaGasto.objects.create(
+            codigo='TELEFONO_SUC', nombre='Telefonía', capa_objetivo='SUCURSAL')
+        otro_servicio = GastoRecurrente.objects.create(
+            area=ventas, rubro=rubro_sin_cuenta, centro_costo=centro_sinaloa_venta,
+            categoria_gasto=otra_categoria, concepto='Telefonía independiente')
+        otra_version = GastoRecurrenteVersion.objects.create(
+            gasto_recurrente=otro_servicio, vigencia_inicio=date(2026, 1, 1),
+            periodicidad_meses=1, monto=Decimal('321.09'))
         gasto = GastoOperativoMensual.objects.create(
             periodo=mes, centro_costo=centro, categoria_gasto=categoria,
             monto=1392, cfdi_soporte=cfdi)
@@ -628,6 +813,18 @@ class RepartoAlcePostgreSQLTests(TestCase):
         self.assertEqual((filas['2416']['area'], filas['2416']['sucursal_id'], filas['2416']['concepto']),
                          ('administracion', None, 'Gastos personales'))
         self.assertEqual(resultado['rubros_alce_sin_cargo'], [sin_cargo])
+        # El previsto del contrato obsoleto de Sinaloa no resucita: el real de
+        # ALCE ya respondió (sin cargo) por ese rubro este mes.
+        previstos_sinaloa = [p for p in resultado['previstos'] if p['sucursal_id'] == sinaloa.pk]
+        self.assertEqual(
+            {p['version_recurrente_id'] for p in previstos_sinaloa}, {otra_version.pk})
+        self.assertFalse(ReglaFuenteRubro.objects.filter(rubro=rubro_sin_cuenta).exists())
+        self.assertNotIn(version_sin_cuenta.pk,
+                         {p['version_recurrente_id'] for p in resultado['previstos']})
+        # Sin factura global en el mes siguiente, ambos contratos se proyectan.
+        noviembre = leer_gastos_mensuales(date(2026, 11, 1))
+        self.assertTrue({version_sin_cuenta.pk, otra_version.pk}.issubset(
+            {p['version_recurrente_id'] for p in noviembre['previstos']}))
         from .services_presupuesto_real import PresupuestoRealConsolidacionService
 
         regla = ReglaFuenteRubro.objects.get(pk=filas['2416']['regla_id'])

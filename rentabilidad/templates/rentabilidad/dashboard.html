@@ -327,7 +327,10 @@
           <p>Lectura mensual de gastos, obligaciones y nómina ERP. Los pagos no se suman de nuevo.</p>
           {% if not gastos_panel.completo %}<p><strong>Cobertura de categorías promedio {{ gastos_panel.cobertura_pct }}%.</strong> Los importes son parciales: el punto de equilibrio sale subestimado y la utilidad sobreestimada. Revisa abajo qué falta por sucursal.</p>{% endif %}
         </div>
-        <div class="kpi-value pd-u-ae01fa962b">${{ gastos_panel.total|floatformat:0|intcomma }}</div>
+        <div>
+          <div class="kpi-value pd-u-ae01fa962b">${{ gastos_panel.total|floatformat:0|intcomma }}</div>
+          <div class="muted">Registrado (real)</div>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="rent-table">
@@ -352,7 +355,7 @@
       <div class="rank-list">
         {% for row in gastos_panel.por_sucursal %}
         <div class="rank-item">
-          <div><strong>{{ row.centro_costo__sucursal__nombre }}</strong><div class="muted">{{ row.registros|intcomma }} registros · {% if row.completo %}Completo{% else %}{{ row.cobertura_pct }}% cargado{% if row.faltantes %} · falta {{ row.faltantes|join:", " }}{% endif %}{% endif %}</div></div>
+          <div><strong>{{ row.centro_costo__sucursal__nombre }}</strong><div class="muted">{{ row.registros|intcomma }} registros · {% if row.completo %}Completo{% else %}{{ row.cobertura_pct }}% cargado{% if row.faltantes %} · falta {{ row.faltantes|join:", " }}{% endif %}{% endif %}{% if row.previsto %} · previsto ${{ row.previsto|floatformat:2|intcomma }}{% endif %}</div></div>
           <strong>${{ row.total|floatformat:0|intcomma }}</strong>
         </div>
         {% empty %}
@@ -360,6 +363,35 @@
         {% endfor %}
       </div>
     </aside>
+
+    <article class="rent-panel">
+      <div class="panel-head">
+        <div>
+          <h3>Previsto del mes (contratos vigentes sin recibo)</h3>
+          <p>Derivado de los gastos fijos recurrentes vigentes para este periodo y sucursal. Es una referencia prorrateada por su cadencia, no un gasto confirmado: no se suma al total de arriba ni al punto de equilibrio. Cuando llega la factura real, el real sustituye este renglón.</p>
+        </div>
+        <div>
+          <div class="kpi-value pd-u-ae01fa962b">${{ gastos_panel.total_previsto|floatformat:2|intcomma }}</div>
+          <div class="muted">Previsto (sin confirmar)</div>
+        </div>
+      </div>
+      <div class="table-wrap" role="region" tabindex="0" aria-label="Previsto del mes por sucursal y concepto">
+        <table class="rent-table">
+          <thead><tr><th scope="col">Sucursal</th><th scope="col">Concepto</th><th scope="col" class="num">Previsto mensual</th></tr></thead>
+          <tbody>
+            {% for row in gastos_panel.previstos %}
+            <tr>
+              <td data-label="Sucursal"><strong>{{ row.sucursal_nombre }}</strong></td>
+              <td data-label="Concepto">{{ row.concepto }}<div class="muted">{{ row.familia_display }}</div></td>
+              <td class="num" data-label="Previsto mensual">${{ row.monto_previsto|floatformat:2|intcomma }}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="3" class="muted full-row">Sin contratos recurrentes pendientes de recibo para este periodo.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
   </section>
   {% endif %}
 
