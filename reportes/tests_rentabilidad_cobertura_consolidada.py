@@ -6,14 +6,14 @@ from decimal import Decimal
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from core.models import Sucursal
 from .models import (AreaPresupuesto, CategoriaGasto, CentroCosto,
                      GastoOperativoMensual, GastoRecurrente,
                      GastoRecurrenteVersion, ReglaFuenteRubro, RubroPresupuesto)
 from .services_rentabilidad_gastos import leer_gastos_mensuales
-from .services_rentabilidad_mensual import REQUERIDAS, costos_de_sucursal
+from .services_rentabilidad_mensual import REQUERIDAS, _sucursales_centrales, costos_de_sucursal
 
 
 class CoberturaConsolidadaTests(TestCase):
@@ -111,7 +111,8 @@ class CoberturaConsolidadaTests(TestCase):
                 "sucursal_id": self.tienda_a.pk, "area": "gastos-venta", "familia": familia,
                 "monto_mensual": Decimal("1000.00"), "estado": "COMPLETO", "soporte": {},
             })
-        resultado = {"filas": filas, "pendientes": [], "ciclos_facturacion": []}
+        resultado = {"filas": filas, "pendientes": [], "ciclos_facturacion": [],
+                     "sucursales_centrales": _sucursales_centrales()}
         panel = _build_gastos_panel(resultado, [self.tienda_a.pk, self.cedis.pk])
 
         tienda_total = Decimal("1000.00") * len(REQUERIDAS)
@@ -129,7 +130,10 @@ class CoberturaConsolidadaTests(TestCase):
         self.assertTrue(panel["completo"])  # la cobertura minorista no depende del central
 
     def test_centro_central_no_exige_familias_minoristas(self):
-        resultado = {"filas": [], "pendientes": [], "ciclos_facturacion": []}
+        # El catálogo de centrales viaja como metadato del resultado (el que
+        # entrega `leer_costos_mensuales`); `costos_de_sucursal` no lo consulta.
+        resultado = {"filas": [], "pendientes": [], "ciclos_facturacion": [],
+                     "sucursales_centrales": _sucursales_centrales()}
         central = costos_de_sucursal(resultado, self.cedis.pk)
         self.assertFalse(central["es_comercial"])
         self.assertEqual(central["familias_faltantes"], [])
@@ -137,8 +141,28 @@ class CoberturaConsolidadaTests(TestCase):
         self.assertEqual([p for p in central["pendientes"] if p["origen"] == "COBERTURA"], [])
 
     def test_tienda_sin_fuente_no_pasa_a_completo(self):
-        resultado = {"filas": [], "pendientes": [], "ciclos_facturacion": []}
+        resultado = {"filas": [], "pendientes": [], "ciclos_facturacion": [],
+                     "sucursales_centrales": _sucursales_centrales()}
         tienda = costos_de_sucursal(resultado, self.tienda_a.pk)
         self.assertTrue(tienda["es_comercial"])
         self.assertEqual(set(tienda["familias_faltantes"]), REQUERIDAS)
         self.assertFalse(tienda["completo"])
+
+
+class CostosDeSucursalPurezaTests(SimpleTestCase):
+    """Reproduce el contrato que rompió el CI: consumidores como
+    `services_costeo_etapas.calcular_etapas` llaman a `costos_de_sucursal` con
+    un `resultado` sintético dentro de un `SimpleTestCase` (sin BD). El
+    adaptador debe seguir siendo puro aunque falte el metadato de centrales.
+    """
+
+    def test_sin_metadato_de_centrales_no_consulta_bd_y_es_conservador(self):
+        resultado = {"filas": [], "pendientes": []}  # sin 'sucursales_centrales'
+        resumen = costos_de_sucursal(resultado, 999999)  # sucursal inexistente; no debe tocar BD
+        self.assertTrue(resumen["es_comercial"])
+        self.assertEqual(set(resumen["familias_faltantes"]), REQUERIDAS)
+
+    def test_con_metadato_explicito_respeta_centrales_sin_consultar(self):
+        resultado = {"filas": [], "pendientes": [], "sucursales_centrales": {42}}
+        self.assertFalse(costos_de_sucursal(resultado, 42)["es_comercial"])
+        self.assertTrue(costos_de_sucursal(resultado, 7)["es_comercial"])

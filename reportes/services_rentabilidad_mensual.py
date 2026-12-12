@@ -51,7 +51,10 @@ def _sucursales_centrales():
 
 
 def leer_costos_mensuales(periodo):
-    """Sin efectos laterales; las dos fuentes se consultan una vez por mes."""
+    """Sin efectos laterales; las fuentes y el catálogo de centrales se consultan
+    una sola vez por mes. `costos_de_sucursal` es un adaptador puro: no consulta
+    la base, así que necesita este catálogo ya resuelto en `resultado`.
+    """
     from rentabilidad.services_resultado import leer_resultado_mensual
     gastos = leer_gastos_mensuales(periodo, usar_reparto_consolidado=(periodo.year == 2026 and periodo.month <= 9))
     personal = leer_personal_mensual(periodo)
@@ -61,11 +64,19 @@ def leer_costos_mensuales(periodo):
         "filas": gastos["filas"] + personal["filas"],
         "pendientes": gastos["pendientes"] + personal["pendientes"],
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
+        "sucursales_centrales": _sucursales_centrales(),
     }
 
 
 def costos_de_sucursal(resultado, sucursal_id):
     """Cobertura por sucursal: mide qué se pudo cargar en vez de aprobar o reprobar.
+
+    Adaptador puro: nunca ejecuta una consulta, incluso con un `resultado`
+    sintético (p. ej. en `SimpleTestCase` o consumidores que no pasan por
+    `leer_costos_mensuales`). El catálogo de centrales viaja en
+    `resultado["sucursales_centrales"]`; si el llamador no lo incluye, la
+    sucursal se trata de forma conservadora como comercial (exige las 7
+    familias), que es el comportamiento previo a distinguir centrales.
 
     Un pendiente sin sucursal asignada es un problema del catálogo, no de esta
     sucursal: se informa aparte y no reduce su cobertura.
@@ -78,11 +89,8 @@ def costos_de_sucursal(resultado, sucursal_id):
                            if f["sucursal_id"] is None and f["area"] not in AREAS_EXCLUIDAS]
     ciclos = [c for c in resultado.get("ciclos_facturacion", [])
               if c["sucursal_id"] == sucursal_id and c["area"] not in AREAS_EXCLUIDAS]
-    centrales = resultado.get("_sucursales_centrales")
-    if centrales is None:
-        centrales = _sucursales_centrales()
-        resultado["_sucursales_centrales"] = centrales
-    es_comercial = sucursal_id not in centrales
+    centrales = resultado.get("sucursales_centrales")
+    es_comercial = sucursal_id not in centrales if centrales is not None else True
     # Un centro central no exige las familias minoristas; sólo se mide lo que
     # realmente tiene fuente, sin inventar faltantes de piso de venta.
     requeridas = REQUERIDAS if es_comercial else set()
