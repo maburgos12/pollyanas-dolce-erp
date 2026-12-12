@@ -456,9 +456,8 @@ class EmparejamientoIvaIntegracionTests(TestCase):
         self.assertEqual(Decimal(ref['importe_sin_asignar']['iva']), Decimal('1.60'))
         self.assertEqual(Decimal(ref['iva_separado']), Decimal('0.80'))
 
-    def test_iva_distinto_bloquea_control_global_antes_del_pairing(self):
-        """Caso 3: cambiar IVA a 1.61 bloquea control global."""
-        from reportes.services_fuentes_nativas import CoberturaIncompletaFuente
+    def test_iva_distinto_permanece_sin_pareja_y_diferencia_fiscal_visible(self):
+        """El criterio parcial no rellena ni empareja un IVA cuyo monto contradice la prueba."""
 
         # Base con metadata para emparejamiento (monto 10 sin cambiar)
         self.movimientos[4].descripcion = 'COMISION PAQUETE CUENTA | $1.60 IVA COMISION | Recibo #123456789'
@@ -479,8 +478,13 @@ class EmparejamientoIvaIntegracionTests(TestCase):
 
         self.contrato['filtros']['grupo'] = 'CENTRAL'
         from reportes.services_fuentes_nativas import leer_corte_contrato
-        with self.assertRaises(CoberturaIncompletaFuente):
-            leer_corte_contrato(self.linea, self.contrato)
+        monto, ref = leer_corte_contrato(self.linea, self.contrato)
+        self.assertEqual(monto, Decimal('15'))
+        self.assertNotIn('emparejamientos_iva', ref)
+        self.assertEqual(Decimal(ref['iva_separado']), Decimal('0.80'))
+        self.assertEqual(Decimal(ref['importe_sin_asignar']['iva']), Decimal('1.61'))
+        self.assertEqual(ref['conciliacion_fiscal']['diferencia'], {'base': '0.00', 'iva': '0.01'})
+        self.assertTrue(any('Diferencia fiscal' in p for p in ref['pendientes']))
 
 
 if __name__ == '__main__':
