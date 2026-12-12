@@ -189,10 +189,23 @@ def _build_gastos_panel(resultado, sucursal_ids):
     from core.models import Sucursal
 
     por_categoria = defaultdict(lambda: {"total": Decimal("0"), "registros": 0})
-    por_sucursal, pendientes, globales = [], [], []
+    por_sucursal, pendientes, globales, previstos = [], [], [], []
     total_general, registros_general = Decimal("0"), 0
-    for sucursal in Sucursal.objects.filter(pk__in=sucursal_ids):
+    total_previsto_general = Decimal("0")
+    sucursal_ids = set(sucursal_ids)
+    # Un mes futuro o una sucursal sin ventas/real queda fuera de
+    # `registros_del_mes` y por tanto de `sucursal_ids`; su previsto (contrato
+    # vigente sin recibo) sigue siendo visible aquí sin inventar ventas ni
+    # costos reales: sólo se agrega para la lectura de previstos, no al total,
+    # registros, categorías ni cobertura por sucursal (financieros).
+    ids_con_previsto = {p["sucursal_id"] for p in resultado.get("previstos", []) if p.get("sucursal_id")}
+    for sucursal in Sucursal.objects.filter(pk__in=sucursal_ids | ids_con_previsto):
         resumen = costos_de_sucursal(resultado, sucursal.pk)
+        total_previsto_general += resumen["total_previsto"]
+        for fila in resumen["previstos"]:
+            previstos.append({**fila, "sucursal_nombre": sucursal.nombre})
+        if sucursal.pk not in sucursal_ids:
+            continue
         globales = resumen["pendientes_globales"]
         pendientes.extend(resumen["pendientes"])
         total_general += resumen["total"]
@@ -207,6 +220,7 @@ def _build_gastos_panel(resultado, sucursal_ids):
                 "registros": len(resumen["filas"]), "completo": resumen["completo"],
                 "cobertura_pct": resumen["cobertura_pct"],
                 "faltantes": resumen["familias_faltantes_display"],
+                "previsto": resumen["total_previsto"],
             })
         for fila in resumen["filas"]:
             categoria = por_categoria[fila["familia"]]
@@ -220,6 +234,10 @@ def _build_gastos_panel(resultado, sucursal_ids):
         "por_sucursal": sorted(por_sucursal, key=lambda f: f["total"], reverse=True),
         "pendientes": pendientes + globales,
         "pendientes_globales": globales,
+        # Previsto: contratos vigentes sin real que los sustituya; nunca se
+        # suma al total confirmado ni al punto de equilibrio/utilidad.
+        "previstos": sorted(previstos, key=lambda f: (f["sucursal_nombre"], f["familia"])),
+        "total_previsto": total_previsto_general,
         "cobertura_pct": (
             int(round(sum(f["cobertura_pct"] for f in por_sucursal) / len(por_sucursal)))
             if por_sucursal else 0

@@ -259,15 +259,48 @@ def _ciclos_cfe_intermedios(periodo, reglas):
     return ciclos
 
 
+def _previsto_version(version, reglas, periodo):
+    """Reparte el previsto mensual de un contrato vigente con las reglas reales
+    de SU PROPIO rubro vigentes del mes; si no hay ninguna, el destino único
+    del contrato. Si el reparto es ambiguo o inválido (``_repartir`` lo
+    rechaza), no inventa un destino al 100%: regresa vacío y el contrato
+    queda sólo como pendiente documental, sin previsto asignado.
+
+    El importe es prorrateado por cadencia (monto / periodicidad_meses): una
+    referencia contractual mensual, nunca el recibo real del ciclo.
+
+    ``candidatas`` se restringe al rubro del contrato (no a toda regla con
+    igual categoría/centro): dos contratos distintos pueden compartir
+    categoría y centro compartido sin compartir reparto.
+    """
+    recurrente = version.gasto_recurrente
+    monto_mensual = (version.monto / version.periodicidad_meses).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    historicas = [r for r in reglas if r.rubro_id == recurrente.rubro_id
+                  and _coincide(r, recurrente.centro_costo, recurrente.categoria_gasto_id)]
+    candidatas = _reglas_del_mes(historicas, periodo)
+    if not candidatas:
+        return [(None, Decimal("100"), monto_mensual, recurrente.area.codigo,
+                 recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id)]
+    try:
+        asignaciones, _ = _repartir(monto_mensual, recurrente.centro_costo, candidatas)
+    except ValueError:
+        return []
+    return asignaciones
+
+
 def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_indirectos_produccion=False):
-    """Devuelve filas económicas y pendientes; importes originales siempre intactos.
+    """Devuelve filas económicas, pendientes y previstos; importes originales
+    siempre intactos.
 
     ``filas`` contiene importes sumables COMPLETO/PARCIAL. ``pendientes`` nunca
-    contiene un importe mensual sumable. Las fechas de vencimiento/pago son
-    evidencia, no determinan el devengo. No invoca consolidación ni recálculos.
+    contiene un importe mensual sumable. ``previstos`` tampoco se suma a lo
+    financiero: es la lectura de contratos recurrentes vigentes del mes cuyo
+    destino aún no tiene un real que lo sustituya (ver ``destinos_cubiertos``).
+    Las fechas de vencimiento/pago son evidencia, no determinan el devengo.
+    No invoca consolidación ni recálculos.
     """
     periodo = periodo.replace(day=1)
-    resultado = {"filas": [], "pendientes": []}
+    resultado = {"filas": [], "pendientes": [], "previstos": []}
     reparto_documentado = {}
     if usar_reparto_consolidado:
         # El desglose guardado prueba el reparto del mes, no una vigencia inventada.
@@ -316,6 +349,10 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 .prefetch_related("pagos")]
     vistas_reglas, vistas_versiones, rubros_con_fuente = set(), set(), set()
     destinos_cubiertos = set()
+    # Para previstos: un real PARCIAL (sin soporte acreditado) ya es un
+    # registro de ese destino y sustituye al previsto, aunque no cuente como
+    # "cubierto" para la exigencia documental de ``destinos_cubiertos``.
+    destinos_con_real = set()
     for gasto, obligacion in fuentes:
         periodificacion = _prorrateo_aprobado(gasto, reglas, periodo) if gasto and gasto.es_estimado else None
         if gasto and gasto.es_estimado and not periodificacion:
@@ -479,6 +516,8 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                     "la distribución conserva su carácter estimado y el periodo original del recibo.").strip()
             if regla and salida['estado'] == 'COMPLETO':
                 destinos_cubiertos.add((regla.rubro_id, categoria.pk, area, salida['sucursal_id']))
+            if regla:
+                destinos_con_real.add((regla.rubro_id, categoria.pk, area, salida['sucursal_id']))
             resultado["filas"].append(salida)
             if regla:
                 vistas_reglas.add(regla.pk)
@@ -576,6 +615,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         fila = _fila("REGLA_FUENTE", regla.pk, sucursal_id=_sucursal(regla), area=regla.rubro.area.codigo,
                      familia=familia, concepto=regla.rubro.concepto, inicio=periodo, fin=periodo, regla=regla)
         _pendiente(resultado, fila, "Falta fuente real o recibo del mes para la regla aplicable.")
+    rubros_alce_sin_cargo = resultado.get('rubros_alce_sin_cargo', set())
     for version in versiones:
         recurrente = version.gasto_recurrente
         familia = _familia(recurrente.categoria_gasto, recurrente.rubro)
@@ -590,12 +630,34 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         destino = (recurrente.rubro_id, recurrente.categoria_gasto_id, area_rubro,
                    None if area_rubro == "produccion"
                    else recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id)
-        if destino in destinos_cubiertos:
+        if destino not in destinos_cubiertos:
+            fila = _fila("GASTO_RECURRENTE_VERSION", version.pk, sucursal_id=recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
+                         area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
+                         monto=version.monto, inicio=periodo, fin=periodo)
+            _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
+        # Si el CFDI real del mes (ALCE) ya determinó que esta cuenta no se
+        # facturó/está excluida, el contrato plano anterior de ese rubro no
+        # resucita como previsto: el real ya respondió por ese destino.
+        if recurrente.rubro_id in rubros_alce_sin_cargo:
             continue
-        fila = _fila("GASTO_RECURRENTE_VERSION", version.pk, sucursal_id=recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
-                     area=recurrente.area.codigo, familia=familia, concepto=recurrente.concepto,
-                     monto=version.monto, inicio=periodo, fin=periodo)
-        _pendiente(resultado, fila, "Contrato vigente sin recibo u obligación real que cubra el mes.")
+        # El previsto se evalúa por destino repartido, no por el destino único
+        # del contrato: una factura real puede cubrir una sucursal del reparto
+        # y dejar otra pendiente, y ambas deben seguir siendo visibles. Un real
+        # PARCIAL también sustituye su previsto aunque no cuente como cubierto
+        # para la exigencia documental (``destinos_cubiertos``).
+        for regla, _porcentaje, asignado, area, sucursal_id in _previsto_version(version, reglas, periodo):
+            destino_previsto = (regla.rubro_id if regla else recurrente.rubro_id,
+                                recurrente.categoria_gasto_id, area,
+                                None if area == "produccion" else sucursal_id)
+            if destino_previsto in destinos_con_real:
+                continue
+            resultado["previstos"].append({
+                "origen": "GASTO_RECURRENTE_VERSION", "registro_id": version.pk,
+                "version_recurrente_id": version.pk, "area": area, "sucursal_id": sucursal_id,
+                "familia": familia, "concepto": recurrente.concepto,
+                "monto_previsto": asignado, "vigencia_inicio": version.vigencia_inicio,
+                "vigencia_fin": version.vigencia_fin, "periodicidad_meses": version.periodicidad_meses,
+            })
     if 'rubros_alce_sin_cargo' in resultado:
         resultado['rubros_alce_sin_cargo'] = sorted(resultado['rubros_alce_sin_cargo'])
     return resultado
