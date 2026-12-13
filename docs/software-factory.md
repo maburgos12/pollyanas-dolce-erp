@@ -99,6 +99,52 @@ o verificaciones simultáneos entre ellas. No coordina otros repositorios ni
 operadores que ejecuten el deploy fuera de la fábrica. Entre pasos se revalida la
 versión real; el lock no es un permiso para publicar una revisión distinta.
 
+## Admisión de un operador supervisado explícito
+
+Para una publicación con contención operativa, `run --stage deploy` admite
+`--admission-timeout SEGUNDOS` (1–3600). Sólo aplica a entrega `production` y
+requiere los mismos gates, revisión integrada y presupuesto de intentos vigente.
+No habilita una revisión que ya agotó sus tres fallos. Los intentos anteriores
+se conservan: no se reescriben ni se convierten en esperas retrospectivamente.
+
+El comando debe ser un operador **revisado y autorizado para esa revisión** que
+implemente `scripts/task_factory_admission.py`. No sirve un comando de despliegue
+directo. Factory mantiene sus dos candados, inicia una sola instancia y envía
+`ADMIT` con tarea, HEAD, release y desafío único. Antes de responder `READY`, el
+operador obtiene los candados nativos y la sesión Point, ejecuta el preflight del
+Supervisor y coteja autorización, CI, base física, revisión e identidades reales.
+Retiene esos mismos descriptores y sesión hasta terminar; observar disponibilidad
+y abrir otra conexión para publicar no cumple el contrato.
+
+Las esperas y rechazos anteriores a `READY` quedan en `admissions`, con comando,
+binding y log privado por hash, separados de los eventos `deploy`. El helper
+`serve(admit, validate, reader, writer)` espera sólo contención conocida mediante
+`AdmissionBusy`, dentro de un plazo; el contexto `admit` debe cerrar y recoger cada
+adquisición fallida antes de otro intento. Errores desconocidos y ausencia de RPC
+nativo se rechazan sin señales. Un estado de espera no acredita publicación.
+
+Después de `READY`, Factory revalida propietario, HEAD limpio, integración y CI
+live. Registra durablemente el inicio de `deploy` **antes** de enviar `GO` ligado
+al mismo binding. El operador revalida el contexto tras `GO` y usa el callback del
+Supervisor, que conserva la captura y comprobación nativa inmediatamente anterior
+a `STOP_INTENT`, preservación y despliegue oficial. Puede aparecer trabajo nuevo
+entre ambas comprobaciones: se conserva HOLD, no se fuerza el reinicio.
+
+El stdout es exclusivamente JSON de protocolo hasta `GO`; diagnósticos por stderr.
+El protocolo funciona a través de pipes SSH, sin archivos READY/GO reutilizables.
+Una pérdida tras GO cuenta como intento fallido/incierto y exige conciliación:
+no hay repetición automática. El plazo `--timeout` después de GO es una alarma;
+Factory conserva su supervisión y candados mientras el operador siga vivo, sin
+enviar KILL al transporte ni a los servicios. Antes de GO, EOF pide deshacer la
+admisión; un transporte que no termina se recoge y exige comprobar en el servidor
+la liberación efectiva antes de otra publicación.
+
+Esto agrega el contrato de coordinación local, no instala un operador en el VPS,
+no amplía el perfil automático del publicador ni autoriza merge/publicación. El
+operador explícito concreto debe revisarse con las bases Git y física correctas y
+los recibos auténticos. Los tests usan procesos, pipes, flock y Supervisor reales
+con adaptadores sintéticos; no equivalen a una publicación ni a Point productivo.
+
 ## Recursos y cierre
 
 Registrar proyecto Compose, contenedores, volúmenes, puertos y propietario antes
