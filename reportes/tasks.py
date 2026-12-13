@@ -284,11 +284,19 @@ def task_consolidar_presupuesto_real(self, periodo: str | None = None):
     porque solo se refrescaba el mes corriente). Re-consolidar meses
     pasados es seguro: nunca pisa capturas MANUAL y el namespace AUTO
     solo se re-escribe con datos de su misma fuente.
+
+    Antes de consolidar cada mes, materializa las obligaciones de RENTA con
+    opt-in explícito del rubro (ver services_recurrentes_automaticos); el
+    resultado por contrato viaja en 'recurrentes_renta', sin alterar las
+    claves existentes del resumen de consolidación.
     """
+    from django.utils import timezone
+
     from reportes.services_presupuesto_real import PresupuestoRealConsolidacionService
+    from reportes.services_recurrentes_automaticos import materializar_contratos_renta_automaticos
 
     service = PresupuestoRealConsolidacionService()
-    hoy = date.today()
+    hoy = timezone.localdate()
     if periodo:
         year, month = periodo.split("-")
         periodos = [date(int(year), int(month), 1)]
@@ -300,7 +308,13 @@ def task_consolidar_presupuesto_real(self, periodo: str | None = None):
             periodos.append(mes)
 
     try:
-        return [service.consolidar(periodo=p).as_dict() for p in periodos]
+        resultados = []
+        for p in periodos:
+            recurrentes = materializar_contratos_renta_automaticos(p)
+            resumen = service.consolidar(periodo=p).as_dict()
+            resumen["recurrentes_renta"] = recurrentes["resultados"]
+            resultados.append(resumen)
+        return resultados
     except Exception as exc:
         raise self.retry(exc=exc)
 
