@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% load static branch_labels %}
+{% block title %}Sucursales de inventario · Capital Humano{% endblock %}
+{% block page_title %}Sucursales de inventario{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'inventario/conteos.css' %}">{% endblock %}
+{% block content %}
+<div class="conteos-page">
+  <a class="count-back" href="{% url 'rrhh:rrhh_usuarios_sucursal' %}">← Usuarios de sucursal</a>
+  <header class="conteos-heading"><div><h1>Sucursales de inventario</h1>
+    <p>{{ target_user.get_full_name|default:target_user.username }} · {{ target_user.username }}</p>
+  </div></header>
+  <p><strong>Sucursal operativa principal:</strong> {{ principal|branch_label|default:"Sin sucursal" }}.</p>
+  <p class="count-note" id="inventario-access-help">La sucursal principal siempre está disponible para inventarios. Activa comodín y marca las sucursales adicionales donde puede capturar. Estos accesos no cambian su adscripción ni permiten revisar o aceptar conteos.</p>
+  <form id="inventario-access-form" method="post" action="{% url 'rrhh:usuario_inventarios' target_user.pk %}" data-async-action aria-describedby="inventario-access-help">
+    {% csrf_token %}
+    {% if form.errors %}<div role="alert" class="count-draft-warning">{{ form.errors }}</div>{% endif %}
+    <label class="count-catalog-toggle">{{ form.comodin }} <span>{{ form.comodin.label }}</span></label>
+    <fieldset><legend>{{ form.sucursales.label }}</legend>{{ form.sucursales }}</fieldset>
+    <p class="count-note">Para retirar las coberturas, desmarca Comodín y guarda. La app comprobará los permisos vigentes al abrir y guardar cada conteo.</p>
+    <button class="count-button" type="submit">Guardar sucursales de inventario</button>
+  </form>
+</div>
+{% endblock %}

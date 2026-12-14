@@ -300,3 +300,13 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Alcance autorizado**: al cambiar sucursal definitiva en ficha o Asignación de personal, sincronizar perfil operativo vinculado; conservar cobertura temporal cuando no cambia adscripción. Sin cambios históricos, modelos, permisos ni migraciones.
 - **Estado**: en curso; pruebas PostgreSQL16 propias y revisión. Ninguna petición a otros agentes. Publicación requiere gates vigentes y autorización aplicable.
 - **Recursos**: contenedor tmpfs propio `erp-rrhh-sucursal-app-sync-20261214-db`, puerto56134, dueño codex-rrhh; recibos externos en `~/.codex/task-artifacts/rrhh-sucursal-app-sync-20261214`; revisión2026-12-15.
+
+### 2026-12-14 · Comodines de inventarios · America/Mazatlan
+- **Responsable**: codex-rrhh; tarea `rrhh-comodines-inventario-20261214`, rama `codex/rrhh-comodines-inventario`.
+- **Reserva**: `rrhh/views_html.py`, `rrhh/urls.py`, `rrhh/forms_conteos_access.py`, `rrhh/templates/rrhh/usuarios_sucursal.html`, `rrhh/templates/rrhh/usuario_inventarios.html`, `rrhh/tests_comodines_inventario.py`, `inventario/conteos_access.py`, `inventario/views_conteos.py`, `inventario/services_conteos.py`, `inventario/tests_comodines.py`, `templates/inventario/conteos/lista.html`, `templates/inventario/conteos/preparar.html`, `templates/inventario/conteos/_sucursal_selector.html`, `operacion/services.py`, `static/operacion/sw.js`, `core/navigation.py`, documentación de fuentes y cobertura UX.
+- **Autorización**: Mauricio solicita implementar, configurar Guadalupe Ramos para Matriz/Glorias/Payán/Colosio/Nío y verificar en producción. Reutilizar AccesoConteoSucursal; sólo captura, sin revisión central ni cambios de adscripción.
+- **Estado**: en curso; ninguna petición a otros agentes. Pruebas, revisión, CI y publicación oficial antes de configuración productiva.
+- **Recursos**: PG16 tmpfs propio `erp-rrhh-comodines-inventario-20261214-db`, puerto56136; dueño codex-rrhh, revisión2026-12-15; evidencia externa `~/.codex/task-artifacts/rrhh-comodines-inventario-20261214`.
+- **Continuidad propia**: reserva `rrhh-sucursal-app-sync-20261214` anterior resuelta: PR1936 publicado, consumidor verificado y tarea cerrada; sus recursos locales retirados según recibo privado.
+- **Consumidores reservados adicionales**: `core/tests.py`, `operacion/tests.py`, `operacion/tests_higiene.py` (expectativas de navegación/caché), `static/inventario/conteos.css` (controles nativos), `docs/ux/action-context-coverage.md` y `docs/data-reuse/comodines-inventarios.md`.
+- **Contrato de sesión actualizado**: reserva `inventario/tests_conteos_sesion.py`; sustituye la restricción anterior a una sola sucursal por cobertura explícita vigente y revocación comprobada.

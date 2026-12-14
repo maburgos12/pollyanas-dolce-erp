@@ -4,7 +4,10 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.db import transaction
+from django.views.decorators.http import require_http_methods
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
 from core.branch_catalog import display_branch_name
@@ -12,6 +15,59 @@ from core.access import can_manage_rrhh, can_view_rrhh
 from core.models import Sucursal, UserProfile
 from rrhh.models import Empleado
 from rrhh.services_catalogos import etiquetas_puestos, funciones_operativas_catalogo, puesto_presentacion
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def usuario_inventarios(request, user_id):
+    from django.core.exceptions import PermissionDenied
+    from core.audit import log_event
+    from inventario.models_conteos import AccesoConteoSucursal
+    from .forms_conteos_access import SucursalesInventarioForm
+
+    if not can_manage_rrhh(request.user):
+        raise PermissionDenied
+    User = get_user_model()
+    with transaction.atomic():
+        # Serializa modificaciones de las coberturas de esta misma persona.
+        target = get_object_or_404(User.objects.select_for_update(), pk=user_id, is_active=True)
+        principal_id = UserProfile.objects.filter(user=target).values_list("sucursal_id", flat=True).first()
+        grants = AccesoConteoSucursal.objects.filter(user=target)
+        selected = list(grants.filter(activo=True, capturar=True).exclude(sucursal_id=principal_id)
+                        .values_list("sucursal_id", flat=True))
+        form = SucursalesInventarioForm(
+            request.POST if request.method == "POST" else None,
+            principal_id=principal_id, initial={"comodin": bool(selected), "sucursales": selected},
+        )
+        if request.method == "POST" and form.is_valid():
+            before = list(grants.values("sucursal_id", "activo", "capturar", "revisar"))
+            chosen = set(form.cleaned_data["sucursales"].values_list("pk", flat=True)) if form.cleaned_data["comodin"] else set()
+            for grant in grants.select_for_update():
+                if grant.sucursal_id not in chosen and grant.capturar:
+                    grant.capturar = False
+                    # Conserva permisos de revisión previos, independientes de captura.
+                    grant.activo = grant.activo and grant.revisar
+                    grant.save(update_fields=["capturar", "activo"])
+            for branch_id in sorted(chosen):
+                AccesoConteoSucursal.objects.update_or_create(
+                    user=target, sucursal_id=branch_id, defaults={"activo": True, "capturar": True},
+                )
+            log_event(request.user, "UPDATE", "inventario.AccesoConteoSucursal", str(target.pk), {
+                "source": "rrhh.usuario_inventarios", "username": target.username,
+                "before": before,
+                "after": list(grants.values("sucursal_id", "activo", "capturar", "revisar")),
+            })
+            if request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in request.headers.get("Accept", ""):
+                return JsonResponse({"ok": True, "toast": {"type": "success", "message": "Sucursales de inventario guardadas."}})
+            messages.success(request, "Sucursales de inventario guardadas.")
+            return redirect(request.path + "#inventario-access-form")
+    if request.method == "POST" and (request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in request.headers.get("Accept", "")):
+        return JsonResponse({"ok": False, "toast": {"type": "error", "message": " ".join(str(error) for errors in form.errors.values() for error in errors), "persistent": True}}, status=400)
+    return render(request, "rrhh/usuario_inventarios.html", {
+        "target_user": target, "principal": Sucursal.objects.filter(pk=principal_id).first(),
+        "form": form,
+    }, status=400 if request.method == "POST" else 200)
 
 
 @login_required

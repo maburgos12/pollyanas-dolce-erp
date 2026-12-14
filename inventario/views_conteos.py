@@ -25,7 +25,7 @@ from openpyxl import Workbook
 
 from maestros.models import Insumo
 from pos_bridge.models import PointProduct
-from .conteos_access import conteos_visibles, puede_capturar, puede_coordinar, puede_revisar, sucursal_app
+from .conteos_access import conteos_visibles, puede_capturar, puede_coordinar, puede_revisar, sucursal_app, sucursales_app
 from .forms_conteos import PrepararConteoForm, PrepararMiConteoForm
 from .models_conteos import LecturaConteoSucursal
 from .services_conteos import ConteoConflict, ejecutar_accion, lecturas_efectivas, preparar_conteo
@@ -58,9 +58,22 @@ def _renew_capture_session(request):
 def _visible(request):
     qs = conteos_visibles(request.user)
     if _namespace(request) == 'operacion:conteos_app':
-        assigned = sucursal_app(request.user)
-        return qs.filter(sucursal=assigned) if assigned else qs.none()
+        return qs.filter(sucursal__in=sucursales_app(request.user))
     return qs
+
+
+def _sucursal_elegida(request):
+    """Selección explícita por petición; nunca cambia el perfil ni otra pestaña."""
+    allowed = sucursales_app(request.user)
+    raw = request.POST.get('sucursal_inventario') if request.method == 'POST' else request.GET.get('sucursal')
+    if raw not in (None, ''):
+        if not str(raw).isascii() or not str(raw).isdigit() or len(str(raw)) > 19 or int(raw) > 9_223_372_036_854_775_807:
+            raise PermissionDenied('Selecciona una sucursal autorizada para inventarios.')
+        branch = allowed.filter(pk=int(raw)).first()
+        if branch is None:
+            raise PermissionDenied('Ya no tienes acceso a esta sucursal de inventario.')
+        return branch
+    return sucursal_app(request.user) or allowed.first()
 
 
 def _count(request, pk):
@@ -133,7 +146,7 @@ def _context(request, count, *, ack='', ack_version=None):
             'capturados':captured,'pendientes':len(readings)-captured,'total':len(readings),'total_productos':total_productos,'total_insumos':total_insumos,
             'avance':round(captured*100/len(readings)) if readings else 0,
             'request_id':str(uuid4()),'action_ids':{key:str(uuid4()) for key in ('start','reference','recount','accept','verify','evidence','cancel')},'ack':ack,'ack_version':ack_version,
-            'lista_url':_url(request,'lista'),'accion_url':_url(request,'accion',count.pk)+('?capturar=1' if review_recount and capture_requested else ''),
+            'lista_url':_url(request,'lista')+(f'?sucursal={count.sucursal_id}' if _namespace(request) == 'operacion:conteos_app' else ''),'accion_url':_url(request,'accion',count.pk)+('?capturar=1' if review_recount and capture_requested else ''),
             'detalle_url':_url(request,'detalle',count.pk),'reanudar_url':_capture_return_url(request,count.pk),'export_url':_url(request,'exportar',count.pk),
             'catalogo_url':_url(request,'catalogo',count.pk),
             'diagnostico_url':_url(request,'diagnostico',count.pk),
@@ -153,17 +166,22 @@ def _evidence_links(request,count,editable):
 @require_GET
 def lista(request):
     qs = _visible(request).select_related('sucursal','responsable')
+    es_app = _namespace(request) == 'operacion:conteos_app'
+    assigned = _sucursal_elegida(request) if es_app else None
     branch = request.GET.get('sucursal','')
     state = request.GET.get('estado','')
-    if branch.isdigit(): qs = qs.filter(sucursal_id=branch)
+    if es_app:
+        qs = qs.filter(sucursal=assigned) if assigned else qs.none()
+        branch = str(assigned.pk) if assigned else ''
+    elif branch.isdigit(): qs = qs.filter(sucursal_id=branch)
     if state in ('CAPTURA','RECONTEO','ENVIADO','ACEPTADO','CANCELADO'): qs = qs.filter(estado=state)
     from django.core.paginator import Paginator
     page = Paginator(qs,30).get_page(request.GET.get('page'))
     return render(request,'inventario/conteos/lista.html',{'base_template':_base(request),'page':page,
         'rows':[{'conteo':c,'url':_url(request,'detalle',c.pk)} for c in page],
-        'es_app':_namespace(request) == 'operacion:conteos_app',
-        'sucursal_asignada':sucursal_app(request.user), 'puede_coordinar':puede_coordinar(request.user),
-        'puede_preparar':bool(sucursal_app(request.user)) if _namespace(request) == 'operacion:conteos_app' else puede_coordinar(request.user),'preparar_url':_url(request,'preparar'),
+        'es_app':es_app, 'sucursales_autorizadas':sucursales_app(request.user) if es_app else [],
+        'sucursal_asignada':assigned if es_app else sucursal_app(request.user), 'puede_coordinar':puede_coordinar(request.user),
+        'puede_preparar':bool(assigned) if es_app else puede_coordinar(request.user),'preparar_url':_url(request,'preparar')+(f'?sucursal={assigned.pk}' if es_app and assigned else ''),
         'estado':state,'sucursal':branch})
 
 
@@ -330,7 +348,12 @@ def catalogo(request, pk):
 @never_cache
 def preparar(request):
     es_app = _namespace(request) == 'operacion:conteos_app'
-    assigned = sucursal_app(request.user) if es_app else None
+    try:
+        assigned = _sucursal_elegida(request) if es_app else None
+    except PermissionDenied as exc:
+        if _async(request):
+            return JsonResponse({'ok':False,'toast':{'type':'error','message':str(exc),'persistent':True}},status=403)
+        raise
     if es_app:
         if assigned is None:
             if _async(request):
@@ -381,7 +404,7 @@ def preparar(request):
             row['selected'] = row['key'] in request.POST.getlist('articulos')
         if _async(request):
             return JsonResponse({'ok':False,'toast':{'type':'error','message':' '.join(str(e) for errors in form.errors.values() for e in errors),'persistent':True}},status=400)
-    return render(request,'inventario/conteos/preparar.html',{'base_template':_base(request),'es_app':es_app,'sucursal_asignada':assigned,'catalogo_sucursal':catalog_branch,'form':form,'catalogo':catalog,'tipo':tipo,'q':query,'lista_url':_url(request,'lista')})
+    return render(request,'inventario/conteos/preparar.html',{'base_template':_base(request),'es_app':es_app,'sucursal_asignada':assigned,'sucursales_autorizadas':sucursales_app(request.user) if es_app else [],'catalogo_sucursal':catalog_branch,'form':form,'catalogo':catalog,'tipo':tipo,'q':query,'lista_url':_url(request,'lista')+(f'?sucursal={assigned.pk}' if es_app and assigned else '')})
 
 
 @login_required

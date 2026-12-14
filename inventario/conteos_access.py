@@ -46,3 +46,17 @@ def sucursal_app(user):
     profile = UserProfile.objects.select_related('sucursal').filter(user=user).first()
     branch = profile.sucursal if profile else None
     return branch if branch and branch.esta_operativa() else None
+
+
+def sucursales_app(user):
+    """Alcance de captura: sucursal operativa principal y coberturas explícitas."""
+    from core.models import Sucursal
+    if not _activo(user):
+        return Sucursal.objects.none()
+    profile = UserProfile.objects.filter(user=user).values('sucursal_id')
+    grants = AccesoConteoSucursal.objects.filter(
+        user=user, activo=True, capturar=True,
+    ).values('sucursal_id')
+    return Sucursal.objects.filter(sucursales_operativas_q()).filter(
+        Q(pk__in=profile) | Q(pk__in=grants),
+    ).order_by('nombre', 'pk')
