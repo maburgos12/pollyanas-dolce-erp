@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 from core.access import can_manage_rrhh, can_view_rrhh
 from core.audit import log_event
 from core.branch_catalog import resolver_sucursal_por_texto
-from core.models import Sucursal
+from core.models import Sucursal, UserProfile
 from rrhh.models import CatalogoFuncionOperativa, Empleado, NominaLinea, NominaPeriodo
 
 from .rrhh_serializers import (
@@ -141,11 +141,14 @@ class RRHHEmpleadosSinAsignarView(_RRHHBaseView):
 
 
 class RRHHEmpleadoAsignarSucursalView(_RRHHBaseView):
+    @transaction.atomic
     def patch(self, request, empleado_id: int):
         if not can_manage_rrhh(request.user):
             return Response({"detail": "No tienes permisos para editar RRHH."}, status=status.HTTP_403_FORBIDDEN)
 
-        empleado = get_object_or_404(Empleado, pk=empleado_id, activo=True)
+        empleado = get_object_or_404(Empleado.objects.select_for_update(), pk=empleado_id, activo=True)
+        sucursal_anterior = empleado.sucursal_ref or resolver_sucursal_por_texto(empleado.sucursal)
+        sucursal_anterior_id = sucursal_anterior.pk if sucursal_anterior else None
         sucursal_nombre = (request.data.get("sucursal") or "").strip()
         sucursal_id = request.data.get("sucursal_id")
         area_detalle = (request.data.get("area_detalle") or "").strip().upper()
@@ -205,6 +208,12 @@ class RRHHEmpleadoAsignarSucursalView(_RRHHBaseView):
 
         with transaction.atomic():
             empleado.save(update_fields=update_fields)
+            if ("sucursal_ref" in update_fields and empleado.usuario_erp_id
+                    and empleado.sucursal_ref_id != sucursal_anterior_id):
+                UserProfile.objects.update_or_create(
+                    user_id=empleado.usuario_erp_id,
+                    defaults={"sucursal_id": empleado.sucursal_ref_id},
+                )
             if area_detalle:
                 from rrhh.services_bonos import sincronizar_bonos_operativos_periodo_actual
                 sincronizar_bonos_operativos_periodo_actual(empleado)

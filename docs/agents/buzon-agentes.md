@@ -293,3 +293,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Dependencias**: base `0548a4ee266cb653de5926a7f626d0fe18f7dce1`; no solicita cambios a otras tareas. Las capturas documentales CFE son operaciones separadas con evidencia original y no condicionan este código. Publicar después de revisión, CI vigente y compuertas oficiales; activar sólo contratos cotejados, con auditoría, después de verificar el código servido.
 - **Recursos**: PostgreSQL16 exclusivo `erp-noviembre-automatico-20261212`, puerto56119, tmpfs sintético; recibos privados `ENLACES-AMPLIACION-M4-11DIC/NOVIEMBRE-AUTOMATICO-12DIC`. No reutilizar ni retirar entornos ajenos.
 - **Estado**: abierto; 199 pruebas afectadas aprobadas, pendiente revisión final, CI, publicación, activación verificada y cierre de recursos. Este asiento no declara noviembre cerrado.
+
+### 2026-12-14 · Sincronizar traslado definitivo con app · America/Mazatlan
+- **Responsable**: codex-rrhh, tarea `rrhh-sucursal-app-sync-20261214`, rama `codex/rrhh-sucursal-app-sync`.
+- **Reserva**: `rrhh/views.py`, `rrhh/templates/rrhh/empleados.html`, `api/rrhh_views.py`, `rrhh/tests_sucursal_app_sync.py`.
+- **Alcance autorizado**: al cambiar sucursal definitiva en ficha o Asignación de personal, sincronizar perfil operativo vinculado; conservar cobertura temporal cuando no cambia adscripción. Sin cambios históricos, modelos, permisos ni migraciones.
+- **Estado**: en curso; pruebas PostgreSQL16 propias y revisión. Ninguna petición a otros agentes. Publicación requiere gates vigentes y autorización aplicable.
+- **Recursos**: contenedor tmpfs propio `erp-rrhh-sucursal-app-sync-20261214-db`, puerto56134, dueño codex-rrhh; recibos externos en `~/.codex/task-artifacts/rrhh-sucursal-app-sync-20261214`; revisión2026-12-15.
