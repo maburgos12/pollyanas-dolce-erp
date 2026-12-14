@@ -138,8 +138,21 @@ class BranchCountCatalogTests(TestCase):
         PointDailySale.objects.create(branch=point,product=self.seasonal,sale_date=timezone.localdate(),quantity=1)
         self.client.force_login(self.operator)
         response=self.client.get(reverse('operacion:conteos_app:preparar'),{'sucursal':other.pk})
-        self.assertNotContains(response,self.seasonal.name)
+        self.assertEqual(response.status_code,403)
+        self.assertNotContains(response,self.seasonal.name,status_code=403)
+        response=self.client.get(reverse('operacion:conteos_app:preparar'))
         self.assertEqual(response.context['catalogo_sucursal'],self.branch)
+
+    def test_comodin_loads_catalog_from_authorized_coverage(self):
+        from inventario.models_conteos import AccesoConteoSucursal
+        other=Sucursal.objects.create(codigo='COVER',nombre='Cobertura')
+        point=PointBranch.objects.create(external_id='coverage',name='Cobertura',erp_branch=other)
+        PointDailySale.objects.create(branch=point,product=self.seasonal,sale_date=timezone.localdate(),quantity=1)
+        AccesoConteoSucursal.objects.create(user=self.operator,sucursal=other,capturar=True)
+        self.client.force_login(self.operator)
+        response=self.client.get(reverse('operacion:conteos_app:preparar'),{'sucursal':other.pk})
+        self.assertContains(response,self.seasonal.name)
+        self.assertEqual(response.context['catalogo_sucursal'],other)
 
     def test_finished_product_is_not_hidden_by_raw_material_code_collision(self):
         from maestros.models import Insumo
