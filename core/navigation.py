@@ -338,6 +338,7 @@ NAV_GROUPS = [
             ("rrhh", "organizacion", "Organización", "/rrhh/organizacion/", ["/rrhh/organizacion/"]),
             ("rrhh", "catalogos", "Catálogos", "/rrhh/catalogos/", ["/rrhh/catalogos/"]),
             ("rrhh", "empleados", "Empleados", "/rrhh/empleados/", ["/rrhh/empleados/"]),
+            ("rrhh", "empleados", "Usuarios de sucursal", "/rrhh/usuarios-sucursal/", ["/rrhh/usuarios-sucursal/"]),
             ("rrhh", "empleados", "Gafetes", "/rrhh/gafetes/", ["/rrhh/gafetes/"]),
             ("rrhh", "cumpleanos", "Cumpleaños", "/rrhh/cumpleanos/", ["/rrhh/cumpleanos/"]),
             ("rrhh", "clima", "Clima laboral", "/rrhh/clima/", ["/rrhh/clima/"]),

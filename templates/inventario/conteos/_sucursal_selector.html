@@ -1,0 +1,10 @@
+{% if es_app and sucursales_autorizadas|length > 1 %}
+<form method="get" class="conteos-filters" aria-label="Elegir sucursal de inventario">
+  <label for="sucursal-inventario">Sucursal del inventario
+    <select id="sucursal-inventario" name="sucursal">
+      {% for branch in sucursales_autorizadas %}<option value="{{ branch.pk }}" {% if branch.pk == sucursal_asignada.pk %}selected{% endif %}>{{ branch.nombre }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="count-button secondary">Cambiar sucursal</button>
+</form>
+{% endif %}

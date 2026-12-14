@@ -403,6 +403,7 @@ class NavigationActiveStateTests(TestCase):
                 "Organización",
                 "Catálogos",
                 "Empleados",
+                "Usuarios de sucursal",
                 "Gafetes",
                 "Clima laboral",
                 "Permisos",
