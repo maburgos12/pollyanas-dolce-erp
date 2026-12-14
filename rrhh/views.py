@@ -31,7 +31,7 @@ from core.access import can_manage_rrhh, can_view_rrhh, can_view_submodule
 from core.branch_catalog import resolver_sucursal_por_texto
 from core.audit import log_event
 from core.notificaciones import notificar_permiso_solicitado
-from core.models import Sucursal
+from core.models import Sucursal, UserProfile
 
 from .models import (
     AplicacionGoceVacaciones,
@@ -416,6 +416,11 @@ def _logistica_tipo_explicitado(post_data) -> bool:
 
 
 def _sucursal_logistica_desde_post(request, empleado: Empleado):
+    # El perfil ya fue guardado por asegurar_identidad_operativa_empleado.
+    # No reutilizar el selector anterior después de un traslado definitivo.
+    profile = UserProfile.objects.select_related("sucursal").filter(user_id=empleado.usuario_erp_id).first()
+    if profile:
+        return profile.sucursal
     sucursal_app_id = _safe_int(request.POST.get("sucursal_app_id"))
     if sucursal_app_id:
         return Sucursal.objects.filter(pk=sucursal_app_id, activa=True).first()
@@ -1621,7 +1626,10 @@ def empleados(request):
                 empleado.activo = request.POST.get("activo") == "on"
                 try:
                     with transaction.atomic():
-                        Empleado.objects.select_for_update().get(pk=empleado.pk)
+                        vigente = Empleado.objects.select_for_update().get(pk=empleado.pk)
+                        sucursal_anterior_id = _sucursal_form_id(
+                            sucursal_ref_id=vigente.sucursal_ref_id, sucursal_texto=vigente.sucursal,
+                        )
                         try:
                             empleado.usuario_erp = _resolver_usuario_erp_desde_post(request, empleado)
                         except ValidationError as exc:
@@ -1631,10 +1639,16 @@ def empleados(request):
                         aplicar_jornada_desde_post(
                             empleado=empleado, post=request.POST, actor=request.user,
                         )
-                        sucursal_app_id = (request.POST.get("sucursal_app_id") or "").strip()
+                        sucursal_app_id = _safe_int(request.POST.get("sucursal_app_id"))
+                        if str(empleado.sucursal_ref_id or "") != sucursal_anterior_id:
+                            sucursal_app_id = empleado.sucursal_ref_id
+                        elif "sucursal_app_id" not in request.POST and empleado.usuario_erp_id:
+                            sucursal_app_id = UserProfile.objects.filter(
+                                user_id=empleado.usuario_erp_id,
+                            ).values_list("sucursal_id", flat=True).first()
                         asegurar_identidad_operativa_empleado(
                             empleado,
-                            sucursal_app_id=_safe_int(sucursal_app_id),
+                            sucursal_app_id=sucursal_app_id,
                         )
                         _sincronizar_logistica_desde_post(request, empleado)
                         sincronizar_esquemas_bono(empleado, request.POST, organizacion)
