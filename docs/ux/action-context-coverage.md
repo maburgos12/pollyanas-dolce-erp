@@ -152,3 +152,11 @@ Límites: esta entrada no acredita despliegue, ejecución mensual real, cobertur
 ### Orquestación · Point y Excel bajo demanda (9 de diciembre de 2026)
 
 `/orquestacion/point-excel/` registra un UUID por intento con `data-async-action`, toast global y bloqueo exclusivo del botón enviado. Error async conserva período/UUID y permite reintentar sin otro trabajo; fallback HTML conserva ambos. Éxito vuelve a `#point-excel-jobs` con el mismo UUID. GET sólo consulta recibos saneados, sin llamar Point ni encolar. Pruebas: `orquestacion.tests_point_excel_jobs`; navegador real y publicación pendientes hasta aceptación del coordinador. Modern Web Guidance forms: etiquetas visibles, formulario POST/CSRF, botón nativo y resultado textual accesible, sin JS específico.
+
+### Capital Humano · Comodines de inventarios (14 diciembre 2026)
+
+`/rrhh/usuarios-sucursal/<usuario>/inventarios/` administra únicamente permisos explícitos de captura. POST/CSRF con `data-async-action`, toast global, conservación de selecciones ante error y retorno HTML al mismo formulario por ancla. No hay guardado al marcar casillas. Las sucursales se eligen mediante controles nativos y etiquetas con área táctil de44px. La app selecciona sucursal por petición explícita, sin cambiar perfil ni otras pestañas; el servidor revalida coberturas en lista, detalle, preparación y guardado. Pruebas/navegador/publicación se acreditan en el recibo de `rrhh-comodines-inventario-20261214`; esta nota no los da por realizados. Modern Web Guidance: formularios semánticos, agrupación y controles nativos con fallback sin JavaScript.
+
+### Capital Humano · Horarios del personal
+
+La consulta semanal filtra por sucursal, área, nombre o código. La edición individual conserva el contexto de consulta y vuelve a la sección de jornada. El POST con CSRF comparte el guardado entre HTML y `data-async-action`. La respuesta asíncrona usa el toast global, conserva la captura ante error y bloquea el botón durante el envío. La vigencia esperada detecta cambios de otra sesión y un reintento idéntico se reconoce como guardado.

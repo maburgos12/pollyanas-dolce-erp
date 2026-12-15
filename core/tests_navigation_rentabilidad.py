@@ -16,13 +16,13 @@ class NavegacionRentabilidadTests(SimpleTestCase):
                           {'url': '/reportes/presupuesto-vs-real/', 'submodule': 'presupuesto_vs_real'}])
         return items
 
-    def test_cinco_secciones_en_orden_mismo_mes_y_version(self):
+    def test_cuatro_secciones_en_orden_mismo_mes_y_version(self):
         items = self.items()
         _secciones_rentabilidad(items, '/reportes/presupuesto-vs-real/?year=2027&month=2&version=ORIGINAL')
         self.assertEqual(len(items), 1)
         children = items[0]['children']
         self.assertEqual([c['label'] for c in children], ['Resumen', 'Resultados', 'Presupuesto vs. real',
-                                                        'Precios y escenarios', 'Cierre y auditoría'])
+                                                        'Cierre y auditoría'])
         self.assertEqual([c['label'] for c in children if c['active']], ['Presupuesto vs. real'])
         for child in children:
             params = parse_qs(urlsplit(child['url']).query)
@@ -34,7 +34,7 @@ class NavegacionRentabilidadTests(SimpleTestCase):
         items = self.items(reportes=False)
         _secciones_rentabilidad(items, '/rentabilidad/cierre/?periodo=2027-03')
         self.assertEqual([c['label'] for c in items[0]['children']],
-                         ['Resumen', 'Precios y escenarios', 'Cierre y auditoría'])
+                         ['Resumen', 'Cierre y auditoría'])
 
     def test_reportes_sin_rentabilidad_conserva_accesos_existentes(self):
         items = self.items(rentabilidad=False)
@@ -53,4 +53,4 @@ class NavegacionRentabilidadTests(SimpleTestCase):
         items = self.items()
         _secciones_rentabilidad(items, '/rentabilidad/gestion-precios/?ejercicio=2027&mes=4&sucursal=3')
         self.assertEqual(parse_qs(urlsplit(items[0]['children'][0]['url']).query)['sucursal'], ['3'])
-        self.assertEqual([c['label'] for c in items[0]['children'] if c['active']], ['Precios y escenarios'])
+        self.assertEqual([c['label'] for c in items[0]['children'] if c['active']], ['Resumen'])

@@ -1,5 +1,6 @@
-const CACHE_NAME = "pollyanas-logistica-pwa-v109-safari-fotos";
+const CACHE_NAME = "pollyanas-logistica-pwa-v112-regreso-contexto";
 const SHELL_ASSETS = [
+  "/static/logistica/pwa/regreso_draft.js?v=1",
   "/logistica/app/",
   "/static/logistica/pwa/offline_queue_compat.js?v=route-control-v63-carga-tramos-consolidada",
   "/static/logistica/pwa/manifest.json?v=20260707-workflow-icon-v5",

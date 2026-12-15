@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Editar jornada de {{ persona.nombre }}{% endblock %}
+{% block page_title %}Editar jornada individual{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/template_modules/rrhh-horarios.css' %}">{% endblock %}
+{% block extra_js %}<script defer src="{% static 'js/rrhh_horarios_personales.js' %}"></script>{% endblock %}
+{% block content %}
+<section class="module-tabs rrhh-tabs" aria-label="Submódulos RRHH">
+  {% for tab in module_tabs %}<a href="{% url tab.url_name %}" class="module-tab {% if tab.active %}active{% endif %}">{{ tab.label }}</a>{% endfor %}
+</section>
+<div class="rrhh-horarios">
+  <a href="{{ regreso }}">Volver a horarios</a>
+  <div>
+    <h2>{{ persona.nombre }}</h2>
+    <p class="horarios-persona">{% firstof persona.get_departamento_display "Sin área" %} · {% firstof persona.sucursal_ref.nombre persona.sucursal "Sin sucursal" %}</p>
+  </div>
+  <details class="horarios-perfiles">
+    <summary>Horario registrado para la semana del {{ semana|date:"d/m/Y" }}</summary>
+    <ul class="horarios-dias">
+    {% for nombre, dia in dias %}<li class="horarios-{{ dia.estado }}"><span>{{ nombre }}</span><strong>{{ dia.texto }}</strong></li>{% endfor %}
+    </ul>
+  </details>
+  <form class="horarios-filtros" method="get">
+    <input type="hidden" name="semana" value="{{ semana|date:'Y-m-d' }}">
+    {% for key, value in filtros_regreso.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <div class="horarios-campo">
+      <label for="perfil-base">Copiar días de un perfil</label>
+      <select id="perfil-base" name="perfil" class="input-field">
+        <option value="">Horario registrado de esta persona</option>
+        {% for base in perfiles %}<option value="{{ base.pk }}" {% if base == perfil %}selected{% endif %}>{{ base.nombre }}</option>{% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn">Ver horarios del perfil</button>
+    <a href="{% url 'rrhh:horarios' %}?perfiles=1#perfiles-semanales">Comparar perfiles</a>
+  </form>
+
+  <section class="horarios-lote" data-horarios-lote aria-labelledby="horarios-lote-titulo" hidden>
+    <div>
+      <h3 id="horarios-lote-titulo">Aplicar a varios días</h3>
+      <p data-lote-cuenta>Selecciona los días de esta persona</p>
+    </div>
+    <div class="horarios-campo">
+      <label for="horarios-lote-entrada">Entrada</label>
+      <input type="time" id="horarios-lote-entrada" class="input-field" data-lote-entrada>
+    </div>
+    <div class="horarios-campo">
+      <label for="horarios-lote-salida">Salida</label>
+      <input type="time" id="horarios-lote-salida" class="input-field" data-lote-salida>
+    </div>
+    <div class="horarios-lote-acciones">
+      <button type="button" class="btn btn-primary" data-lote-aplicar disabled>Aplicar horario</button>
+      <button type="button" class="btn" data-lote-descanso disabled>Marcar descanso</button>
+    </div>
+    <p class="horarios-lote-estado" role="status" data-lote-estado></p>
+  </section>
+  {{ horas_turnos|json_script:"horarios-turnos" }}
+
+  <form id="jornada-personal" method="post" data-async-action data-reset-on-success="false">
+    {% csrf_token %}{{ form.revision }}
+    {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
+    <fieldset>
+      <legend>Días de trabajo y descanso{% if perfil %} · base {{ perfil.nombre }}{% endif %}</legend>
+      <noscript><p>Para capturar horas propias, selecciona «Otro horario» en el día correspondiente.</p></noscript>
+      <div class="horarios-editor">
+        <div class="horarios-editor-cabecera" aria-hidden="true">
+          <span>Día</span><span>Turno o descanso</span><span>Entrada</span><span>Salida</span>
+        </div>
+        {% for turno, entrada, salida in campos_dia %}
+        <div class="horarios-editor-fila" data-dia-fila role="group" aria-labelledby="{{ turno.auto_id }}_dia">
+          <div class="horarios-editor-dia">
+            <label class="horarios-editor-seleccion" hidden>
+              <input type="checkbox" aria-label="Seleccionar {{ turno.label|lower }}" data-dia-elegir>
+            </label>
+            <strong id="{{ turno.auto_id }}_dia">{{ turno.label }}</strong>
+          </div>
+          <div class="horarios-campo">
+            <label for="{{ turno.id_for_label }}" class="horarios-editor-etiqueta">Turno de {{ turno.label|lower }}</label>
+            {{ turno }}{{ turno.errors }}
+          </div>
+          <div class="horarios-campo">
+            <label for="{{ entrada.id_for_label }}" class="horarios-editor-etiqueta">Entrada</label>
+            {{ entrada }}{{ entrada.errors }}
+          </div>
+          <div class="horarios-campo">
+            <label for="{{ salida.id_for_label }}" class="horarios-editor-etiqueta">Salida</label>
+            {{ salida }}{{ salida.errors }}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="horarios-filtros">
+      <div class="horarios-campo">{{ form.fecha.label_tag }}{{ form.fecha }}</div>
+      <div class="horarios-campo">{{ form.fin.label_tag }}{{ form.fin }}</div>
+      <div class="horarios-campo">{{ form.motivo.label_tag }}{{ form.motivo }}</div>
+    </div>
+    <p>Si dejas el fin vacío, el cambio seguirá vigente. Si defines un fin, después vuelve la jornada que correspondía.</p>
+    <button type="submit" class="btn btn-primary">Guardar jornada personal</button>
+  </form>
+</div>
+{% endblock %}

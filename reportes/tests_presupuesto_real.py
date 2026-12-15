@@ -2243,7 +2243,7 @@ class NavegacionCapturaTests(TestCase):
         self.assertIn("Rentabilidad", etiquetas_dg)
         padre = next(i for g in build_nav_groups(dg, "/") for i in g["items"] if i['label']=='Rentabilidad')
         self.assertEqual([i['label'] for i in padre['children']],
-            ['Resumen','Resultados','Presupuesto vs. real','Precios y escenarios','Cierre y auditoría'])
+            ['Resumen','Resultados','Presupuesto vs. real','Cierre y auditoría'])
         self.assertTrue(any(i['url'].startswith('/reportes/presupuesto-vs-real/') for i in padre['children']))
         self.assertIn("Captura de presupuesto", etiquetas_dg)
 

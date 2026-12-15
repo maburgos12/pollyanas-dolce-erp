@@ -47,7 +47,7 @@ class RepartoRentabilidadTests(TestCase):
         self.assertEqual(self.client.get('/rentabilidad/?export=reparto').status_code,403)
 
     def test_historical_sales_identity_preserves_tax_basis_and_source(self):
-        PointDailySale.objects.filter(sale_date=date(2026,6,15)).update(tax_amount=5)
+        PointDailySale.objects.filter(sale_date=date(2026,6,15)).update(tax_amount=5, net_amount=95)
         before=list(PointDailySale.objects.values())
         june=leer_resultado_mensual(date(2026,6,1))['sucursales']
         july=leer_resultado_mensual(date(2026,7,1))['sucursales']

@@ -8,6 +8,7 @@ from . import (
     views,
     views_equipo,
     views_gafetes,
+    views_jornadas,
     views_cumpleanos,
     views_clima,
     views_clima_meta,
@@ -19,7 +20,7 @@ from . import (
     views_suspensiones,
     views_vacantes,
 )
-from .views_html import asignacion_sucursal_view, asignacion_sucursales_api, asignacion_produccion_api, usuarios_sucursal_view, usuarios_sucursal_update
+from .views_html import asignacion_sucursal_view, asignacion_sucursales_api, asignacion_produccion_api, usuarios_sucursal_view, usuarios_sucursal_update, usuario_inventarios
 
 app_name = "rrhh"
 
@@ -50,6 +51,8 @@ urlpatterns = [
     path("api/asistencia-hik/v2/health/", api_receptor.receptor_salud_hik_v2, name="rrhh_receptor_hik_v2_health"),
     path("", include(router.urls)),
     path("empleados/", views.empleados, name="empleados"),
+    path("empleados/horarios/", views_jornadas.horarios, name="horarios"),
+    path("empleados/horarios/<int:pk>/", views_jornadas.editar_horario, name="editar_horario"),
     path("gafetes/", views_gafetes.gafetes, name="gafetes"),
     path("gafetes/descargar/", views_gafetes.descargar_gafetes, name="gafetes_descargar"),
     path("gafetes/<int:pk>/qr/", views_gafetes.descargar_qr, name="gafete_qr"),
@@ -60,6 +63,7 @@ urlpatterns = [
     path("api/asignacion-sucursales/", asignacion_sucursales_api, name="rrhh_asignacion_sucursales_api"),
     path("api/asignacion-produccion/", asignacion_produccion_api, name="rrhh_asignacion_produccion_api"),
     path("usuarios-sucursal/", usuarios_sucursal_view, name="rrhh_usuarios_sucursal"),
+    path("usuarios-sucursal/<int:user_id>/inventarios/", usuario_inventarios, name="usuario_inventarios"),
     path("api/usuarios-sucursal/actualizar/", usuarios_sucursal_update, name="rrhh_usuarios_sucursal_update"),
     path("nomina/", views.nomina, name="nomina"),
     path("nomina/soportes/<int:pk>/descargar/", views.nomina_soporte_descargar, name="nomina_soporte_descargar"),

@@ -42,6 +42,7 @@
   <div class="table-wrap"><table class="rent-table" id="cierre-table">
     <thead><tr><th class="col-branch">Sucursal</th><th class="num">Ventas</th><th class="num">Costos y producción</th><th class="num">Margen después de costos y producción</th><th class="num">Gastos operativos</th><th class="col-pe">Punto equilibrio</th><th class="num">Resultado operativo asignado</th><th class="col-ia">Diagnóstico</th></tr></thead>
     <tbody>{% for f in filas %}
+    {% if not f.es_central or sucursal_id == f.sucursal_id %}
       <tr>
         <td data-label="Sucursal"><a class="branch-name" href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}&amp;sucursal={{ f.sucursal_id }}">{{ f.nombre }}</a><div class="pd-u-40df0f88aa"><span class="estado-badge">{{ f.etapa }}</span></div></td>
         <td class="num" data-label="Ventas">${{ f.ventas|floatformat:2|intcomma }}</td>
@@ -78,7 +79,10 @@
         </details>
         {% if not f.ventas %}<p>{{ f.etapa }}. Sin ventas del mes; este gasto no representa pérdidas de un mes en operación.</p>{% endif %}
       </div></td></tr>
-    {% empty %}<tr><td colspan="8" class="full-row">No hay movimientos de esta sucursal en el mes seleccionado.</td></tr>{% endfor %}</tbody>
+    {% endif %}
+    {% empty %}<tr><td colspan="8" class="full-row">No hay movimientos de esta sucursal en el mes seleccionado.</td></tr>{% endfor %}
+    {# Centros centrales (CEDIS): trazabilidad cuando se muestra vista global #}
+    {% if not sucursal_id %}{% for f in filas %}{% if f.es_central %}<tr><td colspan="8" class="full-row muted"><strong>{{ f.nombre }}</strong> — Centro central: costos y producción asignados ${{ f.costos_produccion|floatformat:2|intcomma }} · incluidos en el total empresa. No tiene ventas de piso de venta.</td></tr>{% endif %}{% endfor %}{% endif %}</tbody>
   </table></div>
 </section>
 <p class="muted">Punto de equilibrio = gastos mantenidos al importe del mes ÷ (1 − costo variable ÷ ventas). Escenario aprobado: materiales, reventa, merma y combustible varían con las ventas; los demás gastos permanecen al nivel observado del mes. Incluye los fondos compartidos asignados y no representa el ahorro de cerrar una sucursal.</p>

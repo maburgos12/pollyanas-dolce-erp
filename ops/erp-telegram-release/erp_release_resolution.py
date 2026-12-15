@@ -132,7 +132,8 @@ def current_publication(nonce, ledger):
 def ancestor(api, older, newer):
     require(isinstance(older, str) and canonical.SHA.fullmatch(older)
             and isinstance(newer, str) and canonical.SHA.fullmatch(newer), 'resolution_revision')
-    compared = api('GET', canonical.PREFIX + '/compare/' + older + '...' + newer)
+    # GitHub includes the full changed-file list only on the first page.
+    compared = api('GET', canonical.PREFIX + '/compare/' + older + '...' + newer + '?per_page=1&page=2')
     require(compared.get('status') in {'ahead', 'identical'}
             and type(compared.get('behind_by')) is int and compared['behind_by'] == 0
             and type(compared.get('ahead_by')) is int

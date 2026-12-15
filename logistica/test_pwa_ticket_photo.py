@@ -48,7 +48,7 @@ class LogisticaPwaTicketPhotoTemplateTests(SimpleTestCase):
             source,
         )
         self.assertIn(
-            '<button class="primary-btn" type="submit">Cerrar turno</button>',
+            '<button class="primary-btn" type="submit">${draft.llegada_enviando ? "Comprobando cierre…" : "Cerrar turno"}</button>',
             source,
         )
 
@@ -65,5 +65,5 @@ class LogisticaPwaTicketPhotoTemplateTests(SimpleTestCase):
         sw_path = Path(settings.BASE_DIR) / "logistica" / "static" / "logistica" / "pwa" / "sw.js"
         sw_source = sw_path.read_text(encoding="utf-8")
 
-        self.assertIn("pollyanas-logistica-pwa-v109-safari-fotos", sw_source)
-        self.assertIn("route-control-v109-safari-fotos", source)
+        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", sw_source)
+        self.assertIn("route-control-v112-regreso-contexto", source)

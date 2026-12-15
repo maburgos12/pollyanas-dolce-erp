@@ -16,6 +16,8 @@
     {% endfor %}
   </section>
 
+  <p><a class="btn" href="{% url 'rrhh:horarios' %}">Horarios del personal y perfiles semanales</a></p>
+
   <section class="rrhh-summary" aria-label="Resumen de personal">
     <article class="rrhh-metric">
       <div class="rrhh-metric-value">{{ total_empleados }}</div>
@@ -728,6 +730,7 @@
               <td class="cell-wrap">
                 <div class="rrhh-employee-name">{{ e.nombre }}</div>
                 <div class="rrhh-employee-code">{{ e.codigo }}</div>
+                <div class="rrhh-help">Sucursal actual: {{ e.sucursal_display|default:"Sin sucursal" }}</div>
                 <div class="rrhh-employee-jornada">{% if e.jornada_vigente %}{{ e.jornada_vigente.jornada.nombre }}{% else %}Sin jornada asignada{% endif %}</div>
               </td>
               <td class="cell-nowrap">{{ e.rfc|default:"-" }}</td>
@@ -803,6 +806,16 @@
                       <div class="rrhh-field span-2">
                         <label for="edit_nombre_{{ e.id }}">Nombre</label>
                         <input id="edit_nombre_{{ e.id }}" class="input-field" type="text" name="nombre" value="{{ e.nombre }}" required>
+                      </div>
+                      <div class="rrhh-field">
+                        <label for="edit_sucursal_{{ e.id }}">Sucursal del empleado</label>
+                        <select id="edit_sucursal_{{ e.id }}" class="input-field" name="sucursal_id">
+                          <option value="">Buscar y seleccionar</option>
+                          {% for s in sucursales_app %}
+                          <option value="{{ s.id }}" {% if e.sucursal_form_id == s.id|stringformat:'s' %}selected{% endif %}>{{ s.nombre }}</option>
+                          {% endfor %}
+                        </select>
+                        <div class="rrhh-help">Al cambiarla y guardar, la app del usuario vinculado se actualizará a esta sucursal.</div>
                       </div>
                       <div class="rrhh-field">
                         <label for="edit_codigo_{{ e.id }}">Código de empleado / ID checador</label>
@@ -924,6 +937,7 @@
                       </div>
                       <fieldset class="rrhh-jornada span-2" data-jornada-form>
                         <legend>Cambiar jornada</legend>
+                        <p>{% if e.activo %}<a href="{% url 'rrhh:editar_horario' e.id %}">Editar horario y descanso por día</a> · {% endif %}<a href="{% url 'rrhh:horarios' %}?perfiles=1#perfiles-semanales">Comparar perfiles</a></p>
                         <input type="hidden" name="jornada_gestion_presente" value="1">
                         <div class="rrhh-jornada-fields">
                           <div class="rrhh-field">
@@ -957,15 +971,6 @@
                       <div class="rrhh-field">
                         <label for="edit_email_{{ e.id }}">Correo</label>
                         <input id="edit_email_{{ e.id }}" class="input-field" type="email" name="email" value="{{ e.email }}">
-                      </div>
-                      <div class="rrhh-field">
-                        <label for="edit_sucursal_{{ e.id }}">Sucursal</label>
-                        <select id="edit_sucursal_{{ e.id }}" class="input-field" name="sucursal_id">
-                          <option value="">Buscar y seleccionar</option>
-                          {% for s in sucursales_app %}
-                          <option value="{{ s.id }}" {% if e.sucursal_form_id == s.id|stringformat:'s' %}selected{% endif %}>{{ s.nombre }}</option>
-                          {% endfor %}
-                        </select>
                       </div>
                       <div class="rrhh-access-panel" data-access-block>
                         <div>
@@ -1004,7 +1009,7 @@
                           <option value="{{ s.id }}" {% if e.form_draft and e.form_sucursal_app_id == s.id|stringformat:'s' or not e.form_draft and e.usuario_erp_id and e.usuario_erp.userprofile.sucursal_id == s.id %}selected{% endif %}>{{ s.nombre }}</option>
                           {% endfor %}
                         </select>
-                        <div class="rrhh-help">Define desde qué sucursal opera el usuario en apps de captura (mermas, recepción, etc.).</div>
+                        <div class="rrhh-help">Se actualiza automáticamente al cambiar la sucursal del empleado. Puedes usar otra para una cobertura temporal si no cambias su adscripción.</div>
                       </div>
                       <div class="rrhh-field span-2">
                         <label for="edit_logistica_tipo_identidad_{{ e.id }}">Acceso logística / unidades</label>
@@ -1401,6 +1406,16 @@
     const departamentoSelect = event.target.closest('select[name="departamento"]');
     if (departamentoSelect) {
       syncJefeDirectoOptions(departamentoSelect.closest('form'));
+      return;
+    }
+    const sucursalEmpleado = event.target.closest('select[name="sucursal_id"]');
+    if (sucursalEmpleado) {
+      const form = sucursalEmpleado.closest('form');
+      const appSelect = form?.querySelector('select[name="sucursal_app_id"]');
+      if (appSelect) {
+        appSelect.value = sucursalEmpleado.value;
+        appSelect.dispatchEvent(new Event('change', {bubbles: true}));
+      }
       return;
     }
     const sucursalAppSelect = event.target.closest('select[name="sucursal_app_id"]');

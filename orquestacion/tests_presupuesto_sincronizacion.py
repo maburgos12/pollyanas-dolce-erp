@@ -165,7 +165,7 @@ class AgendaPresupuestoTests(TestCase):
     def test_consumidor_muestra_estado_sin_leer_onedrive(self):
         self.activar(); self.client.force_login(self.user)
         self.reader.reset_mock()
-        response = self.client.get(reverse('rentabilidad_planeacion_integral'))
+        response = self.client.get(reverse('rentabilidad_cierre_nativo'))
         self.assertContains(response, 'Presupuesto del ERP')
         self.assertContains(response, 'Referencia de transición · OneDrive')
         self.assertContains(response, 'Conexión preparada')

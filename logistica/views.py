@@ -1642,7 +1642,7 @@ def _control_rutas_mapa_payload(rutas_control, eventos_qs) -> dict:
         "routes": routes,
         "eventos": eventos,
         "tiles": {
-            "url": "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
             "attribution": "© OpenStreetMap contributors",
         },
     }

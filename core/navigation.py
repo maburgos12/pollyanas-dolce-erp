@@ -50,10 +50,7 @@ def _secciones_rentabilidad(items, current_path):
         if item:
             destinos.append((label, item['url'], reportes))
             items.remove(item)
-    destinos.extend([
-        ('Precios y escenarios', '/rentabilidad/planeacion/', {**mensual, **corte}),
-        ('Cierre y auditoría', '/rentabilidad/cierre/', {**mensual, **corte}),
-    ])
+    destinos.append(('Cierre y auditoría', '/rentabilidad/cierre/', {**mensual, **corte}))
     children = [{'label': label, 'url': url + '?' + urlencode(params),
                  'active': parsed.path == url or (url != '/rentabilidad/' and parsed.path.startswith(url))}
                 for label, url, params in destinos]
@@ -61,9 +58,10 @@ def _secciones_rentabilidad(items, current_path):
         for item in children:
             if item['label'] == 'Presupuesto vs. real':
                 item['active'] = True
-    # Referencias e historial pertenecen a la planeación, sin inventar otra pestaña.
     if parsed.path.startswith('/rentabilidad/') and not any(item['active'] for item in children):
-        next(item for item in children if item['label'] == 'Precios y escenarios')['active'] = True
+        resumen = next((item for item in children if item['label'] == 'Resumen'), None)
+        if resumen:
+            resumen['active'] = True
     parent['children'] = children
     parent['url'] = children[0]['url']
     if any(item['active'] for item in children):
@@ -338,6 +336,7 @@ NAV_GROUPS = [
             ("rrhh", "organizacion", "Organización", "/rrhh/organizacion/", ["/rrhh/organizacion/"]),
             ("rrhh", "catalogos", "Catálogos", "/rrhh/catalogos/", ["/rrhh/catalogos/"]),
             ("rrhh", "empleados", "Empleados", "/rrhh/empleados/", ["/rrhh/empleados/"]),
+            ("rrhh", "empleados", "Usuarios de sucursal", "/rrhh/usuarios-sucursal/", ["/rrhh/usuarios-sucursal/"]),
             ("rrhh", "empleados", "Gafetes", "/rrhh/gafetes/", ["/rrhh/gafetes/"]),
             ("rrhh", "cumpleanos", "Cumpleaños", "/rrhh/cumpleanos/", ["/rrhh/cumpleanos/"]),
             ("rrhh", "clima", "Clima laboral", "/rrhh/clima/", ["/rrhh/clima/"]),

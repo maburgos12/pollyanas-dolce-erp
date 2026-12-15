@@ -115,6 +115,16 @@ class ContextoAsistenciaLote:
         return next((registro for registro in registros if self._vigente(registro, fecha)), None)
 
     def _estado_jornada(self, empleado_id: int, fecha: date) -> str:
+        estado = self._estado_jornada_asignada(empleado_id, fecha, estricta=False)
+        if estado == "sin_asignacion":
+            return "laborable" if es_dia_laborable(fecha) else "descanso"
+        return estado
+
+    def estado_jornada_confirmado(self, empleado_id: int, fecha: date) -> str:
+        """Resuelve asignaciones fechadas sin atribuir el calendario general."""
+        return self._estado_jornada_asignada(empleado_id, fecha, estricta=True)
+
+    def _estado_jornada_asignada(self, empleado_id: int, fecha: date, *, estricta: bool) -> str:
         asignaciones = [
             item for item in self.jornadas.get(empleado_id, ())
             if item.fecha_inicio <= fecha and (item.fecha_fin is None or item.fecha_fin >= fecha)
@@ -123,6 +133,8 @@ class ContextoAsistenciaLote:
             return "ambigua"
         if asignaciones:
             dias = {dia.dia_semana: dia for dia in asignaciones[0].jornada.dias.all()}
+            if estricta and set(dias) != set(range(7)):
+                return "ambigua"
             detalle = dias.get(fecha.weekday())
             if detalle is not None:
                 return "laborable" if detalle.turno_id else "descanso"
@@ -131,9 +143,11 @@ class ContextoAsistenciaLote:
             item for item in self.turnos_legacy.get(empleado_id, ())
             if item.fecha_inicio <= fecha and (item.fecha_fin is None or item.fecha_fin >= fecha)
         ]
-        if legacy:
-            return "laborable"
-        return "laborable" if es_dia_laborable(fecha) else "descanso"
+        if estricta and len(legacy) > 1:
+            return "ambigua"
+        if estricta and not es_dia_laborable(fecha):
+            return "sin_asignacion"
+        return "laborable" if legacy else "sin_asignacion"
 
     def clasificar(self, empleado: Empleado, fecha: date) -> ContextoDiaEmpleado:
         if not self.fecha_inicio <= fecha <= self.fecha_fin:
@@ -328,7 +342,7 @@ def cargar_contexto_asistencia(
         for registro in AsistenciaEmpleado.objects.filter(
             empleado_id__in=empleado_ids,
             fecha__range=(fecha_inicio, fecha_fin),
-        )
+        ).select_related("empleado")
     }
     incidencias = defaultdict(list)
     for registro in IncidenciaAsistencia.objects.filter(

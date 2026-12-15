@@ -93,6 +93,92 @@ class LogisticaReportesApiTests(TestCase):
             with bitacora.foto_tablero_llegada.open("rb") as photo:
                 self.assertEqual(photo.read(), VALID_GIF)
 
+    def test_regreso_fallido_no_modifica_bitacora_y_reintento_con_foto_cierra(self):
+        self.client.force_authenticate(self.user_repartidor)
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            b = BitacoraSalidaLlegada.objects.create(
+                repartidor=self.repartidor, unidad=self.unidad, km_salida=37605,
+                nivel_gas_salida="1/4", foto_tablero_salida="bitacora/salida-original.gif",
+            )
+            url = reverse("api_logistica_bitacora_salida_detail", args=[b.pk])
+            before = BitacoraSalidaLlegada.objects.values().get(pk=b.pk)
+            failed = self.client.patch(url, {"km_llegada": "37674", "nivel_gas_llegada": "1/2"}, format="multipart")
+            self.assertEqual(failed.status_code, 400)
+            self.assertEqual(BitacoraSalidaLlegada.objects.values().get(pk=b.pk), before)
+            receipt = self.client.get(url)
+            self.assertEqual(receipt.status_code, 200)
+            self.assertFalse(receipt.data["cerrada"])
+            self.assertEqual(receipt["Cache-Control"], "no-store, private")
+            closed = self.client.patch(url, {
+                "km_llegada": "37674", "nivel_gas_llegada": "1/2",
+                "foto_tablero_llegada": SimpleUploadedFile("llegada.gif", VALID_GIF, content_type="image/gif"),
+            }, format="multipart")
+            self.assertEqual(closed.status_code, 200, closed.data)
+            self.assertTrue(closed.data["cerrada"])
+            b.refresh_from_db()
+            self.assertEqual(b.km_llegada, 37674)
+            self.assertEqual(b.km_salida, 37605)
+            self.assertEqual(b.foto_tablero_salida.name, before["foto_tablero_salida"])
+            closed_before = BitacoraSalidaLlegada.objects.values().get(pk=b.pk)
+            confirmation = self.client.get(url)
+            self.assertTrue(confirmation.data["cerrada"])
+            duplicate = self.client.patch(url, {"km_llegada": 38000}, format="json")
+            self.assertEqual(duplicate.status_code, 400)
+            self.assertEqual(BitacoraSalidaLlegada.objects.values().get(pk=b.pk), closed_before)
+
+    def test_cierre_acepta_multipart_materializado_por_la_app(self):
+        import base64
+        import json
+        from pathlib import Path
+        import subprocess
+
+        helper = Path(__file__).resolve().parents[1] / "logistica/static/logistica/pwa/regreso_draft.js"
+        script = r"""
+const fs=require('node:fs'),vm=require('node:vm');
+const {File}=require('node:buffer');
+const context={File,Blob,Response,FormData,Map,Uint8Array,crypto:require('node:crypto').webcrypto};
+vm.createContext(context);vm.runInContext(fs.readFileSync(process.argv[1],'utf8'),context);
+(async()=>{
+ const body=await context.PollyanaRegresoDraft.body({km_llegada:'37674',nivel_gas_llegada:'1/2',
+ foto_tablero_llegada:new File([Buffer.from(process.argv[2],'base64')],'regreso.gif',{type:'image/gif'})});
+ console.log(JSON.stringify({type:body.type,body:Buffer.from(await body.arrayBuffer()).toString('base64')}));
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+        output = subprocess.run(
+            ["node", "-e", script, str(helper), base64.b64encode(VALID_GIF).decode()],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(output.returncode, 0, output.stderr)
+        wire = json.loads(output.stdout)
+        self.client.force_authenticate(self.user_repartidor)
+        with TemporaryDirectory() as root, override_settings(MEDIA_ROOT=root):
+            b = BitacoraSalidaLlegada.objects.create(
+                repartidor=self.repartidor, unidad=self.unidad, km_salida=37605,
+                nivel_gas_salida="1/4", foto_tablero_salida="bitacora/salida.gif",
+            )
+            response = self.client.patch(
+                reverse("api_logistica_bitacora_salida_detail", args=[b.pk]),
+                data=base64.b64decode(wire["body"]), content_type=wire["type"],
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            b.refresh_from_db()
+            self.assertTrue(b.cerrada)
+            self.assertEqual(b.km_llegada, 37674)
+            self.assertEqual(b.nivel_gas_llegada, "1/2")
+            with b.foto_tablero_llegada.open("rb") as photo:
+                self.assertEqual(photo.read(), VALID_GIF)
+
+    def test_recibo_de_regreso_solo_lo_consulta_su_repartidor(self):
+        b = BitacoraSalidaLlegada.objects.create(
+            repartidor=self.repartidor, unidad=self.unidad, km_salida=100,
+            nivel_gas_salida="1/2", foto_tablero_salida="bitacora/salida.gif",
+        )
+        url = reverse("api_logistica_bitacora_salida_detail", args=[b.pk])
+        self.client.force_authenticate(self.user_compras)
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_authenticate(self.user_sin_grupo)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
     def test_repartidor_crea_reporte_via_api(self):
         self._auth(self._jwt_for("repartidor.api"))
         response = self.client.post(

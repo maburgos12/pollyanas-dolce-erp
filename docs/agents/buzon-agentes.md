@@ -1,5 +1,12 @@
 # Buzón de coordinación entre agentes
 
+### 2026-12-12 · Admisión previa a deploy Factory · codex-logistica
+- **Tarea**: `factory-admision-point-1933`, rama `codex/factory-admision-point`, base `8aeed8bc8d7691c890b720be1757bf7840e3bf0a`.
+- **Reserva**: `scripts/task_factory.py`, `scripts/task_factory_admission.py`, `scripts/tests/test_task_factory.py` y contrato de admisión en `docs/software-factory.md`. Sin modificar publicador nativo, perfiles, contadores ni datos operativos.
+- **Autorización**: Mauricio autorizó PR, revisión y CI para corregir la admisión. Una publicación nueva requiere aprobación concreta; PR1933 integrado sigue sin desplegarse. Se conservan sus tres fallos anteriores a efectos, sin reintento de esa revisión.
+- **Contrato**: una instancia retiene leases durante READY/GO; los rechazos previos se registran separados de deploy. Revalidación de propietario/HEAD/integración/CI antes de GO y controles nativos antes de STOP intactos. No repetición tras GO incierto ni KILL al transporte en publicación.
+- **Recursos**: suite de herramientas con procesos y repositorios temporales propios, sin Django ni datos reales. Comprobación adicional del protocolo en Linux/Python3.12 con contenedores efímeros `factory-admision-point-1933-python312` y `factory-admision-point-1933-linux`, sin red, puertos ni volúmenes persistentes; retirados tras la prueba. GS-PM1-0251 cerrada y fuera de esta modificación; capturas y entregas preservadas. Worktree y evidencia privados conservados por codex-logistica, revisión 2026-12-13.
+
 Varios agentes trabajan este repo a la vez: hilos de Codex, sesiones de Claude Code
 y las que abra el equipo. Ninguno ve la conversación del otro, así que dos agentes
 pueden tocar el mismo archivo sin saberlo, o uno puede desplegar un cambio que sólo
@@ -238,3 +245,114 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Ampliación de aceptación visible**: misma decisión aprobada, mostrar control bancario, control fiscal y diferencia en el renglón existente. Reserva adicional: `reportes/views_presupuesto_real.py`, `reportes/templates/reportes/presupuesto_vs_real.html`; sin pantalla nueva ni acciones.
 - **Coordinación resuelta**: cambio agrupado revisado;233 pruebas afectadas en PostgreSQL16 y18 de consumidor bancario, `check` y navegador Chromium/WebKit correctos, con marca parcial y controles fiscal/bancario separados. Reserva liberada; ninguna petición a otros agentes. La publicación y verificación posteriores se acreditan sólo mediante el recibo productivo privado de esta tarea; esta nota no afirma despliegue.
 - **Seguimiento gerencial**: observación de Mauricio sobre octubre/noviembre y anteriores en Rentabilidad queda activa; no se declara cerrado ningún mes por este cambio bancario. Se reutilizan los lectores y recibos de CEDIS, nómina, servicios y reparto para cotejar el consumidor mensual.
+
+### 2026-12-11 · Mapa de control de rutas · America/Mazatlan
+
+- **Quién**: codex-mapa-rutas, tarea `erp-mapa-referer-20261211`, rama `codex/logistica-mapa-referer`.
+- **Archivos reclamados**: `logistica/views.py` (URL de mosaicos), `logistica/templates/logistica/control_rutas.html` (capa de mosaicos), `logistica/static/logistica/pwa/sw.js` (versión de caché), `logistica/tests.py` (contrato de mapa), `logistica/checks.py`, `logistica/templates/logistica/pwa.html` y pruebas de versión `tests_invariantes_ruta.py`, `tests_android_contract.py`, `test_pwa_ticket_photo.py`, `tests_tutorial_carga.py` (referencias de caché).
+- **Autorización/resultado**: Mauricio pidió corregir el bloqueo OSM; URL canónica y referencia de origen sólo en imágenes del mapa. Conservar política global, rutas, GPS y eventos.
+- **Orden/recursos**: PostgreSQL16 exclusivo `erp-mapa-referer-20261211`, puerto56124, volumen propio; pruebas, revisión, CI, publicación oficial y consumidor real. Nada pendiente de otros agentes. Evidencia externa `mapa-rutas-bloqueado-20261211`.
+- **Revisión/validación local**: ajuste acotado revisado con Claude;28 pruebas afectadas y `check` correctos en PostgreSQL16. Navegador Chromium muestra mapa real, mosaicos200 y Referer sólo de origen. Publicación y cierre se acreditan en los recibos privados de la tarea; esta nota no afirma despliegue. Reserva liberada, sin solicitudes a otros agentes.
+
+### 2026-12-11 · Rentabilidad mensual: reparto real y cobertura de centros centrales · America/Mazatlan
+- **Responsable**: Claude Code Opus/Sonnet implementa; Codex revisa, publica y verifica. Tarea `erp-cierre-rentabilidad-oct-nov`, rama `codex/rentabilidad-cierre-oct-nov`.
+- **Alcance**: `reportes/services_rentabilidad_gastos.py`, `reportes/services_rentabilidad_mensual.py`, `rentabilidad/views_rentabilidad.py` y `reportes/tests_rentabilidad_cobertura_consolidada.py`. Sin modelos, migraciones ni plantillas.
+- **Resultado**: un real COMPLETO del mismo rubro, categoría, área y sucursal satisface el contrato anterior sin duplicar exigencias; centros centrales no exigen cobertura minorista. Se conservan importes, pendientes propios y ventas Point. Las sucursales sin fuente siguen pendientes.
+- **Fuentes reutilizadas**: ALCE noviembre2702, siete rentas2710–2716 y agua2718 ya aplicados y verificados; no recapturar. CFE/Telcel/cargas noviembre conservan sus pendientes concretos; esta corrección no declara cierre total.
+- **Coordinación**: depende de PR1926 ya publicado. Revisión y pruebas afectadas completadas sobre PostgreSQL16 propio, puerto56115/tmpfs. Reserva liberada tras entrega; no hay petición a otros agentes. Publicación y cierre de recursos se acreditan en recibos privados de `CIERRE-RENTABILIDAD-OCT-NOV`, esta nota no afirma despliegue.
+
+
+### 2026-12-11 · Previstos recurrentes por mes y cotejo con reales · America/Mazatlan
+- **Responsable**: codex-rentabilidad; Claude Sonnet implementa y corrige, Codex revisa/publica/verifica. Tarea `erp-recurrentes-mensuales`, rama `codex/rentabilidad-recurrentes-mensuales`; continuación de PR1927 ya publicado como `cfc68a4e064b6a17f255e53b9da7b7690d78ea8c`.
+- **Archivos**: lectores `reportes/services_rentabilidad_gastos.py` y `services_rentabilidad_mensual.py`, `rentabilidad/views_rentabilidad.py`, plantilla `rentabilidad/dashboard.html` y pruebas afectadas de gastos/cobertura. No modelos, migraciones, maestros ni nuevos lectores/colas.
+- **Criterio solicitado**: importes previstos de contratos vigentes visibles cada mes/sucursal; el real registrado sustituye el previsto del mismo destino sin duplicación, conservando su estado documental. Los previstos se muestran separados y no se convierten en gastos reales, pagos ni cierres ficticios.
+- **CEDIS**: resolver el código canónico de sucursal aun con centro legado `SUCURSAL_VENTA`; conservar maestro y costos, retirar sólo exigencias minoristas ajenas al centro.
+- **Fuentes y orden**: reutilizar censo/recibos existentes. ALCE diciembre2720/CFDI47620 ya enlazado con11cuentas5568, incluida Sinaloa al quedar acreditada en factura; octubre/noviembre y huella financiera2027 preservados. PG16 exclusivo `erp-recurrentes-mensuales-20261211`,56116/tmpfs; pruebas, revisión, CI vigente, publicación nativa y consumidor real antes de cierre. Recibos privados `ENLACES-AMPLIACION-M4-11DIC/RECURRENTES-MENSUALES`.
+- **Coordinación**: ninguna solicitud a otros agentes ni recaptura de rentas/agua/bancos; el entorno56115 de PR1927 fue respaldado, restaurado/cotejado y retirado. Esta nota no afirma publicación del presente cambio ni cierre completo de meses.
+
+
+### 2026-12-12 · Enlaces reales de octubre y noviembre · America/Mazatlan
+- **Responsable**: codex-rentabilidad; tarea `erp-cierre-real-oct-nov`, rama `codex/rentabilidad-cierre-real-oct-nov`, base `0420664ca05aabf0bdde0c41c96033d4356b188d`. Claude Sonnet implementa en la misma sesión; Codex coordina, revisa y verifica.
+- **Reserva**: `reportes/services_rentabilidad_gastos.py`, `reportes/services_rentabilidad_mensual.py`, `reportes/services_presupuesto_real.py`, pruebas de gastos y cobertura consolidada. Completar el consumo de fuentes reales nativas y retirar exigencias duplicadas del mismo destino. Sin nuevos modelos, migraciones, colas ni cambios de nómina.
+- **Fuentes reutilizadas**: ALCE2394/2702, rentas2710–2716, agua2718. Obligaciones nativas de noviembre934/935 (gastos2723/2724, Leyva3960/Bamoa4000) aplicadas desde contratos ya aprobados, sin pagos ni CFDI inventados; cotejo documental pendiente. Fechas bimestrales completadas en los gastos CFE2299/2300/2301 desde sus originales adjuntos, sin modificar importes ni mes de factura.
+- **Capturas y contrato interno**: Túnel ALCE conserva decisión previa sin servicio, acreditada por `RubroPresupuesto1675.metadata.alce_exclusion_documentada.audit_id=54662` y prueba auditada contra IDs/UUID/hash de las facturas globales de cada mes; no crea fila económica ni importe cero. Megacable Leyva330/mes confirmado por DG: gastos2727/2728 octubre/noviembre, auditorías54665/54666; sin pagos, sin CFDI inventado y con cotejo documental pendiente. No modificar consumidores compartidos en paralelo.
+- **Controles**: órdenes nativas de mantenimiento cerradas, sin duplicar factura compartida o gasto operativo. Mantener pendientes genuinos, presupuesto2027 y separación previsto/real/documentación. No trasladar cuotas patronales de octubre a noviembre por fecha de pago.
+- **Recursos**: PostgreSQL16 exclusivo `erp-cierre-real-oct-nov-20261212`, puerto56117, tmpfs; recibos privados `ENLACES-AMPLIACION-M4-11DIC/CIERRE-REALES-12DIC`. Revisión, pruebas afectadas, CI y publicación oficial pendientes; esta nota no declara meses cerrados ni despliegue. No se requiere acción de otra tarea.
+
+
+### 2026-12-12 · Regreso de Iván GS-PM1-0251 · America/Mazatlan
+- **Responsable**: codex-logistica, tarea `logistica-regreso-721-400`, rama `codex/logistica-regreso-721-400`.
+- **Archivos**: `logistica/templates/logistica/pwa.html` (solo regreso), `logistica/static/logistica/pwa/regreso_draft.js`, `logistica/static/logistica/pwa/sw.js`, `api/logistica_views.py` (solo detalle de bitácora), `api/tests_logistica.py` y pruebas específicas de regreso. Incluye actualización coherente del pin de caché en `logistica/checks.py` y sus pruebas de contrato existentes.
+- **Alcance**: conservar foto y datos reales por usuario/bitácora ante fallo, preparar multipart y exigir recibo; consultar estado antes de reintentar. No capturas de carga, entregas, modelos, permisos ni valores de regreso inferidos.
+- **Estado**: reserva liberada tras completar el cambio local y revisión; publicación sólo por esta tarea con CI vigente y Software Factory. No se acredita la causa histórica exacta del400. GS-PM1-0251 quedó cerrada administrativamente por autorización expresa posterior de DG con evidencia existente y auditoría54819, sin inventar hora histórica. CI y publicación por Software Factory; nada solicitado a otros agentes. PostgreSQL16 propio tmpfs `erp-regreso-721-400`,56121. Evidencia privada `~/.codex/task-artifacts/logistica-regreso-721-400`.
+
+### 2026-12-12 · Materialización mensual de rentas autorizadas · America/Mazatlan
+- **Responsable**: codex-rentabilidad; tarea `erp-noviembre-automatico`, rama `codex/reportes-noviembre-automatico`, chat `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`. Claude Sonnet implementa; Haiku revisa; Codex verifica y publica.
+- **Archivos**: `reportes/tasks.py`, `reportes/services_recurrentes_automaticos.py`, `reportes/tests_recurrentes_automaticos.py`. Registro de coordinación incorporado antes de publicar; la reserva inicial quedó registrada en el ciclo de tarea y este asiento se agrega tardíamente, sin atribuir su lectura a otros agentes.
+- **Alcance autorizado**: automatización mensual solicitada por Mauricio. Reutilizar la consolidación nocturna existente; materializar sólo RENTA con contrato exacto autorizado en metadata del rubro y versión vigente única y actor autorizado explícito opcional, con permiso nativo vigente; sin reescribir al creador histórico. No instalar cron, cola, lector, modelo ni integración nuevos. Sin opt-in, sin permiso vigente o con contratos competidores, no crear gasto. Conservar reales, facturas, pagos y presupuesto2027.
+- **Dependencias**: base `0548a4ee266cb653de5926a7f626d0fe18f7dce1`; no solicita cambios a otras tareas. Las capturas documentales CFE son operaciones separadas con evidencia original y no condicionan este código. Publicar después de revisión, CI vigente y compuertas oficiales; activar sólo contratos cotejados, con auditoría, después de verificar el código servido.
+- **Recursos**: PostgreSQL16 exclusivo `erp-noviembre-automatico-20261212`, puerto56119, tmpfs sintético; recibos privados `ENLACES-AMPLIACION-M4-11DIC/NOVIEMBRE-AUTOMATICO-12DIC`. No reutilizar ni retirar entornos ajenos.
+- **Estado**: abierto; 199 pruebas afectadas aprobadas, pendiente revisión final, CI, publicación, activación verificada y cierre de recursos. Este asiento no declara noviembre cerrado.
+
+### 2026-12-14 · Sincronizar traslado definitivo con app · America/Mazatlan
+- **Responsable**: codex-rrhh, tarea `rrhh-sucursal-app-sync-20261214`, rama `codex/rrhh-sucursal-app-sync`.
+- **Reserva**: `rrhh/views.py`, `rrhh/templates/rrhh/empleados.html`, `api/rrhh_views.py`, `rrhh/tests_sucursal_app_sync.py`.
+- **Alcance autorizado**: al cambiar sucursal definitiva en ficha o Asignación de personal, sincronizar perfil operativo vinculado; conservar cobertura temporal cuando no cambia adscripción. Sin cambios históricos, modelos, permisos ni migraciones.
+- **Estado**: en curso; pruebas PostgreSQL16 propias y revisión. Ninguna petición a otros agentes. Publicación requiere gates vigentes y autorización aplicable.
+- **Recursos**: contenedor tmpfs propio `erp-rrhh-sucursal-app-sync-20261214-db`, puerto56134, dueño codex-rrhh; recibos externos en `~/.codex/task-artifacts/rrhh-sucursal-app-sync-20261214`; revisión2026-12-15.
+
+### 2026-12-14 · Comodines de inventarios · America/Mazatlan
+- **Responsable**: codex-rrhh; tarea `rrhh-comodines-inventario-20261214`, rama `codex/rrhh-comodines-inventario`.
+- **Reserva**: `rrhh/views_html.py`, `rrhh/urls.py`, `rrhh/forms_conteos_access.py`, `rrhh/templates/rrhh/usuarios_sucursal.html`, `rrhh/templates/rrhh/usuario_inventarios.html`, `rrhh/tests_comodines_inventario.py`, `inventario/conteos_access.py`, `inventario/views_conteos.py`, `inventario/services_conteos.py`, `inventario/tests_comodines.py`, `templates/inventario/conteos/lista.html`, `templates/inventario/conteos/preparar.html`, `templates/inventario/conteos/_sucursal_selector.html`, `operacion/services.py`, `static/operacion/sw.js`, `core/navigation.py`, documentación de fuentes y cobertura UX.
+- **Autorización**: Mauricio solicita implementar, configurar Guadalupe Ramos para Matriz/Glorias/Payán/Colosio/Nío y verificar en producción. Reutilizar AccesoConteoSucursal; sólo captura, sin revisión central ni cambios de adscripción.
+- **Estado**: en curso; ninguna petición a otros agentes. Pruebas, revisión, CI y publicación oficial antes de configuración productiva.
+- **Recursos**: PG16 tmpfs propio `erp-rrhh-comodines-inventario-20261214-db`, puerto56136; dueño codex-rrhh, revisión2026-12-15; evidencia externa `~/.codex/task-artifacts/rrhh-comodines-inventario-20261214`.
+- **Continuidad propia**: reserva `rrhh-sucursal-app-sync-20261214` anterior resuelta: PR1936 publicado, consumidor verificado y tarea cerrada; sus recursos locales retirados según recibo privado.
+- **Consumidores reservados adicionales**: `core/tests.py`, `operacion/tests.py`, `operacion/tests_higiene.py` (expectativas de navegación/caché), `static/inventario/conteos.css` (controles nativos), `docs/ux/action-context-coverage.md` y `docs/data-reuse/comodines-inventarios.md`.
+- **Contrato de sesión actualizado**: reserva `inventario/tests_conteos_sesion.py`; sustituye la restricción anterior a una sola sucursal por cobertura explícita vigente y revocación comprobada.
+
+### 2026-12-14 · Retiro de pantalla Precios y escenarios · America/Mazatlan
+- **Responsable**: codex-rentabilidad, tarea `erp-retirar-precios-escenarios`, rama `codex/rentabilidad-retirar-precios`; Claude implementa y Codex revisa/publica/verifica.
+- **Autorización**: Mauricio pide revertir y confirma explícitamente «La pantalla Precios y escenarios del ERP». No se revierte el presupuesto ni el trabajo Excel de otro hilo.
+- **Reserva**: `core/navigation.py` sólo `_secciones_rentabilidad`, `core/tests_navigation_rentabilidad.py`, `rentabilidad/views_cierre_nativo.py`, `rentabilidad/templates/rentabilidad/dashboard.html`, `rentabilidad/templates/rentabilidad/escenario_guardado.html`, `rentabilidad/tests_cierre_nativo.py`. Retirar entrada y acciones de ruta de planeación, sin modelos, migraciones, precios Point ni datos.
+- **Coordinación**: la reserva previa de navegación por `rrhh-comodines-inventario-20261214` está resuelta; registro oficial `closed`, PR1937 integrado en base88373594. No tocar sus funciones de inventarios ni permisos. Ninguna petición a otro hilo.
+- **Orden**: independiente del control de fuentes históricas `erp-enlaces-reales`; PRs separados, publicar secuencialmente sobre base vigente con CI y publicador nativo. Evidencia externa `retirar-precios-escenarios-20261214`; entorno PG16 exclusivo port56139.
+
+- **Consumidores del retiro cotejados en CI**: `reportes/tests_presupuesto_nativo.py`, `reportes/tests_presupuesto_real.py` y `orquestacion/tests_presupuesto_sincronizacion.py`; mantener historial existente y estado de sincronización en Cierre y auditoría. Sólo expectativas y fixtures de pruebas; no cambiar motores ni lectores.
+### 2026-12-14 · Vigencia explícita en fuente de obligación histórica · America/Mazatlan
+- **Responsable**: Claude Code (sesión), rama `codex/reportes-enlaces-reales`, worktree propio `enlaces-reales-14dic`.
+- **Archivos modificados**: `reportes/services_gastos_compromisos.py` (único); nuevo `reportes/tests_fuente_obligacion_historica.py`.
+- **Bug corregido**: `crear_gasto_variable` de noviembre ejecutado en diciembre creaba `ReglaFuenteRubro OBLIGACION_GASTO` con `filtros={}` y `actualizado_en=diciembre`; `_asignar_cobertura` rechazaba el real histórico con "Sin historia verificable".
+- **Cambio mínimo**: `_asegurar_fuente_rubro` acepta `periodo=None` (kwarg opcional, retrocompatible). Al crear la regla NUEVA guarda `filtros={"desde": periodo.isoformat()}`. El único callsite `_crear_obligacion` pasa `periodo=periodo.replace(day=1)`. Reglas preexistentes, controles, porcentajes, modelos, APIs y seguridad sin cambio.
+- **Sin otros archivos**: los dos management commands que llaman a `_asegurar_fuente_rubro` sin `periodo` siguen con `filtros={}` como antes; no se modificaron.
+- **Pruebas**: 7 casos en `tests_fuente_obligacion_historica.py` (incluye preservación de regla existente y gasto sin soporte): regla guarda `desde`, lector devuelve COMPLETO en el periodo correcto, no inventa gasto en diciembre, mismo comportamiento para mayo, fuente conflictiva sigue rechazada.
+- **Validación local**: PostgreSQL16 `enlaces_reales` puerto56138. Resultados en `ENLACES-REALES-14DIC/CLAUDE-VALIDACION.json`.
+- **Qué espera del otro**: nada; cambio aislado en archivos no reclamados por otra tarea activa. No solicita despliegue, PR ni datos productivos.
+
+### 2026-12-14 · Márgenes por sucursal y exclusión de CEDIS · America/Mazatlan
+- **Responsable**: Claude Code (sesión), rama `codex/reportes-enlaces-reales`, worktree propio `enlaces-reales-14dic`.
+- **Archivos modificados**: `reportes/sales_confidence.py`, `rentabilidad/views_rentabilidad.py`, `rentabilidad/templates/rentabilidad/_cierre_integrado.html`, `rentabilidad/templates/rentabilidad/dashboard.html`, `rentabilidad/tests_margenes_por_sucursal.py` (reescrito).
+- **Bugs corregidos**:
+  1. `build_sales_confidence` acepta `sucursal_id=None` kwarg y pasa `branch_id` a `selected_sales_facts`; retro-compatible.
+  2. Vista usa confianza por sucursal (llamada individual) en vez de señal global; Leyva8 sin pendientes muestra margen aunque Matriz/Payán no.
+  3. Guarda global incluye CEDIS: sus costos de merma van al total empresa, así que sus pendientes sí invalidan el margen global.
+  4. `conteo_estados` y `alertas_urgentes` excluyen centros centrales.
+  5. Ambos templates excluyen CEDIS de la tabla comercial; nota de trazabilidad en vista global.
+- **Pruebas**: 13 casos en `tests_margenes_por_sucursal.py`: clasificación, confianza por sucursal y GETs reales de noviembre (tienda válida frente a otra pendiente, discrepancia ajena, merma central sin costo y preapertura); septiembre verifica HTML, totales y consulta central filtrada. Consumidores `tests_sales_confidence` y `tests_resultado_integral` cotejados en PostgreSQL16 propio.
+- **Coordinación**: conservar el retiro de Precios y escenarios de PR1938 al integrar; publicación secuencial. Codex corrigió la conciliación individual residual, preservó la guarda nativa de identidad y completó pruebas GET y revisión Haiku. CEDIS con merma sin costo conserva aviso visible y bloqueo del total.
+- **Qué espera del otro**: nada; archivos no reclamados por otra tarea activa.
+
+### 2026-12-14 · Neto original Point en resultado mensual · America/Mazatlan
+- **Misma tarea y responsable**: `erp-enlaces-reales`, Claude Haiku implementa y Codex coteja. Reserva adicional `rentabilidad/services_resultado.py` y `rentabilidad/tests_resultado_integral.py`; sin cambios en capturas ni contratos HTTP/modelos.
+- **Evidencia**: noviembre Bamoa y Sinaloa difieren al reconstruir bruto menos impuesto/descuento (un y tres centavos); `net_amount` de Point coincide exactamente con `FactVentaDiaria.venta_neta`. Precondiciones de las 29 combinaciones sucursal/mes de septiembre a noviembre cotejadas: netos coinciden y no hay filas de neto cero con base positiva.
+- **Aceptación**: usar neto original sin ampliar tolerancia de conciliación, conservar descuentos/costos/merma y GET sin escritura; fallback fiscal con la misma identidad de campo. Pruebas de centavos, cero legítimo, fallback y consumidores existentes.
+- **Consumidor de confianza**: `reportes/tests_sales_confidence.py` añade únicamente `net_amount=100` a la venta sintética que ya declara venta fiscal100; conserva sus assertions de margen70% y exclusión de sucursal sin fuente. Prueba de fallback ahora elimina Point del periodo y acredita fuente FactVentaDiaria real; neto cero no reconstruye ingreso.
+
+- **Consumidores históricos de neto cotejados en CI**: reserva `rentabilidad/tests_costos_fuente.py`, `rentabilidad/tests_reparto_historico.py`, `reportes/tests_reparto_historico.py`; únicamente completar netos sintéticos10/100/95 coherentes con sus importes originales. Se conservan todas las assertions de costo superior a venta, impuestos, conciliación y no escritura. 54 pruebas afectadas PG16 pasan; 70 pares reales enero-agosto cotejados coinciden exactamente Point/fiscal, además de los29 septiembre-noviembre.
+
+### 2026-12-14 · Conciliación del borrador de prenómina · America/Mazatlan
+- **Responsable**: codex-rrhh, rama `codex/rrhh-prenomina-conciliacion`.
+- **Reserva**: `rrhh/services_prenomina.py`, `rrhh/services_prenomina_asistencia.py`, `rrhh/services_asistencia_contexto.py`, `rrhh/services_contingencia.py`, `rrhh/tests_contingencia.py`, `rrhh/templates/rrhh/prenomina_detail.html`, `rrhh/templates/rrhh/prenomina_persona.html` y `rrhh/tests_prenomina.py`.
+- **Alcance**: proyección diaria para revisar borradores con datos existentes, sin reevaluar con escrituras las fuentes de asistencia ni cambiar equivalencias CONTPAQi.
+- **Estado**: preparación y revisión en curso. Sin dependencias de orden con otras tareas.
+- **Recursos**: PostgreSQL16 local sintético en tmpfs `erp-prenomina-conciliacion-20261214-db`, puerto 56141, dueño codex-rrhh. Evidencia externa en `~/.codex/task-artifacts/rrhh-prenomina-conciliacion-20261214`. Revisión 2026-12-15.

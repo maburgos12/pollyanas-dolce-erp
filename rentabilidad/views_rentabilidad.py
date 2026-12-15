@@ -25,6 +25,7 @@ from reportes.sales_confidence import build_sales_confidence, reconcile_branch_s
 from core.access import can_manage_rentabilidad, can_view_rentabilidad
 from reportes.services_rentabilidad_mensual import (
     aplicar_costos_en_memoria, leer_costos_mensuales, costos_de_sucursal, ETIQUETAS,
+    _sucursales_centrales,
 )
 
 # Palabras clave que identifican productos de tipo anticipo/pasivo
@@ -189,30 +190,55 @@ def _build_gastos_panel(resultado, sucursal_ids):
     from core.models import Sucursal
 
     por_categoria = defaultdict(lambda: {"total": Decimal("0"), "registros": 0})
-    por_sucursal, pendientes, globales = [], [], []
-    for sucursal in Sucursal.objects.filter(pk__in=sucursal_ids):
+    por_sucursal, pendientes, globales, previstos = [], [], [], []
+    total_general, registros_general = Decimal("0"), 0
+    total_previsto_general = Decimal("0")
+    sucursal_ids = set(sucursal_ids)
+    # Un mes futuro o una sucursal sin ventas/real queda fuera de
+    # `registros_del_mes` y por tanto de `sucursal_ids`; su previsto (contrato
+    # vigente sin recibo) sigue siendo visible aquí sin inventar ventas ni
+    # costos reales: sólo se agrega para la lectura de previstos, no al total,
+    # registros, categorías ni cobertura por sucursal (financieros).
+    ids_con_previsto = {p["sucursal_id"] for p in resultado.get("previstos", []) if p.get("sucursal_id")}
+    for sucursal in Sucursal.objects.filter(pk__in=sucursal_ids | ids_con_previsto):
         resumen = costos_de_sucursal(resultado, sucursal.pk)
-        por_sucursal.append({
-            "centro_costo__sucursal__nombre": sucursal.nombre, "total": resumen["total"],
-            "registros": len(resumen["filas"]), "completo": resumen["completo"],
-            "cobertura_pct": resumen["cobertura_pct"],
-            "faltantes": resumen["familias_faltantes_display"],
-        })
-        pendientes.extend(resumen["pendientes"])
-        # Los pendientes sin sucursal son los mismos para todas: se listan una vez.
+        total_previsto_general += resumen["total_previsto"]
+        for fila in resumen["previstos"]:
+            previstos.append({**fila, "sucursal_nombre": sucursal.nombre})
+        if sucursal.pk not in sucursal_ids:
+            continue
         globales = resumen["pendientes_globales"]
+        pendientes.extend(resumen["pendientes"])
+        total_general += resumen["total"]
+        registros_general += len(resumen["filas"])
+        # Un centro central (CEDIS) no es tienda minorista: no aparece en la
+        # tabla de cobertura por tienda ni exige familias de piso de venta,
+        # pero su costo real y sus pendientes propios no se pierden: siguen
+        # sumando al total, por categoría y a la lista de pendientes.
+        if resumen["es_comercial"]:
+            por_sucursal.append({
+                "centro_costo__sucursal__nombre": sucursal.nombre, "total": resumen["total"],
+                "registros": len(resumen["filas"]), "completo": resumen["completo"],
+                "cobertura_pct": resumen["cobertura_pct"],
+                "faltantes": resumen["familias_faltantes_display"],
+                "previsto": resumen["total_previsto"],
+            })
         for fila in resumen["filas"]:
             categoria = por_categoria[fila["familia"]]
             categoria.update(categoria_gasto__codigo=fila["familia"], categoria_gasto__nombre=ETIQUETAS[fila["familia"]])
             categoria["total"] += fila["monto_mensual"]
             categoria["registros"] += 1
     return {
-        "total": sum((f["total"] for f in por_sucursal), Decimal("0")),
-        "registros": sum(f["registros"] for f in por_sucursal),
+        "total": total_general,
+        "registros": registros_general,
         "por_categoria": sorted(por_categoria.values(), key=lambda f: f["total"], reverse=True),
         "por_sucursal": sorted(por_sucursal, key=lambda f: f["total"], reverse=True),
         "pendientes": pendientes + globales,
         "pendientes_globales": globales,
+        # Previsto: contratos vigentes sin real que los sustituya; nunca se
+        # suma al total confirmado ni al punto de equilibrio/utilidad.
+        "previstos": sorted(previstos, key=lambda f: (f["sucursal_nombre"], f["familia"])),
+        "total_previsto": total_previsto_general,
         "cobertura_pct": (
             int(round(sum(f["cobertura_pct"] for f in por_sucursal) / len(por_sucursal)))
             if por_sucursal else 0
@@ -221,11 +247,15 @@ def _build_gastos_panel(resultado, sucursal_ids):
     }
 
 
-def _build_alertas_panel(sucursales_data, productos_panel, gastos_panel, max_sale_date, periodo):
+def _build_alertas_panel(sucursales_data, productos_panel, gastos_panel, max_sale_date, periodo, centrales=None):
     alertas = []
     for item in sucursales_data:
         r = item["obj"]
-        if r.ventas_netas > 0 and r.gasto_fijo_total == 0:
+        # Centros centrales (CEDIS) no tienen alertas comerciales de piso de venta.
+        if item.get("es_central") or (centrales and r.sucursal_id in centrales):
+            continue
+        es_comercial = (getattr(r, "gastos_mensuales", None) or {}).get("es_comercial", True)
+        if es_comercial and r.ventas_netas > 0 and r.gasto_fijo_total == 0:
             alertas.append({
                 "nivel": "alto",
                 "titulo": f"{r.sucursal.nombre}: sin gastos reales",
@@ -237,7 +267,7 @@ def _build_alertas_panel(sucursales_data, productos_panel, gastos_panel, max_sal
                 "titulo": f"{r.sucursal.nombre}: margen bruto bajo",
                 "detalle": f"Margen bruto {r.porcentaje_margen_bruto}%. Revisar mezcla de venta, costos de producción/reventa y descuentos.",
             })
-        if r.gasto_fijo_total > 0 and r.fuente_gastos_incompleta:
+        if es_comercial and r.gasto_fijo_total > 0 and r.fuente_gastos_incompleta:
             faltan = ", ".join(r.gastos_faltantes_display) or "algunas fuentes"
             alertas.append({
                 "nivel": "medio",
@@ -299,7 +329,15 @@ def _render_cierre_dashboard(request, cierre, periodo, sucursal_id=None):
     context = resumen_cierre_mensual(cierre, periodo, sucursal_id)
     for fila in [*context["filas"], context["total"]]:
         fila["gastos_operativos"] = fila["gasto_directo"] + fila["administracion"] + fila["logistica"]
-    ranking = sorted(context["filas"], key=lambda fila: fila["utilidad"], reverse=True)
+    # Marcar centros centrales (CEDIS) para que el template los omita de la tabla
+    # comercial; sus costos siguen sumando al total empresa.
+    _centrales = _sucursales_centrales()
+    for fila in context["filas"]:
+        fila["es_central"] = fila.get("sucursal_id") in _centrales
+    ranking = sorted(
+        (fila for fila in context["filas"] if not fila.get("es_central")),
+        key=lambda fila: fila["utilidad"], reverse=True
+    )
     periodos = set(SucursalRentabilidad.objects.values_list("periodo", flat=True))
     periodos.update(date(2026, fila["mes"], 1) for fila in cierre["detalle"])
     periodos.update(selected_sales_facts(start_date=date(2025, 1, 1),
@@ -384,6 +422,12 @@ def dashboard_rentabilidad(request):
             "peso_venta": Decimal("0"),
         })
 
+    # Identificar centros centrales (CEDIS) para excluirlos de la tabla comercial
+    # y de los rankings. Sus costos/merma siguen sumando al total empresa.
+    _centrales = costos_mensuales.get("sucursales_centrales") or set()
+    for item in sucursales_data:
+        item["es_central"] = item["obj"].sucursal_id in _centrales
+
     totales = {
         "ventas_brutas":      sum(r["obj"].ventas_brutas        for r in sucursales_data),
         "ventas_netas":       sum(r["obj"].ventas_netas         for r in sucursales_data),
@@ -410,10 +454,13 @@ def dashboard_rentabilidad(request):
 
     conteo_estados = {}
     for estado in EstadoRentabilidad:
-        conteo_estados[estado.value] = sum(1 for r in sucursales_data if r["obj"].estado == estado)
+        conteo_estados[estado.value] = sum(
+            1 for r in sucursales_data
+            if r["obj"].estado == estado and not r.get("es_central")
+        )
 
-    # Alertas urgentes (alerta_nivel == 2)
-    alertas_urgentes = [r for r in sucursales_data if r["obj"].alerta_nivel == 2]
+    # Alertas urgentes (alerta_nivel == 2) — sólo sucursales comerciales
+    alertas_urgentes = [r for r in sucursales_data if r["obj"].alerta_nivel == 2 and not r.get("es_central")]
 
     resultado = costos_mensuales["resultado"]
     ventas_fuente = dict(resultado["fuente"])
@@ -456,18 +503,48 @@ def dashboard_rentabilidad(request):
 
     sales_confidence = build_sales_confidence(start_date=fecha_inicio, end_date=fecha_fin,
                                             aplicar_componentes_incrementales=True)
+    # Global: protegido mientras CUALQUIER sucursal (incluido CEDIS) tenga costos
+    # pendientes; los costos de CEDIS suman al total empresa, así que sus pendientes
+    # sí invalidan el margen global.
     totales["margen_disponible"] = bool(
         fuente_estado["cuadra"] and sales_confidence["margin"] is not None
-        and all(not item["obj"].costos_pendientes for item in sucursales_data if item["obj"].en_perimetro_fuente)
+        and all(not item["obj"].costos_pendientes for item in sucursales_data
+                if item["obj"].en_perimetro_fuente)
     )
     if not totales["margen_disponible"]:
         totales["pct_margen_bruto"] = None
         totales["pct_utilidad"] = None
+    # Por sucursal: cada tienda usa SU propia existencia en la fuente fiscal y su
+    # ausencia de discrepancias individuales y su evidencia de costo/identidad.
+    _branch_sources = {row["branch_id"] for row in ventas_fuente["by_branch"] if row["total"] > 0}
+    _discrepancy_ids = {d["branch_id"] for d in conciliacion["discrepancies"]}
+    for item in sucursales_data:
+        r = item["obj"]
+        if item.get("es_central") or not r.en_perimetro_ventas or r.ventas_netas <= 0 or r.costos_pendientes:
+            item["margen_disponible"] = False
+            continue
+        item["margen_disponible"] = False
+        if r.sucursal_id in _branch_sources and r.sucursal_id not in _discrepancy_ids:
+            confianza = build_sales_confidence(
+                start_date=fecha_inicio, end_date=fecha_fin,
+                aplicar_componentes_incrementales=True, sucursal_id=r.sucursal_id,
+            )
+            item["margen_disponible"] = confianza["margin"] is not None
 
     diagnostico = {
-        "ranking_margen": sorted((item for item in sucursales_data if item["obj"].en_perimetro_ventas), key=lambda item: item["obj"].porcentaje_margen_bruto) if totales["margen_disponible"] else [],
-        "ranking_utilidad": sorted(sucursales_data, key=lambda item: item["obj"].utilidad_operativa, reverse=True) if totales["margen_disponible"] else [],
-        "ranking_pe": sorted(sucursales_data, key=lambda item: item["obj"].porcentaje_avance_pe),
+        # ranking_margen: sólo items con margen individual disponible; independiente del bloqueo global.
+        "ranking_margen": sorted(
+            (item for item in sucursales_data if item.get("margen_disponible") and not item.get("es_central")),
+            key=lambda item: item["obj"].porcentaje_margen_bruto,
+        ),
+        "ranking_utilidad": sorted(
+            (item for item in sucursales_data if not item.get("es_central")),
+            key=lambda item: item["obj"].utilidad_operativa, reverse=True,
+        ) if totales["margen_disponible"] else [],
+        "ranking_pe": sorted(
+            (item for item in sucursales_data if not item.get("es_central")),
+            key=lambda item: item["obj"].porcentaje_avance_pe,
+        ),
         "interpretacion": [
             {
                 "titulo": "Margen bruto",
@@ -497,6 +574,7 @@ def dashboard_rentabilidad(request):
         gastos_panel,
         fuente_estado["max_sale_date"],
         periodo,
+        centrales=_centrales,
     )
 
     context = {
@@ -504,6 +582,7 @@ def dashboard_rentabilidad(request):
         "active_tab":           active_tab,
         "periodos_disponibles": periodos_disponibles,
         "sucursales_data":      sucursales_data,
+        "sucursales_count":     sum(1 for item in sucursales_data if not item.get("es_central")),
         "totales":              totales,
         "costos_centrales": resultado["centrales"],
         "conteo_estados":       conteo_estados,

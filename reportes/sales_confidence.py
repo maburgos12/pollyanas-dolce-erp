@@ -132,15 +132,18 @@ def selected_sales_facts(*, start_date, end_date, branch_id=None):
 
 
 
-def build_sales_confidence(*, start_date, end_date, aplicar_componentes_incrementales=False):
+def build_sales_confidence(*, start_date, end_date, aplicar_componentes_incrementales=False, sucursal_id=None):
     """Coverage refers to observed facts, not certified operational completeness.
 
     Keep historical ERP branch IDs and product keys. Select a single source per
     branch/day (not per product) so alternate catalogs cannot duplicate revenue.
     A positive stored margin alone is never evidence of backed costing.
+
+    Pass sucursal_id to scope confidence to a single branch; default None keeps
+    full-chain behaviour so existing callers are unaffected.
     """
     # Unassigned rows have no reliable branch identity; retain them as pending.
-    facts = selected_sales_facts(start_date=start_date, end_date=end_date)
+    facts = selected_sales_facts(start_date=start_date, end_date=end_date, branch_id=sucursal_id)
     summary = facts.aggregate(
         rows=Count("id"), branches=Count("sucursal_id", distinct=True),
         days_observed=Count("fecha", distinct=True), latest_sale=Max("fecha"),

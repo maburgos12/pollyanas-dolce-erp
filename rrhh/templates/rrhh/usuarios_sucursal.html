@@ -35,6 +35,7 @@
           <td>
             <div class="us-name">{{ u.get_full_name|default:u.username }}</div>
             <div class="us-username">{{ u.username }}</div>
+            <a href="{% url 'rrhh:usuario_inventarios' u.pk %}">Inventarios y comodín</a>
           </td>
           <td>
             {% if u.userprofile.sucursal %}
