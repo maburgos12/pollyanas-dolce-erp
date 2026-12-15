@@ -52,12 +52,12 @@ class JornadaPersonalForm(forms.Form):
 
     def __init__(self, *args, turnos, **kwargs):
         super().__init__(*args, **kwargs)
-        opciones = [("", "Selecciona turno o descanso"), ("descanso", "Descanso")]
+        opciones = [("", "Sin horario"), ("descanso", "Descanso")]
         opciones += [(str(t.pk), f"{t.nombre} · {t.hora_entrada:%H:%M}–{t.hora_salida:%H:%M}") for t in turnos]
         for indice, nombre in enumerate(_JORNADA_DIAS):
             self.fields[f"dia_{indice}"] = forms.ChoiceField(label=nombre, choices=[*opciones, ("otro", "Otro horario")])
-            self.fields[f"entrada_{indice}"] = forms.TimeField(label="Entrada", required=False, widget=forms.TimeInput(attrs={"type": "time"}, format="%H:%M"))
-            self.fields[f"salida_{indice}"] = forms.TimeField(label="Salida", required=False, widget=forms.TimeInput(attrs={"type": "time"}, format="%H:%M"))
+            self.fields[f"entrada_{indice}"] = forms.TimeField(label="Entrada", required=False, widget=forms.TimeInput(attrs={"type": "time", "aria-label": f"Entrada de {nombre.lower()}"}, format="%H:%M"))
+            self.fields[f"salida_{indice}"] = forms.TimeField(label="Salida", required=False, widget=forms.TimeInput(attrs={"type": "time", "aria-label": f"Salida de {nombre.lower()}"}, format="%H:%M"))
         for field in self.fields.values():
             field.widget.attrs["class"] = "input-field"
 
@@ -179,7 +179,15 @@ def editar_horario(request, pk):
         }
     usados = [t for t in configuracion.values() if t]
     turnos = list(Turno.objects.filter(Q(activo=True) | Q(pk__in=usados)).order_by("hora_entrada", "hora_salida", "nombre"))
-    initial = {f"dia_{i}": str(t) if t else "descanso" for i, t in configuracion.items()}
+    horas_turnos = {
+        str(t.pk): {"entrada": t.hora_entrada.strftime("%H:%M"), "salida": t.hora_salida.strftime("%H:%M")}
+        for t in turnos
+    }
+    initial = {}
+    for i, turno_id in configuracion.items():
+        initial[f"dia_{i}"] = str(turno_id) if turno_id else "descanso"
+        for campo, hora in horas_turnos.get(str(turno_id), {}).items():
+            initial[f"{campo}_{i}"] = hora
     initial.update(fecha=max(fecha, hoy), revision=revision_jornada_personal(empleado))
     form = JornadaPersonalForm(request.POST if request.method == "POST" else None, initial=initial, turnos=turnos)
     filtros_regreso = {k: request.GET[k] for k in FiltrosHorarios.base_fields if k in request.GET}
@@ -217,5 +225,5 @@ def editar_horario(request, pk):
         "module_tabs": _module_tabs("empleados", request.user), "persona": empleado,
         "form": form, "campos_dia": [(form[f"dia_{i}"], form[f"entrada_{i}"], form[f"salida_{i}"]) for i in range(7)], "semana": semana,
         "dias": list(zip(_JORNADA_DIAS, dias)), "perfil": perfil, "perfiles": catalogo,
-        "regreso": regreso, "filtros_regreso": filtros_regreso,
+        "regreso": regreso, "filtros_regreso": filtros_regreso, "horas_turnos": horas_turnos,
     }, status=400 if request.method == "POST" else 200)
