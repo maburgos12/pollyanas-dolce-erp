@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Horarios del personal{% endblock %}
+{% block page_title %}Horarios del personal{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'css/template_modules/rrhh-horarios.css' %}">{% endblock %}
+{% block content %}
+<section class="module-tabs rrhh-tabs" aria-label="Submódulos RRHH">
+  {% for tab in module_tabs %}<a href="{% url tab.url_name %}" class="module-tab {% if tab.active %}active{% endif %}">{{ tab.label }}</a>{% endfor %}
+</section>
+<div class="rrhh-horarios">
+  <nav aria-label="Vista de personal"><a href="{% url 'rrhh:empleados' %}">Empleados</a> / Horarios</nav>
+  <form method="get" class="horarios-filtros" aria-label="Filtrar horarios">
+    {% for campo in filtros %}
+      {% if campo.name == "faltantes" %}
+        <label class="horarios-faltantes">{{ campo }} {{ campo.label }}</label>
+      {% else %}
+        <div class="horarios-campo">{{ campo.label_tag }}{{ campo }}{{ campo.errors }}</div>
+      {% endif %}
+    {% endfor %}
+    <button type="submit" class="btn btn-primary">Consultar</button>
+  </form>
+  <details class="horarios-perfiles" id="perfiles-semanales" {% if mostrar_perfiles %}open{% endif %}>
+    <summary>Ver qué incluye cada perfil de la lista</summary>
+    {% for perfil, detalle in perfiles %}
+      <h3>{{ perfil.nombre }}</h3>
+      <ul class="horarios-dias">
+        {% for dia in detalle.dias_resumen %}<li><span>{{ dia.nombre }}</span><strong>{{ dia.horario }}</strong></li>{% endfor %}
+      </ul>
+    {% empty %}<p>No hay perfiles activos.</p>{% endfor %}
+  </details>
+  <div class="table-responsive horarios-scroll" role="region" aria-label="Horario semanal por colaborador" tabindex="0">
+    <table class="horarios-tabla">
+      <caption>Semana del {{ semana|date:"d/m/Y" }} · {{ filas|length }} colaboradores</caption>
+      <thead><tr>
+        <th scope="col">Colaborador</th>
+        {% for dia, fecha in dias_semana %}<th scope="col">{{ dia }}<small>{{ fecha|date:"d/m" }}</small></th>{% endfor %}
+        <th scope="col">Por revisar</th>
+        {% if can_manage %}<th scope="col">Jornada</th>{% endif %}
+      </tr></thead>
+      <tbody>
+      {% for fila in filas %}
+        <tr>
+          <th scope="row">{{ fila.empleado.nombre }}<small>{% firstof fila.empleado.sucursal_ref.nombre fila.empleado.sucursal "Sin sucursal" %} · {% firstof fila.empleado.get_departamento_display "Sin área" %}</small>
+          {% if fila.perfiles %}<small>{{ fila.perfiles|join:", " }}</small>{% endif %}</th>
+          {% for dia in fila.dias %}<td class="horarios-{{ dia.estado }}">{{ dia.texto }}</td>{% endfor %}
+          <td>{% if fila.faltan %}{{ fila.faltan }} día{{ fila.faltan|pluralize:"s" }}{% else %}—{% endif %}</td>
+          {% if can_manage %}<td><a href="{% url 'rrhh:editar_horario' fila.empleado.pk %}?semana={{ semana|date:'Y-m-d' }}&amp;{{ consulta }}" aria-label="Editar jornada de {{ fila.empleado.nombre }}">Editar</a></td>{% endif %}
+        </tr>
+      {% empty %}
+        <tr><td colspan="{% if can_manage %}10{% else %}9{% endif %}">No hay colaboradores con esta selección.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
