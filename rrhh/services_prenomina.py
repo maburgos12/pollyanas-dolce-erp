@@ -10,7 +10,6 @@ from django.db.models import Q
 
 from rrhh.models import (
     AjusteAsistencia,
-    AsistenciaEmpleado,
     Empleado,
     HoraExtra,
     IncapacidadEmpleado,
@@ -19,6 +18,10 @@ from rrhh.models import (
     PrenominaEmpleadoResumen,
     PrenominaMovimiento,
 )
+
+from .services_asistencia_contexto import cargar_contexto_asistencia
+from .services_cobertura_permisos import falta_justificada, tiene_actividad_real
+from .services_prenomina_asistencia import conciliar_asistencia_prenomina
 
 
 TIPOS_RETARDO = {
@@ -101,15 +104,20 @@ def recalcular_corte_prenomina(corte: PrenominaCorte) -> PrenominaCorte:
     empleados = _empleados_del_periodo(corte.fecha_inicio, corte.fecha_fin, corte.sucursal, corte.area)
     empleado_ids = [empleado.id for empleado in empleados]
 
+    contexto_asistencia = cargar_contexto_asistencia(
+        empleados=empleados, fecha_inicio=corte.fecha_inicio, fecha_fin=corte.fecha_fin,
+    )
     incidencias_por_empleado = _incidencias_por_empleado(corte, empleado_ids)
-    asistencias_por_empleado = _asistencias_por_empleado(corte, empleado_ids)
+    asistencias_por_empleado = defaultdict(set)
+    for (empleado_id, fecha), asistencia in contexto_asistencia.asistencias.items():
+        if tiene_actividad_real(asistencia):
+            asistencias_por_empleado[empleado_id].add(fecha)
     ajustes_pendientes_por_empleado = _ajustes_pendientes_por_empleado(corte, empleado_ids)
     horas_extra_por_empleado = _horas_extra_por_empleado(
         corte,
         empleado_ids,
         horas_extra_asignadas_ids,
     )
-    incapacidades_por_empleado = _incapacidades_por_empleado(corte, empleado_ids)
 
     for empleado in empleados:
         resumen_data = _calcular_resumen_empleado(
@@ -120,7 +128,8 @@ def recalcular_corte_prenomina(corte: PrenominaCorte) -> PrenominaCorte:
             asistencias=asistencias_por_empleado.get(empleado.id, set()),
             ajustes_pendientes=ajustes_pendientes_por_empleado.get(empleado.id, 0),
             horas_extra=horas_extra_por_empleado.get(empleado.id, []),
-            incapacidades=incapacidades_por_empleado.get(empleado.id, []),
+            incapacidades=contexto_asistencia.incapacidades.get(empleado.id, []),
+            contexto_asistencia=contexto_asistencia,
         )
         PrenominaEmpleadoResumen.objects.create(corte=corte, empleado=empleado, **resumen_data)
 
@@ -152,22 +161,6 @@ def _incidencias_por_empleado(corte: PrenominaCorte, empleado_ids: list[int]):
     grouped = defaultdict(list)
     for incidencia in incidencias:
         grouped[incidencia.empleado_id].append(incidencia)
-    return grouped
-
-
-def _asistencias_por_empleado(corte: PrenominaCorte, empleado_ids: list[int]):
-    grouped = defaultdict(set)
-    asistencias_con_marca = AsistenciaEmpleado.objects.filter(
-        empleado_id__in=empleado_ids,
-        fecha__range=(corte.fecha_inicio, corte.fecha_fin),
-    ).filter(
-        Q(entrada__isnull=False)
-        | Q(salida_comida__isnull=False)
-        | Q(regreso_comida__isnull=False)
-        | Q(salida__isnull=False)
-    )
-    for empleado_id, fecha in asistencias_con_marca.values_list("empleado_id", "fecha"):
-        grouped[empleado_id].add(fecha)
     return grouped
 
 
@@ -237,6 +230,7 @@ def _calcular_resumen_empleado(
     ajustes_pendientes: int,
     horas_extra: list[HoraExtra],
     incapacidades: list[IncapacidadEmpleado],
+    contexto_asistencia,
 ) -> dict:
     fechas_laborables = [
         fecha for fecha in fechas if not empleado.fecha_ingreso or fecha >= empleado.fecha_ingreso
@@ -262,7 +256,7 @@ def _calcular_resumen_empleado(
             fechas_incapacidad.add(cursor)
             cursor += timedelta(days=1)
 
-    from .services_cobertura_permisos import falta_justificada
+    incidencias_vigentes = []
     for incidencia in incidencias:
         if falta_justificada(incidencia):
             continue
@@ -270,6 +264,7 @@ def _calcular_resumen_empleado(
             continue
         if incidencia.fecha in fechas_incapacidad:
             continue
+        incidencias_vigentes.append(incidencia)
         if incidencia.tipo in {IncidenciaAsistencia.TIPO_FALTA, IncidenciaAsistencia.TIPO_FALTA_RETARDOS}:
             faltas += 1
             if incidencia.estado == IncidenciaAsistencia.ESTADO_CONCILIADO:
@@ -343,6 +338,9 @@ def _calcular_resumen_empleado(
         "snapshot": {
             "dias_pre_ingreso": dias_pre_ingreso,
             "incidencias": mensajes,
+            "asistencia_diaria": conciliar_asistencia_prenomina(
+                contexto_asistencia, empleado, fechas, incidencias_vigentes,
+            ),
             "incapacidades": incapacidades_dias,
         },
     }

@@ -188,13 +188,17 @@ class ContingenciaTests(TestCase):
     def test_prenomina_abierta_actualiza_solo_resumen_y_falta_generada_afectados(self):
         i = I.objects.create(empleado=self.empleado,fecha=self.dia,tipo='falta',estado='conciliado')
         corte = recalcular_corte_prenomina(self.corte())
-        self.assertEqual(corte.resumenes.get(empleado=self.empleado).faltas,1)
+        resumen = corte.resumenes.get(empleado=self.empleado)
+        self.assertEqual(resumen.faltas,1)
+        self.assertIn("asistencia_diaria", resumen.snapshot)
         self.assertTrue(corte.movimientos.filter(fuente_id=str(i.pk)).exists())
         otro = Empleado.objects.create(codigo='NO-AFECTADO',nombre='Fuera del alcance',fecha_ingreso=date(2026,1,1))
         datos = dict(self.datos,alcance='empleados',empleados=[self.empleado.pk])
         self.aprobar(datos)
         self.assertFalse(corte.movimientos.filter(fuente_id=str(i.pk)).exists())
-        self.assertEqual(corte.resumenes.get(empleado=self.empleado).faltas,0)
+        resumen.refresh_from_db()
+        self.assertEqual(resumen.faltas,0)
+        self.assertNotIn("asistencia_diaria", resumen.snapshot)
 
     def test_nomina_cerrada_bloquea(self):
         from rrhh.models import NominaPeriodo, NominaLinea

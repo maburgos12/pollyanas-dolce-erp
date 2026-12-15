@@ -20,15 +20,21 @@ from rrhh.exporters.contpaqi_prenomina import (
 )
 from rrhh.models import (
     AjusteAsistencia,
+    AsignacionJornadaEmpleado,
+    AsignacionTurnoEmpleado,
     AsistenciaEmpleado,
     Empleado,
     HoraExtra,
     IncapacidadEmpleado,
     IncidenciaAsistencia,
+    JornadaSemanal,
+    JornadaSemanalDia,
+    PermisoSalida,
     PrenominaCorte,
     PrenominaEmpleadoResumen,
     PrenominaEquivalenciaCONTPAQi,
     PrenominaMovimiento,
+    Turno,
 )
 from rrhh.services_ajustes_asistencia import (
     aprobar_ajuste_asistencia,
@@ -438,6 +444,111 @@ class PrenominaServiceTests(TestCase):
             ).count(),
             0,
         )
+
+    def test_recalculo_concilia_jornada_y_evidencia_sin_editar_fuentes(self):
+        inicio = date(2026, 6, 15)
+        fin = inicio + timedelta(days=8)
+        turno = Turno.objects.create(nombre="Turno de prueba", hora_entrada=time(8), hora_salida=time(16))
+        jornada = JornadaSemanal.objects.create(nombre="Semana de prueba")
+        for dia in range(7):
+            JornadaSemanalDia.objects.create(jornada=jornada, dia_semana=dia, turno=turno if dia < 6 else None)
+        asignacion = AsignacionJornadaEmpleado.objects.create(
+            empleado=self.empleado, jornada=jornada, fecha_inicio=inicio,
+            fecha_fin=inicio + timedelta(days=6), motivo="Horarios de prueba",
+        )
+        AsistenciaEmpleado.objects.create(
+            empleado=self.empleado, fecha=inicio, fuente=AsistenciaEmpleado.FUENTE_POINT,
+            entrada=aware(inicio, time(8)), salida=aware(inicio, time(16)),
+        )
+        martes = inicio + timedelta(days=1)
+        incompleta = AsistenciaEmpleado.objects.create(
+            empleado=self.empleado, fecha=martes, entrada=aware(martes, time(8)),
+        )
+        for diferencia, tipo in (
+            (2, PermisoSalida.TIPO_PERMISO_DIA), (4, PermisoSalida.TIPO_PERMISO_HORA),
+        ):
+            fecha = inicio + timedelta(days=diferencia)
+            PermisoSalida.objects.create(
+                empleado=self.empleado, tipo=tipo, estado=PermisoSalida.ESTADO_APROBADO,
+                fecha_inicio=aware(fecha, time(8)), fecha_fin=aware(fecha, time(10)),
+            )
+        IncapacidadEmpleado.objects.create(
+            empleado=self.empleado, fecha_inicio=inicio + timedelta(days=3),
+            fecha_fin=inicio + timedelta(days=3),
+        )
+        IncidenciaAsistencia.objects.create(
+            empleado=self.empleado, fecha=inicio + timedelta(days=5),
+            tipo=IncidenciaAsistencia.TIPO_FALTA, estado=IncidenciaAsistencia.ESTADO_CONCILIADO,
+        )
+        corte = crear_corte_prenomina(
+            fecha_inicio=inicio, fecha_fin=fin, fecha_corte=fin, creado_por=self.user,
+        )
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(
+            [diario[campo] for campo in ("programados", "con_checada", "justificados", "faltas_confirmadas", "por_revisar")],
+            [6, 2, 2, 1, 4],
+        )
+        self.assertIn("Checada incompleta", diario["dias"][1]["motivos"][0])
+        self.assertIn("Permiso aprobado de día completo", diario["dias"][2]["evidencia"])
+        self.assertEqual(diario["dias"][3]["evidencia"], ["Incapacidad"])
+        self.assertEqual(diario["dias"][4]["evidencia"], [])
+        self.assertEqual(diario["dias"][6]["jornada"], "Descanso programado")
+        self.assertEqual(diario["dias"][7]["jornada"], "Sin horario confirmado")
+
+        asignacion.fecha_fin = fin
+        asignacion.save(update_fields=["fecha_fin"])
+        recalcular_corte_prenomina(corte)
+        actualizado = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(actualizado["programados"], 8)
+        self.assertEqual(actualizado["faltas_confirmadas"], 1)
+        self.assertEqual(actualizado["dias"][7]["jornada"], "Programada")
+        incompleta.refresh_from_db()
+        self.assertEqual(incompleta.entrada, aware(martes, time(8)))
+        self.assertIsNone(incompleta.salida)
+        self.assertEqual(IncidenciaAsistencia.objects.count(), 1)
+
+    def test_falta_conciliada_con_permiso_parcial_requiere_verificar_cobertura(self):
+        fecha = date(2026, 6, 16)
+        permiso = PermisoSalida.objects.create(
+            empleado=self.empleado, fecha_inicio=aware(fecha, time(8)), fecha_fin=aware(fecha, time(10)),
+            tipo=PermisoSalida.TIPO_PERMISO_HORA, estado=PermisoSalida.ESTADO_APROBADO,
+        )
+        falta = IncidenciaAsistencia.objects.create(
+            empleado=self.empleado, fecha=fecha, permiso=permiso,
+            tipo=IncidenciaAsistencia.TIPO_FALTA, estado=IncidenciaAsistencia.ESTADO_CONCILIADO,
+        )
+        corte = crear_corte_prenomina(
+            fecha_inicio=fecha, fecha_fin=fecha, fecha_corte=fecha, creado_por=self.user,
+        )
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(diario["justificados"], 0)
+        self.assertEqual(diario["faltas_confirmadas"], 0)
+        self.assertEqual(diario["por_revisar"], 1)
+        self.assertIn("Verifica la cobertura del turno.", " ".join(diario["dias"][0]["motivos"]))
+        self.assertTrue(corte.movimientos.filter(fuente_id=str(falta.pk)).exists())
+
+    def test_un_turno_legacy_no_confirma_trabajo_el_domingo(self):
+        domingo = date(2026, 6, 21)
+        turno = Turno.objects.create(nombre="Turno anterior", hora_entrada=time(8), hora_salida=time(16))
+        AsignacionTurnoEmpleado.objects.create(empleado=self.empleado, turno=turno, fecha_inicio=domingo)
+        corte = crear_corte_prenomina(
+            fecha_inicio=domingo, fecha_fin=domingo, fecha_corte=domingo, creado_por=self.user,
+        )
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(diario["programados"], 0)
+        self.assertEqual(diario["dias"][0]["jornada"], "Sin horario confirmado")
+
+    def test_un_corte_exportado_conserva_el_desglose_guardado(self):
+        fecha = date(2026, 6, 10)
+        corte = crear_corte_prenomina(
+            fecha_inicio=fecha, fecha_fin=fecha, fecha_corte=fecha, creado_por=self.user,
+        )
+        resumen = corte.resumenes.get()
+        corte.estado = PrenominaCorte.ESTADO_EXPORTADO
+        corte.save(update_fields=["estado"])
+        with self.assertRaises(ValidationError):
+            recalcular_corte_prenomina(corte)
+        self.assertEqual(corte.resumenes.get().snapshot, resumen.snapshot)
 
     def test_falta_conciliada_genera_movimiento_si_tiene_equivalencia(self):
         PrenominaEquivalenciaCONTPAQi.objects.create(
@@ -1155,6 +1266,18 @@ class PrenominaViewTests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse("rrhh:prenomina_detail", kwargs={"pk": corte.pk}))
+
+    def test_recalcular_borrador_anterior_muestra_excepciones_con_fecha(self):
+        corte = self._crear_corte()
+        url = reverse("rrhh:prenomina_detail", args=[corte.pk])
+        self.assertContains(self.client.get(url), "Sin desglose diario guardado")
+        response = self.client.post(url, {"action": "recalcular"}, follow=True)
+        self.assertContains(response, "Faltas confirmadas")
+        self.assertContains(response, "por revisar</a>")
+        detalle = reverse("rrhh:prenomina_persona", args=[corte.pk, self.empleado.pk])
+        persona = self.client.get(detalle)
+        self.assertContains(persona, "2026-06-01")
+        self.assertContains(persona, "Falta un horario vigente para esta fecha.")
 
     def test_prenomina_detail_renderiza_tablas_y_recalcula(self):
         corte = self._crear_corte()

@@ -349,3 +349,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Consumidor de confianza**: `reportes/tests_sales_confidence.py` añade únicamente `net_amount=100` a la venta sintética que ya declara venta fiscal100; conserva sus assertions de margen70% y exclusión de sucursal sin fuente. Prueba de fallback ahora elimina Point del periodo y acredita fuente FactVentaDiaria real; neto cero no reconstruye ingreso.
 
 - **Consumidores históricos de neto cotejados en CI**: reserva `rentabilidad/tests_costos_fuente.py`, `rentabilidad/tests_reparto_historico.py`, `reportes/tests_reparto_historico.py`; únicamente completar netos sintéticos10/100/95 coherentes con sus importes originales. Se conservan todas las assertions de costo superior a venta, impuestos, conciliación y no escritura. 54 pruebas afectadas PG16 pasan; 70 pares reales enero-agosto cotejados coinciden exactamente Point/fiscal, además de los29 septiembre-noviembre.
+
+### 2026-12-14 · Conciliación del borrador de prenómina · America/Mazatlan
+- **Responsable**: codex-rrhh, rama `codex/rrhh-prenomina-conciliacion`.
+- **Reserva**: `rrhh/services_prenomina.py`, `rrhh/services_prenomina_asistencia.py`, `rrhh/services_asistencia_contexto.py`, `rrhh/services_contingencia.py`, `rrhh/tests_contingencia.py`, `rrhh/templates/rrhh/prenomina_detail.html`, `rrhh/templates/rrhh/prenomina_persona.html` y `rrhh/tests_prenomina.py`.
+- **Alcance**: proyección diaria para revisar borradores con datos existentes, sin reevaluar con escrituras las fuentes de asistencia ni cambiar equivalencias CONTPAQi.
+- **Estado**: preparación y revisión en curso. Sin dependencias de orden con otras tareas.
+- **Recursos**: PostgreSQL16 local sintético en tmpfs `erp-prenomina-conciliacion-20261214-db`, puerto 56141, dueño codex-rrhh. Evidencia externa en `~/.codex/task-artifacts/rrhh-prenomina-conciliacion-20261214`. Revisión 2026-12-15.
