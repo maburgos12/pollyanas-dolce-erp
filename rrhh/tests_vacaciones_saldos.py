@@ -1691,7 +1691,11 @@ class PrepararPeriodosVacacionalesTests(TestCase):
         )
         self.assertIn("REQUIERE_REVISION: 0", salida)
 
-    def test_empleado_sin_primer_aniversario_se_omite_sin_conflicto(self):
+    @patch(
+        "rrhh.management.commands.preparar_periodos_vacacionales.timezone.localdate",
+        return_value=date(2026, 12, 14),
+    )
+    def test_empleado_sin_primer_aniversario_se_omite_sin_conflicto(self, _localdate):
         empleado = Empleado.objects.create(
             nombre="Empleado sin primer aniversario",
             fecha_ingreso=date(2025, 12, 15),
