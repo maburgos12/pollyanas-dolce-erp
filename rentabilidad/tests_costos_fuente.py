@@ -236,7 +236,7 @@ class CostosFuenteTests(TestCase):
         product = PointProduct.objects.create(external_id="NEG", name="Empaque")
         ProductoReventaCosto.objects.create(producto_point=product, fecha_vigencia=periodo,
             costo_unitario=20, source_hash="negative-margin", metadata={"point_name": product.name})
-        PointDailySale.objects.create(branch=branch, product=product, sale_date=periodo, quantity=1, gross_amount=10)
+        PointDailySale.objects.create(branch=branch, product=product, sale_date=periodo, quantity=1, gross_amount=10, net_amount=10)
         row = leer_resultado_mensual(periodo)["sucursales"][suc.pk]
         self.assertEqual(row["pendientes"], [])
         self.assertEqual(len(row["advertencias"]), 1)

@@ -319,3 +319,33 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Orden**: independiente del control de fuentes históricas `erp-enlaces-reales`; PRs separados, publicar secuencialmente sobre base vigente con CI y publicador nativo. Evidencia externa `retirar-precios-escenarios-20261214`; entorno PG16 exclusivo port56139.
 
 - **Consumidores del retiro cotejados en CI**: `reportes/tests_presupuesto_nativo.py`, `reportes/tests_presupuesto_real.py` y `orquestacion/tests_presupuesto_sincronizacion.py`; mantener historial existente y estado de sincronización en Cierre y auditoría. Sólo expectativas y fixtures de pruebas; no cambiar motores ni lectores.
+### 2026-12-14 · Vigencia explícita en fuente de obligación histórica · America/Mazatlan
+- **Responsable**: Claude Code (sesión), rama `codex/reportes-enlaces-reales`, worktree propio `enlaces-reales-14dic`.
+- **Archivos modificados**: `reportes/services_gastos_compromisos.py` (único); nuevo `reportes/tests_fuente_obligacion_historica.py`.
+- **Bug corregido**: `crear_gasto_variable` de noviembre ejecutado en diciembre creaba `ReglaFuenteRubro OBLIGACION_GASTO` con `filtros={}` y `actualizado_en=diciembre`; `_asignar_cobertura` rechazaba el real histórico con "Sin historia verificable".
+- **Cambio mínimo**: `_asegurar_fuente_rubro` acepta `periodo=None` (kwarg opcional, retrocompatible). Al crear la regla NUEVA guarda `filtros={"desde": periodo.isoformat()}`. El único callsite `_crear_obligacion` pasa `periodo=periodo.replace(day=1)`. Reglas preexistentes, controles, porcentajes, modelos, APIs y seguridad sin cambio.
+- **Sin otros archivos**: los dos management commands que llaman a `_asegurar_fuente_rubro` sin `periodo` siguen con `filtros={}` como antes; no se modificaron.
+- **Pruebas**: 7 casos en `tests_fuente_obligacion_historica.py` (incluye preservación de regla existente y gasto sin soporte): regla guarda `desde`, lector devuelve COMPLETO en el periodo correcto, no inventa gasto en diciembre, mismo comportamiento para mayo, fuente conflictiva sigue rechazada.
+- **Validación local**: PostgreSQL16 `enlaces_reales` puerto56138. Resultados en `ENLACES-REALES-14DIC/CLAUDE-VALIDACION.json`.
+- **Qué espera del otro**: nada; cambio aislado en archivos no reclamados por otra tarea activa. No solicita despliegue, PR ni datos productivos.
+
+### 2026-12-14 · Márgenes por sucursal y exclusión de CEDIS · America/Mazatlan
+- **Responsable**: Claude Code (sesión), rama `codex/reportes-enlaces-reales`, worktree propio `enlaces-reales-14dic`.
+- **Archivos modificados**: `reportes/sales_confidence.py`, `rentabilidad/views_rentabilidad.py`, `rentabilidad/templates/rentabilidad/_cierre_integrado.html`, `rentabilidad/templates/rentabilidad/dashboard.html`, `rentabilidad/tests_margenes_por_sucursal.py` (reescrito).
+- **Bugs corregidos**:
+  1. `build_sales_confidence` acepta `sucursal_id=None` kwarg y pasa `branch_id` a `selected_sales_facts`; retro-compatible.
+  2. Vista usa confianza por sucursal (llamada individual) en vez de señal global; Leyva8 sin pendientes muestra margen aunque Matriz/Payán no.
+  3. Guarda global incluye CEDIS: sus costos de merma van al total empresa, así que sus pendientes sí invalidan el margen global.
+  4. `conteo_estados` y `alertas_urgentes` excluyen centros centrales.
+  5. Ambos templates excluyen CEDIS de la tabla comercial; nota de trazabilidad en vista global.
+- **Pruebas**: 13 casos en `tests_margenes_por_sucursal.py`: clasificación, confianza por sucursal y GETs reales de noviembre (tienda válida frente a otra pendiente, discrepancia ajena, merma central sin costo y preapertura); septiembre verifica HTML, totales y consulta central filtrada. Consumidores `tests_sales_confidence` y `tests_resultado_integral` cotejados en PostgreSQL16 propio.
+- **Coordinación**: conservar el retiro de Precios y escenarios de PR1938 al integrar; publicación secuencial. Codex corrigió la conciliación individual residual, preservó la guarda nativa de identidad y completó pruebas GET y revisión Haiku. CEDIS con merma sin costo conserva aviso visible y bloqueo del total.
+- **Qué espera del otro**: nada; archivos no reclamados por otra tarea activa.
+
+### 2026-12-14 · Neto original Point en resultado mensual · America/Mazatlan
+- **Misma tarea y responsable**: `erp-enlaces-reales`, Claude Haiku implementa y Codex coteja. Reserva adicional `rentabilidad/services_resultado.py` y `rentabilidad/tests_resultado_integral.py`; sin cambios en capturas ni contratos HTTP/modelos.
+- **Evidencia**: noviembre Bamoa y Sinaloa difieren al reconstruir bruto menos impuesto/descuento (un y tres centavos); `net_amount` de Point coincide exactamente con `FactVentaDiaria.venta_neta`. Precondiciones de las 29 combinaciones sucursal/mes de septiembre a noviembre cotejadas: netos coinciden y no hay filas de neto cero con base positiva.
+- **Aceptación**: usar neto original sin ampliar tolerancia de conciliación, conservar descuentos/costos/merma y GET sin escritura; fallback fiscal con la misma identidad de campo. Pruebas de centavos, cero legítimo, fallback y consumidores existentes.
+- **Consumidor de confianza**: `reportes/tests_sales_confidence.py` añade únicamente `net_amount=100` a la venta sintética que ya declara venta fiscal100; conserva sus assertions de margen70% y exclusión de sucursal sin fuente. Prueba de fallback ahora elimina Point del periodo y acredita fuente FactVentaDiaria real; neto cero no reconstruye ingreso.
+
+- **Consumidores históricos de neto cotejados en CI**: reserva `rentabilidad/tests_costos_fuente.py`, `rentabilidad/tests_reparto_historico.py`, `reportes/tests_reparto_historico.py`; únicamente completar netos sintéticos10/100/95 coherentes con sus importes originales. Se conservan todas las assertions de costo superior a venta, impuestos, conciliación y no escritura. 54 pruebas afectadas PG16 pasan; 70 pares reales enero-agosto cotejados coinciden exactamente Point/fiscal, además de los29 septiembre-noviembre.

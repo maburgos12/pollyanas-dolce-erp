@@ -125,7 +125,7 @@ class ResultadoIntegralTests(TestCase):
             hash_snapshot="integral", costo_total=1300, costo_mp=1000,
             costo_mo=200, costo_indirecto=100, rendimiento_cantidad=10)
         RecetaCostoVersion.objects.filter(pk=version.pk).update(creado_en=timezone.make_aware(datetime(2026, 8, 1)))
-        PointDailySale.objects.filter(pk=self.venta.pk).update(receta=receta, gross_amount=150, tax_amount=0, discount_amount=0)
+        PointDailySale.objects.filter(pk=self.venta.pk).update(receta=receta, gross_amount=150, tax_amount=0, discount_amount=0, net_amount=150)
         rent = registros_del_mes(self.periodo)[0]
         self.assertEqual(rent.costo_materia_prima, Decimal("200"))
         self.assertEqual(rent.costo_reventa, 0)
@@ -161,3 +161,50 @@ class ResultadoIntegralTests(TestCase):
         self.assertEqual(response.context["totales"]["resultado_empresa_parcial"], Decimal("420"))
         self.assertNotIn(centro.nombre, str(response.context["fuente_estado"]["discrepancias"]))
         self.assertContains(response, "Merma registrada sin ventas del mes")
+
+    def test_neto_diverge_centavo_de_bruto_menos_impuesto_descuento(self):
+        """Valida que se usa net_amount original exacto incluso cuando diverge 1 centavo de bruto-impuesto-descuento.
+        Caso real Bamoa nov: net_amount=189472.52 pero bruto-impuesto-desc=189472.53 (diff 0.01).
+        Caso real Sinaloa: net_amount=313269.50 pero bruto-impuesto-desc=313269.47 (diff 0.03).
+        """
+        # Escenario: divergencia de 0.01 (como Bamoa)
+        self.venta.gross_amount = Decimal("192957")
+        self.venta.tax_amount = Decimal("3047.50")
+        self.venta.discount_amount = Decimal("436.97")
+        self.venta.net_amount = Decimal("189472.52")  # Net original, no recalculado
+        self.venta.save()
+
+        # Verificar divergencia
+        recalc = self.venta.gross_amount - self.venta.tax_amount - self.venta.discount_amount
+        self.assertEqual(recalc, Decimal("189472.53"))  # Distinto a net_amount
+        self.assertEqual(self.venta.net_amount, Decimal("189472.52"))
+
+        rent = registros_del_mes(self.periodo)[0]
+        # Debe usar net_amount original exacto, no el recalculado
+        self.assertEqual(rent.ventas_netas, Decimal("189472.52"))
+        # ventas_brutas = neto + descuentos
+        expected_brutas = Decimal("189472.52") + Decimal("436.97")
+        self.assertEqual(rent.ventas_brutas, expected_brutas)
+        # Costos se mantienen igual
+        self.assertEqual(rent.costo_variable_total, Decimal("220"))
+
+    def test_fallback_fiscal_sin_net_amount_nativo_usa_venta_neta(self):
+        """Valida que FactVentaDiaria (fallback fiscal) expone net_amount = venta_neta correctamente."""
+        from reportes.models import FactVentaDiaria
+        from .services_resultado import ventas_para_costeo
+        self.venta.delete()
+        FactVentaDiaria.objects.filter(sucursal=self.sucursal, fecha=self.periodo).delete()
+        FactVentaDiaria.objects.create(fecha=self.periodo, sucursal=self.sucursal,
+            point_product=self.producto, producto_clave='FISCAL-NETO', producto_nombre='Producto',
+            cantidad=2, venta_neta=950, descuento=50, venta_total=1110, source_kind='V2_FACT')
+        self.assertIs(ventas_para_costeo(self.periodo, self.periodo).model, FactVentaDiaria)
+        rent = registros_del_mes(self.periodo)[0]
+        self.assertEqual(rent.ventas_netas, Decimal('950'))
+        self.assertEqual(rent.descuentos, Decimal('50'))
+        self.assertEqual(rent.costo_variable_total, Decimal('220'))
+
+    def test_neto_cero_original_no_se_reconstruye_como_ingreso(self):
+        PointDailySale.objects.filter(pk=self.venta.pk).update(net_amount=0)
+        rent = registros_del_mes(self.periodo)[0]
+        self.assertEqual(rent.ventas_netas, Decimal('0'))
+        self.assertEqual(rent.costo_variable_total, Decimal('220'))
