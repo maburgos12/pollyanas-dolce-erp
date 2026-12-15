@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+from hashlib import sha256
+from uuid import uuid4
 import re
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -12,7 +14,8 @@ from django.utils import timezone
 from core.access import can_manage_rrhh
 from core.audit import log_event
 
-from .models import AsignacionJornadaEmpleado, Empleado, JornadaSemanal
+from .models import (AsignacionJornadaEmpleado, Empleado,
+                     JornadaSemanal, JornadaSemanalDia, Turno)
 from .services_turnos import asignar_jornada_empleado
 
 
@@ -130,3 +133,103 @@ def aplicar_jornada_desde_post(*, empleado, post, actor, creacion=False):
         "motivo": motivo,
     })
     return ResultadoJornada(True, "Jornada semanal actualizada.", asignacion)
+
+
+def revision_jornada_personal(empleado):
+    """Huella de las asignaciones, incluidas las que aún no entran en vigor."""
+    campos = ("pk", "fecha_inicio", "fecha_fin")
+    semanas = list(empleado.jornadas_asignadas.order_by("pk").values_list(*campos, "jornada_id"))
+    turnos = list(empleado.turnos_asignados.order_by("pk").values_list(*campos, "turno_id"))
+    return sha256(repr((empleado.pk, empleado.fecha_ingreso, semanas, turnos)).encode()).hexdigest()
+
+
+@transaction.atomic
+def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, turnos):
+    if not can_manage_rrhh(actor):
+        raise PermissionDenied("No tienes permisos para gestionar jornadas de RRHH.")
+    empleado = Empleado.objects.select_for_update().get(pk=empleado.pk)
+    if not empleado.activo or fecha < empleado.fecha_ingreso:
+        raise ValidationError("La jornada debe iniciar a partir del ingreso de una persona activa.")
+    if len(turnos) != 7 or (fin and fin < fecha) or not motivo.strip():
+        raise ValidationError("Indica los siete días, la vigencia y el motivo.")
+    asignaciones = empleado.jornadas_asignadas.select_for_update(of=("self",)).select_related("jornada")
+    existente = asignaciones.filter(fecha_inicio=fecha).first()
+    if existente:
+        guardados = [dia.turno for dia in existente.jornada.dias.select_related("turno").order_by("dia_semana")]
+        if existente.fecha_fin == fin and existente.motivo == motivo and len(guardados) == 7 and all(
+            (guardado is not None and guardado.nombre == "Horario personal" and
+             (guardado.hora_entrada, guardado.hora_salida) == previsto)
+            if isinstance(previsto, tuple) else guardado == previsto
+            for guardado, previsto in zip(guardados, turnos)
+        ):
+            return "La jornada ya estaba guardada."
+        if fecha < timezone.localdate():
+            raise ValidationError("Ya existe una jornada histórica que inicia en esa fecha. Usa una fecha posterior para conservar el historial.")
+    if revision_jornada_personal(empleado) != revision:
+        raise ValidationError("Las asignaciones cambiaron. Abre de nuevo el horario antes de guardar.")
+    actual = existente or asignaciones.filter(fecha_inicio__lt=fecha).filter(
+        Q(fecha_fin__isnull=True) | Q(fecha_fin__gte=fecha)
+    ).first()
+    futura = asignaciones.filter(fecha_inicio__gt=fecha).order_by("fecha_inicio").first()
+    if futura and (fin is None or fin >= futura.fecha_inicio):
+        raise ValidationError("El cambio se cruza con una jornada posterior. Indica un fin anterior al próximo cambio.")
+    fin_original = actual.fecha_fin if actual else None
+    jornada_original = actual.jornada if actual else None
+    if actual and not existente:
+        actual.fecha_fin = fecha - timedelta(days=1)
+        actual.full_clean()
+        actual.save(update_fields=["fecha_fin"])
+        log_event(actor, "UPDATE", "rrhh.AsignacionJornadaEmpleado", str(actual.pk), {
+            "tipo": "cierre_por_jornada_personal", "empleado_id": empleado.pk,
+            "fecha_fin_anterior": fin_original.isoformat() if fin_original else None,
+            "fecha_fin_nueva": actual.fecha_fin.isoformat(), "motivo": motivo,
+        })
+
+    jornada = JornadaSemanal.objects.create(
+        nombre=f"Jornada personal · {empleado.pk} · {uuid4().hex[:12]}",
+        descripcion="Jornada individual registrada desde Horarios", activo=False,
+    )
+    personales = {
+        horas: Turno.objects.create(
+            nombre="Horario personal", hora_entrada=horas[0], hora_salida=horas[1],
+            activo=False, deteccion_por_checada=False,
+        ) for horas in dict.fromkeys(t for t in turnos if isinstance(t, tuple))
+    }
+    dias = [
+        JornadaSemanalDia(jornada=jornada, dia_semana=i, turno=personales.get(turno, turno))
+        for i, turno in enumerate(turnos)
+    ]
+    JornadaSemanalDia.objects.bulk_create(dias)
+    if existente:
+        existente.jornada = jornada
+        existente.fecha_fin = fin
+        existente.motivo = motivo
+        existente.creado_por = actor
+        existente.full_clean()
+        existente.save(update_fields=["jornada", "fecha_fin", "motivo", "creado_por"])
+        asignacion = existente
+    else:
+        asignacion = asignar_jornada_empleado(
+            empleado=empleado, jornada=jornada, fecha_inicio=fecha, fecha_fin=fin, motivo=motivo, actor=actor,
+        )
+    log_event(actor, "UPDATE" if existente else "CREATE", "rrhh.AsignacionJornadaEmpleado", str(asignacion.pk), {
+        "tipo": "jornada_personal", "empleado_id": empleado.pk, "jornada_id": jornada.pk,
+        "jornada_anterior_id": jornada_original.pk if jornada_original else None,
+        "fecha_fin_anterior": fin_original.isoformat() if fin_original else None,
+        "fecha_inicio": fecha.isoformat(), "fecha_fin": fin.isoformat() if fin else None,
+        "turno_por_dia": [dia.turno_id for dia in dias], "motivo": motivo,
+    })
+    if actual and fin and (fin_original is None or fin < fin_original):
+        reanudada = asignar_jornada_empleado(
+            empleado=empleado, jornada=jornada_original, fecha_inicio=fin + timedelta(days=1),
+            fecha_fin=fin_original, motivo="Reanudación después de una jornada temporal", actor=actor,
+        )
+        if actual.proteger_reingesta_historica:
+            reanudada.proteger_reingesta_historica = True
+            reanudada.save(update_fields=["proteger_reingesta_historica"])
+        log_event(actor, "CREATE", "rrhh.AsignacionJornadaEmpleado", str(reanudada.pk), {
+            "tipo": "reanudacion", "empleado_id": empleado.pk, "jornada_id": jornada_original.pk,
+            "fecha_inicio": reanudada.fecha_inicio.isoformat(),
+            "fecha_fin": reanudada.fecha_fin.isoformat() if reanudada.fecha_fin else None,
+        })
+    return "Jornada personal guardada."

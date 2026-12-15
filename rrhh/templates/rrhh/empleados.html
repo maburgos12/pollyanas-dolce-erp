@@ -16,6 +16,8 @@
     {% endfor %}
   </section>
 
+  <p><a class="btn" href="{% url 'rrhh:horarios' %}">Horarios del personal y perfiles semanales</a></p>
+
   <section class="rrhh-summary" aria-label="Resumen de personal">
     <article class="rrhh-metric">
       <div class="rrhh-metric-value">{{ total_empleados }}</div>
@@ -935,6 +937,7 @@
                       </div>
                       <fieldset class="rrhh-jornada span-2" data-jornada-form>
                         <legend>Cambiar jornada</legend>
+                        <p>{% if e.activo %}<a href="{% url 'rrhh:editar_horario' e.id %}">Editar horario y descanso por día</a> · {% endif %}<a href="{% url 'rrhh:horarios' %}?perfiles=1#perfiles-semanales">Comparar perfiles</a></p>
                         <input type="hidden" name="jornada_gestion_presente" value="1">
                         <div class="rrhh-jornada-fields">
                           <div class="rrhh-field">
