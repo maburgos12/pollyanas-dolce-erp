@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from reportes.models import AreaPresupuesto, RubroPresupuesto, LineaPresupuestoMensual
+from .models import EscenarioRentabilidad, RevisionCierreRentabilidad
 from rentabilidad.tests_referencia_presupuesto import libro_sintetico
 from rentabilidad.services_referencia_presupuesto import leer_referencia, guardar_referencia
 
@@ -149,7 +150,7 @@ class CierreNativoTests(TestCase):
         path = reverse('rentabilidad_cierre_nativo')+'?revision='+str(revision.pk)
         groups = build_nav_groups(self.autor, path)
         sections = next(g['active_sections'] for g in groups if g['key'] == 'direccion')
-        self.assertEqual(len(sections), 5)
+        self.assertEqual(len(sections), 4)
         for section in sections:
             params = parse_qs(urlsplit(section['url']).query)
             self.assertEqual(params['revision'], [str(revision.pk)])
@@ -160,11 +161,70 @@ class CierreNativoTests(TestCase):
         self.assertEqual(resumen.context['corte_revision_id'], revision.pk)
         self.assertContains(resumen, 'aria-label="Apartados de rentabilidad"')
 
-    def test_planeacion_respeta_mes_y_accion_progresiva(self):
+    def test_get_planeacion_redirige_sin_escrituras_y_conserva_parametros(self):
         from django.urls import reverse
         self.client.force_login(self.autor)
         url = reverse('rentabilidad_planeacion_integral')
-        response = self.client.get(url+'?periodo=2027-02')
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context['preparar_form'].initial['periodo'], '2027-02')
-        self.assertEqual(response.context['accion_url'], url+'#cierre-resultado')
+        revisions = RevisionCierreRentabilidad.objects.count()
+        escenarios = EscenarioRentabilidad.objects.count()
+        # periodo=2026-11 debe conservarse; params desconocidos deben caer
+        response = self.client.get(url + '?periodo=2026-11&version=ORIGINAL&sucursal=3&extra=no')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], reverse('rentabilidad_dashboard') +
+                         '?periodo=2026-11&version=ORIGINAL&sucursal=3')
+        self.assertEqual(RevisionCierreRentabilidad.objects.count(), revisions)
+        self.assertEqual(EscenarioRentabilidad.objects.count(), escenarios)
+
+    def test_get_planeacion_periodo_invalido_no_falla(self):
+        from django.urls import reverse
+        self.client.force_login(self.autor)
+        url = reverse('rentabilidad_planeacion_integral')
+        # periodo inválido cae silenciosamente; no genera redirect externo ni error 500
+        response = self.client.get(url + '?periodo=no-es-fecha&sucursal=abc')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], reverse('rentabilidad_dashboard'))
+
+    def test_post_preparar_planeacion_fue_retirado_sin_crear_revision(self):
+        from django.urls import reverse
+        self.client.force_login(self.autor)
+        count = RevisionCierreRentabilidad.objects.count()
+        response = self.client.post(reverse('rentabilidad_planeacion_integral'), {'accion': 'preparar'})
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(RevisionCierreRentabilidad.objects.count(), count)
+
+    def test_post_guardar_plan_planeacion_fue_retirado_sin_crear_escenario(self):
+        from django.urls import reverse
+        self.client.force_login(self.autor)
+        count = EscenarioRentabilidad.objects.count()
+        response = self.client.post(reverse('rentabilidad_planeacion_integral'), {'accion': 'guardar_plan'})
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(EscenarioRentabilidad.objects.count(), count)
+
+    def test_post_planeacion_xhr_devuelve_json_410(self):
+        from django.urls import reverse
+        self.client.force_login(self.autor)
+        response = self.client.post(reverse('rentabilidad_planeacion_integral'), {'accion': 'autorizar'},
+                                    HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(response.json(), {'ok': False, 'toast': 'Esta funcion fue retirada'})
+
+    def test_retiro_conserva_revision_y_digest_del_corte_existente(self):
+        from django.urls import reverse
+        from urllib.parse import parse_qs, urlsplit
+        self.client.force_login(self.autor)
+        revision = self.preparar()
+        count = RevisionCierreRentabilidad.objects.count()
+        response = self.client.get(reverse("rentabilidad_planeacion_integral"),
+            {"revision": revision.pk, "digest": revision.digest})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(parse_qs(urlsplit(response["Location"]).query),
+            {"revision": [str(revision.pk)], "digest": [revision.digest]})
+        self.assertEqual(RevisionCierreRentabilidad.objects.count(), count)
+
+    def test_retiro_conserva_autenticacion_y_permiso_de_lectura(self):
+        from django.urls import reverse
+        url = reverse("rentabilidad_planeacion_integral")
+        self.assertEqual(self.client.get(url).status_code, 302)
+        sin_acceso = get_user_model().objects.create_user("retiro_sin_acceso")
+        self.client.force_login(sin_acceso)
+        self.assertEqual(self.client.get(url).status_code, 403)
