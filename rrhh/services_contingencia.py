@@ -360,6 +360,7 @@ def _actualizar_prenomina_afectada(permiso, empleado_ids):
                         for i in vigentes if i.tipo in p.TIPOS_ALERTA_OPERATIVA or i.severidad in {'alta','critica'}]
             resumen.observaciones = p._observaciones(mensajes,resumen.ajustes_pendientes)
             resumen.snapshot = {**resumen.snapshot,'incidencias':mensajes}
+            resumen.snapshot.pop('asistencia_diaria', None)
             resumen.save(update_fields=['faltas','alertas_bloqueantes','estado','observaciones','snapshot'])
         corte.resumen = p._resumen_corte(corte)
         # Exige revisión explícita del corte abierto, nunca reabre uno cerrado.
