@@ -718,6 +718,48 @@ Seguimos atendiendo sus pedidos con el gusto de siempre dentro de este horario. 
         self.assertEqual(old.revision, revision)
         self.assertEqual(SolicitudHorarioEspecial.objects.count(), 1)
 
+    def test_matching_exception_allows_one_weekly_preview(self):
+        from django.core.management import call_command
+        from orquestacion.services import local_router
+
+        branch = self.branches['SINALOA_LEYVA']
+        SucursalAlias.objects.create(sucursal=branch, alias='Sinaloa')
+        windows = [{'open': '09:00', 'close': '21:00'}]
+        day = '2026-11-28'
+        exception, payload = create_request_from_rules(
+            raw_text='Saturday exception', branch_ids=[branch.pk], actor=self.user,
+            rules=[{'kind': 'range', 'start_date': day, 'end_date': day,
+                    'branch_ids': [branch.pk], 'override_dates': [day],
+                    'closed_all_day': False, 'time_windows': windows}],
+        )
+        approve_request(request_obj=exception, actor=self.user, expected_revision=payload['revision'])
+        local_router.configure(enabled=True)
+        call_command('configure_hours_reasoning', 'enable')
+        text = 'Sinaloa\n\nLunes a jueves de 9:00am a 7:30pm\n\nViernes a domingo 9:00am a 9:00pm'
+        client = FakeTelegram([self.update(text)])
+        poll_once(self.config, client)
+        job = local_router.claim('mac_ia')
+        local_router.finish(job['id'], job['lease'], result={
+            'branch': 'Sinaloa',
+            'groups': [
+                {'days': 'Lunes a jueves', 'clause': 'de 9:00am a 7:30pm'},
+                {'days': 'Viernes a domingo', 'clause': '9:00am a 9:00pm'},
+            ],
+        })
+        poll_once(self.config, client)
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.state, 'PREVIEW', row.receipt)
+        self.assertIsNone(row.request.approved_at)
+        self.assertEqual(sum('reply_markup' in sent for sent in client.sent), 1)
+        self.assertEqual([loc['branch_code'] for loc in row.request.canonical_payload['locations']], ['SINALOA_LEYVA'])
+        self.assertEqual([(rule['weekdays'], rule['time_windows']) for rule in row.request.canonical_payload['rules']], [
+            ([0, 1, 2, 3], [{'open': '09:00', 'close': '19:30'}]),
+            ([4, 5, 6], windows),
+        ])
+        exception.refresh_from_db()
+        self.assertEqual(exception.canonical_payload, payload)
+        self.assertEqual(exception.status, 'APROBADO')
+
     def test_conflict_does_not_offer_weekly_approval(self):
         obj, payload = create_request_from_rules(raw_text='exception', branch_ids=[self.branches['EL_TUNEL'].pk], actor=self.user,
             rules=[{'kind': 'date', 'start_date': '2026-11-25', 'closed_all_day': False, 'time_windows': [{'open': '10:00', 'close': '20:00'}]}])
