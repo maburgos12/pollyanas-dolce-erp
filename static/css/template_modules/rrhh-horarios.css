@@ -212,3 +212,8 @@
     grid-column: 1 / -1;
   }
 }
+
+.horarios-editor input:disabled {
+  background: #f7f3f5;
+  opacity: .75;
+}
