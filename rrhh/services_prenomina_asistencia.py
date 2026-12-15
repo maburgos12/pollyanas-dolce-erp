@@ -68,7 +68,11 @@ def conciliar_asistencia_prenomina(contexto, empleado, fechas, incidencias):
         marcas, completa = _marcas_del_dia(contexto.asistencias.get((empleado.pk, fecha)))
         coberturas = list(_coberturas(contexto, empleado, fecha))
         faltas = [i for i in incidencias_por_fecha[fecha] if i.tipo in TIPOS_FALTA]
-        confirmadas = [i for i in faltas if i.estado == IncidenciaAsistencia.ESTADO_CONCILIADO]
+        conciliadas = [i for i in faltas if i.estado == IncidenciaAsistencia.ESTADO_CONCILIADO]
+        # Las faltas ya justificadas por el corte llegan filtradas. Las
+        # conciliaciones restantes con un permiso vinculado requieren revisión.
+        conciliadas_con_permiso_o_vacaciones = any(i.permiso_id or i.solicitud_vacaciones_id for i in conciliadas)
+        confirmadas = [i for i in conciliadas if not (i.permiso_id or i.solicitud_vacaciones_id)]
         motivos = []
 
         if estado_jornada == "ambigua":
@@ -87,6 +91,8 @@ def conciliar_asistencia_prenomina(contexto, empleado, fechas, incidencias):
             motivos.append("La falta conciliada coincide con una cobertura o un descanso.")
         if marcas and any(i.tipo == IncidenciaAsistencia.TIPO_FALTA for i in confirmadas):
             motivos.append("La falta conciliada coincide con una checada.")
+        if conciliadas_con_permiso_o_vacaciones:
+            motivos.append("Hay una falta conciliada con un permiso o vacaciones. Verifica la cobertura del turno.")
         if any(i.estado == IncidenciaAsistencia.ESTADO_PENDIENTE for i in faltas):
             motivos.append("Hay una falta pendiente de conciliación.")
         if estado_jornada == "laborable" and fecha <= hoy and not (

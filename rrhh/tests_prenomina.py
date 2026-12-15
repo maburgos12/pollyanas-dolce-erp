@@ -21,6 +21,7 @@ from rrhh.exporters.contpaqi_prenomina import (
 from rrhh.models import (
     AjusteAsistencia,
     AsignacionJornadaEmpleado,
+    AsignacionTurnoEmpleado,
     AsistenciaEmpleado,
     Empleado,
     HoraExtra,
@@ -505,6 +506,37 @@ class PrenominaServiceTests(TestCase):
         self.assertEqual(incompleta.entrada, aware(martes, time(8)))
         self.assertIsNone(incompleta.salida)
         self.assertEqual(IncidenciaAsistencia.objects.count(), 1)
+
+    def test_falta_conciliada_con_permiso_parcial_requiere_verificar_cobertura(self):
+        fecha = date(2026, 6, 16)
+        permiso = PermisoSalida.objects.create(
+            empleado=self.empleado, fecha_inicio=aware(fecha, time(8)), fecha_fin=aware(fecha, time(10)),
+            tipo=PermisoSalida.TIPO_PERMISO_HORA, estado=PermisoSalida.ESTADO_APROBADO,
+        )
+        falta = IncidenciaAsistencia.objects.create(
+            empleado=self.empleado, fecha=fecha, permiso=permiso,
+            tipo=IncidenciaAsistencia.TIPO_FALTA, estado=IncidenciaAsistencia.ESTADO_CONCILIADO,
+        )
+        corte = crear_corte_prenomina(
+            fecha_inicio=fecha, fecha_fin=fecha, fecha_corte=fecha, creado_por=self.user,
+        )
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(diario["justificados"], 0)
+        self.assertEqual(diario["faltas_confirmadas"], 0)
+        self.assertEqual(diario["por_revisar"], 1)
+        self.assertIn("Verifica la cobertura del turno.", " ".join(diario["dias"][0]["motivos"]))
+        self.assertTrue(corte.movimientos.filter(fuente_id=str(falta.pk)).exists())
+
+    def test_un_turno_legacy_no_confirma_trabajo_el_domingo(self):
+        domingo = date(2026, 6, 21)
+        turno = Turno.objects.create(nombre="Turno anterior", hora_entrada=time(8), hora_salida=time(16))
+        AsignacionTurnoEmpleado.objects.create(empleado=self.empleado, turno=turno, fecha_inicio=domingo)
+        corte = crear_corte_prenomina(
+            fecha_inicio=domingo, fecha_fin=domingo, fecha_corte=domingo, creado_por=self.user,
+        )
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(diario["programados"], 0)
+        self.assertEqual(diario["dias"][0]["jornada"], "Sin horario confirmado")
 
     def test_un_corte_exportado_conserva_el_desglose_guardado(self):
         fecha = date(2026, 6, 10)
@@ -1240,7 +1272,7 @@ class PrenominaViewTests(TestCase):
         url = reverse("rrhh:prenomina_detail", args=[corte.pk])
         self.assertContains(self.client.get(url), "Sin desglose diario guardado")
         response = self.client.post(url, {"action": "recalcular"}, follow=True)
-        self.assertContains(response, "Faltas conciliadas")
+        self.assertContains(response, "Faltas confirmadas")
         self.assertContains(response, "por revisar</a>")
         detalle = reverse("rrhh:prenomina_persona", args=[corte.pk, self.empleado.pk])
         persona = self.client.get(detalle)

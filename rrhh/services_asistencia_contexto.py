@@ -145,6 +145,8 @@ class ContextoAsistenciaLote:
         ]
         if estricta and len(legacy) > 1:
             return "ambigua"
+        if estricta and not es_dia_laborable(fecha):
+            return "sin_asignacion"
         return "laborable" if legacy else "sin_asignacion"
 
     def clasificar(self, empleado: Empleado, fecha: date) -> ContextoDiaEmpleado:
