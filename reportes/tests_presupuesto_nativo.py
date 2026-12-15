@@ -277,7 +277,7 @@ class PresupuestoNativoTests(TestCase):
         guardado.base = {**guardado.base, 'revision_digest':'0'*64}
         with self.assertRaises(ValidationError): guardado.full_clean()
 
-    def test_guardado_web_y_consumidores_del_historial_integral(self):
+    def test_retiro_conserva_consulta_del_historial_integral_existente(self):
         from django.urls import reverse
         from rentabilidad.services_cierre_nativo import preparar_cierre
         from rentabilidad.models import EscenarioRentabilidad
@@ -288,9 +288,15 @@ class PresupuestoNativoTests(TestCase):
             'accion':'guardar_plan', 'revision':revision.pk, 'digest':revision.digest,
             'nombre':'Gasto contenido', 'intento':str(uuid4()), 'precio_pct':'0', 'volumen_pct':'0'},
             HTTP_ACCEPT='application/json')
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertTrue(response.json()['ok'])
-        escenario = EscenarioRentabilidad.objects.get(nombre='Gasto contenido')
+        self.assertEqual(response.status_code, 410, response.content)
+        self.assertFalse(EscenarioRentabilidad.objects.filter(nombre='Gasto contenido').exists())
+        # El historial anterior al retiro sigue consultable. Crear el fixture
+        # mediante el servicio evita depender de la pantalla ya retirada.
+        from rentabilidad.services_planeacion_integral import guardar_planeacion
+        escenario = guardar_planeacion(self.user, revision=revision,
+            nombre='Gasto contenido', intento=uuid4(),
+            hipotesis={'precio_pct':'0', 'volumen_pct':'0', 'variable_base':None,
+                      'meta_resultado':None, 'medidas':[]})
         detalle = self.client.get(reverse('rentabilidad_escenario', args=[escenario.pk]))
         self.assertEqual(detalle.status_code, 200)
         self.assertContains(detalle, 'Saldo analítico después de inversión y deuda')
