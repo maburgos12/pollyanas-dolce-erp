@@ -30,7 +30,7 @@ _ULTIMA_SEMANA = date.max - timedelta(days=6)
 class FiltrosHorarios(forms.Form):
     fecha = forms.DateField(
         label="Semana de la fecha", required=False, validators=[MaxValueValidator(_ULTIMA_SEMANA)],
-        widget=forms.DateInput(attrs={"type": "date"}),
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
     )
     area = forms.ChoiceField(label="Área", required=False, choices=[("", "Todas"), *Empleado.DEP_CHOICES, ("sin_area", "Sin área")])
     sucursal = forms.ModelChoiceField(label="Sucursal", required=False, queryset=Sucursal.objects.order_by("nombre"), empty_label="Todas")
@@ -41,11 +41,11 @@ class FiltrosHorarios(forms.Form):
 class JornadaPersonalForm(forms.Form):
     fecha = forms.DateField(
         label="Inicio del cambio", validators=[MaxValueValidator(_ULTIMA_SEMANA)],
-        widget=forms.DateInput(attrs={"type": "date"}),
+        widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
     )
     fin = forms.DateField(
         label="Fin del horario temporal (opcional)", required=False,
-        validators=[MaxValueValidator(_ULTIMA_SEMANA)], widget=forms.DateInput(attrs={"type": "date"}),
+        validators=[MaxValueValidator(_ULTIMA_SEMANA)], widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
     )
     motivo = forms.CharField(label="Motivo", max_length=200)
     revision = forms.CharField(widget=forms.HiddenInput)
@@ -150,6 +150,7 @@ def horarios(request):
         "filtros": filtros, "filas": filas, "can_manage": can_manage_rrhh(request.user),
         "dias_semana": list(zip(_JORNADA_DIAS, fechas)), "semana": fechas[0], "consulta": consulta,
         "perfiles": [(p, _resumen_jornada_semanal(p)) for p in _catalogo()],
+        "mostrar_perfiles": request.GET.get("perfiles") == "1",
     })
 
 

@@ -85,3 +85,26 @@
   width: 100%;
   min-inline-size: 0;
 }
+
+.rrhh-horarios a {
+  color: var(--primary, #781a47);
+  text-underline-offset: .15em;
+}
+
+.horarios-faltantes {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.horarios-faltantes input {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: var(--primary, #781a47);
+}
+
+.horarios-editor > .horarios-campo {
+  flex-basis: 12rem;
+}

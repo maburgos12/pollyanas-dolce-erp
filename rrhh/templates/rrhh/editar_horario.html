@@ -25,7 +25,7 @@
       </select>
     </div>
     <button type="submit" class="btn">Ver horarios del perfil</button>
-    <a href="{% url 'rrhh:horarios' %}#perfiles-semanales">Comparar perfiles</a>
+    <a href="{% url 'rrhh:horarios' %}?perfiles=1#perfiles-semanales">Comparar perfiles</a>
   </form>
 
   <form id="jornada-personal" method="post" data-async-action data-reset-on-success="false">
@@ -33,12 +33,12 @@
     {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
     <fieldset>
       <legend>Días de trabajo y descanso{% if perfil %} · base {{ perfil.nombre }}{% endif %}</legend>
-      <div class="horarios-dias">
+      <div class="horarios-dias horarios-editor">
         {% for turno, entrada, salida in campos_dia %}
         <div class="horarios-campo">
           {{ turno.label_tag }}{{ turno }}{{ turno.errors }}
           <details {% if turno.value == "otro" %}open{% endif %}>
-            <summary>Horas para «Otro horario»</summary>
+            <summary>Horas personalizadas</summary>
             {{ entrada.label_tag }}{{ entrada }}{{ entrada.errors }}
             {{ salida.label_tag }}{{ salida }}{{ salida.errors }}
           </details>
