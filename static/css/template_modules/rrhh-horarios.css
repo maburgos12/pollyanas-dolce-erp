@@ -1,0 +1,87 @@
+.rrhh-horarios {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.rrhh-horarios :is(h2, h3) {
+  margin-block: 0;
+}
+
+.horarios-filtros,
+.horarios-dias {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+  align-items: end;
+}
+
+.horarios-campo {
+  display: grid;
+  gap: .25rem;
+  flex: 1 1 9rem;
+}
+
+.horarios-campo :is(input:not([type="checkbox"]), select),
+.rrhh-horarios button {
+  min-height: 44px;
+}
+
+.horarios-dias {
+  list-style: none;
+  padding: 0;
+}
+
+.horarios-dias li {
+  display: grid;
+  gap: .25rem;
+  min-width: 7rem;
+}
+
+.horarios-perfiles summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.horarios-scroll {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.horarios-tabla {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.horarios-tabla caption {
+  text-align: start;
+  font-weight: 650;
+  margin-bottom: .5rem;
+}
+
+.horarios-tabla :is(td, th) {
+  padding: .55rem .7rem;
+  text-align: start;
+  border-bottom: 1px solid var(--border, #dfd2d9);
+}
+
+.horarios-tabla small {
+  display: block;
+  font-weight: 400;
+  margin-top: .15rem;
+}
+
+.horarios-sin_asignacion,
+.horarios-conflicto {
+  font-weight: 700;
+}
+
+#jornada-personal {
+  display: grid;
+  justify-items: start;
+  gap: 1rem;
+}
+
+#jornada-personal fieldset {
+  width: 100%;
+  min-inline-size: 0;
+}

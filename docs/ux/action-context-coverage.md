@@ -156,3 +156,7 @@ Límites: esta entrada no acredita despliegue, ejecución mensual real, cobertur
 ### Capital Humano · Comodines de inventarios (14 diciembre 2026)
 
 `/rrhh/usuarios-sucursal/<usuario>/inventarios/` administra únicamente permisos explícitos de captura. POST/CSRF con `data-async-action`, toast global, conservación de selecciones ante error y retorno HTML al mismo formulario por ancla. No hay guardado al marcar casillas. Las sucursales se eligen mediante controles nativos y etiquetas con área táctil de44px. La app selecciona sucursal por petición explícita, sin cambiar perfil ni otras pestañas; el servidor revalida coberturas en lista, detalle, preparación y guardado. Pruebas/navegador/publicación se acreditan en el recibo de `rrhh-comodines-inventario-20261214`; esta nota no los da por realizados. Modern Web Guidance: formularios semánticos, agrupación y controles nativos con fallback sin JavaScript.
+
+### Capital Humano · Horarios del personal
+
+La consulta semanal filtra por sucursal, área, nombre o código. La edición individual conserva el contexto de consulta y vuelve a la sección de jornada. El POST con CSRF comparte el guardado entre HTML y `data-async-action`. La respuesta asíncrona usa el toast global, conserva la captura ante error y bloquea el botón durante el envío. La vigencia esperada detecta cambios de otra sesión y un reintento idéntico se reconoce como guardado.
