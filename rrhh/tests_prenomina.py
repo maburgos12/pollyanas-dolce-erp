@@ -527,6 +527,44 @@ class PrenominaServiceTests(TestCase):
         self.assertIn("Verifica la cobertura del turno.", " ".join(diario["dias"][0]["motivos"]))
         self.assertTrue(corte.movimientos.filter(fuente_id=str(falta.pk)).exists())
 
+    def test_checadas_completas_sin_horario_y_sin_conflictos_se_reconocen_automaticamente(self):
+        inicio = date(2026, 6, 16)
+        completa, incompleta, falta_pendiente, sin_marca = (
+            inicio + timedelta(days=diferencia) for diferencia in range(4)
+        )
+        for fecha in (completa, incompleta, falta_pendiente):
+            AsistenciaEmpleado.objects.create(
+                empleado=self.empleado, fecha=fecha, fuente=AsistenciaEmpleado.FUENTE_POINT,
+                entrada=aware(fecha, time(8)),
+                salida=aware(fecha, time(16)) if fecha != incompleta else None,
+            )
+        IncidenciaAsistencia.objects.create(
+            empleado=self.empleado, fecha=falta_pendiente,
+            tipo=IncidenciaAsistencia.TIPO_FALTA, estado=IncidenciaAsistencia.ESTADO_PENDIENTE,
+        )
+        corte = crear_corte_prenomina(
+            fecha_inicio=inicio, fecha_fin=sin_marca, fecha_corte=sin_marca, creado_por=self.user,
+        )
+        recalcular_corte_prenomina(corte)
+        diario = corte.resumenes.get().snapshot["asistencia_diaria"]
+        self.assertEqual(
+            [diario[campo] for campo in ("programados", "con_checada", "faltas_confirmadas", "por_revisar")],
+            [0, 3, 0, 3],
+        )
+        dias = {dia["fecha"]: dia for dia in diario["dias"]}
+        reconocimiento = "Asistencia registrada · horario por documentar"
+        motivo_horario = "Falta un horario vigente para esta fecha."
+        self.assertEqual(dias[completa.isoformat()]["jornada"], "Sin horario confirmado")
+        self.assertEqual(dias[completa.isoformat()]["evidencia"], ["08:00 · 16:00", reconocimiento])
+        self.assertEqual(dias[completa.isoformat()]["motivos"], [])
+        for fecha in (incompleta, falta_pendiente, sin_marca):
+            self.assertIn(motivo_horario, dias[fecha.isoformat()]["motivos"])
+            self.assertNotIn(reconocimiento, dias[fecha.isoformat()]["evidencia"])
+        self.assertIn("Checada incompleta", " ".join(dias[incompleta.isoformat()]["motivos"]))
+        self.assertIn("Hay una falta pendiente de conciliación.", dias[falta_pendiente.isoformat()]["motivos"])
+        self.assertEqual(AsistenciaEmpleado.objects.filter(empleado=self.empleado).count(), 3)
+        self.assertEqual(IncidenciaAsistencia.objects.filter(empleado=self.empleado).count(), 1)
+
     def test_un_turno_legacy_no_confirma_trabajo_el_domingo(self):
         domingo = date(2026, 6, 21)
         turno = Turno.objects.create(nombre="Turno anterior", hora_entrada=time(8), hora_salida=time(16))
