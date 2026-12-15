@@ -20,7 +20,6 @@
         </p>
       </div>
       <div class="rent-actions">
-        <a class="btn-analizar-todo" href="{% url 'rentabilidad_planeacion_integral' %}?periodo={{ periodo|date:'Y-m' }}">Precios y escenarios</a>
         <div class="periodo-select">
           <span id="periodo-label">Periodo</span>
           <select id="periodo-select" aria-labelledby="periodo-label" data-native-select="true">
@@ -106,7 +105,7 @@
     <article class="kpi-card">
       <div class="kpi-label">Ventas totales</div>
       <div class="kpi-value">${{ totales.ventas_netas|floatformat:0|intcomma }}</div>
-      <div class="kpi-note">Netas, {{ sucursales_data|length }} sucursales</div>
+      <div class="kpi-note">Netas, {{ sucursales_count }} sucursales</div>
     </article>
     <article class="kpi-card">
       <div class="kpi-label">Margen bruto provisional</div>
@@ -449,6 +448,7 @@
         </thead>
         <tbody>
           {% for item in sucursales_data %}
+          {% if not item.es_central %}
           {% with r=item.obj %}
           <tr>
             <td data-label="Sucursal">
@@ -461,7 +461,7 @@
             </td>
             <td class="num" data-label="Ventas">${{ r.ventas_netas|floatformat:0|intcomma }}</td>
             <td class="num" data-label="Costo variable">${{ r.costo_variable_total|floatformat:0|intcomma }}</td>
-            <td class="num" data-label="Margen bruto">{% if totales.margen_disponible and r.ventas_netas > 0 %}{{ r.porcentaje_margen_bruto }}%{% else %}N/D{% endif %}</td>
+            <td class="num" data-label="Margen bruto">{% if item.margen_disponible %}{{ r.porcentaje_margen_bruto }}%{% else %}N/D{% endif %}</td>
             <td class="num" data-label="Gasto fijo">${{ r.gasto_fijo_total|floatformat:0|intcomma }}</td>
             <td data-label="Punto equilibrio">
               <div class="pe-progress {% if r.punto_equilibrio_mensual <= 0 %}is-low{% elif r.porcentaje_avance_pe >= 100 %}is-ok{% elif r.porcentaje_avance_pe >= 85 %}is-mid{% else %}is-low{% endif %}">
@@ -527,8 +527,19 @@
             </td>
           </tr>
           {% endwith %}
+          {% endif %}
           {% empty %}
           <tr><td colspan="8" class="muted full-row">No hay registros de rentabilidad para este periodo.</td></tr>
+          {% endfor %}
+          {# Centros centrales (CEDIS): trazabilidad — merma y costo variable incluidos en el total empresa #}
+          {% for item in sucursales_data %}
+          {% if item.es_central %}
+          {% with r=item.obj %}
+          <tr class="central-row">
+            <td colspan="8" class="full-row muted"><strong>{{ r.sucursal.nombre }}</strong> — Centro central de producción/distribución. Merma y costo variable ${{ r.costo_variable_total|floatformat:0|intcomma }} incluidos en el total empresa. No tiene ventas de piso de venta; sus gastos se registran en costos centrales.{% if r.costos_pendientes %}<small class="cell-note">Costos por confirmar: {{ r.costos_pendientes|join:"; " }}.</small>{% endif %}</td>
+          </tr>
+          {% endwith %}
+          {% endif %}
           {% endfor %}
         </tbody>
       </table>

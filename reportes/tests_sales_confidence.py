@@ -475,7 +475,7 @@ class RentabilidadSummaryConfidenceTests(TestCase):
         branch = Sucursal.objects.create(codigo="OBSERVED", nombre="Venta observada")
         pb = PointBranch.objects.create(external_id="OBSERVED", name=branch.nombre, erp_branch=branch)
         product = PointProduct.objects.create(external_id="OBSERVED", name="Producto")
-        PointDailySale.objects.create(branch=pb, product=product, sale_date=date(2026,9,10), quantity=1, gross_amount=100)
+        PointDailySale.objects.create(branch=pb, product=product, sale_date=date(2026,9,10), quantity=1, gross_amount=100, net_amount=100)
         ProductoReventaCosto.objects.create(producto_point=product, fecha_vigencia=date(2026,9,1), costo_unitario=30, source_hash="observed")
         FactVentaDiaria.objects.create(fecha=date(2026,9,10), sucursal=branch, producto_clave="OBSERVED", producto_nombre="Producto", source_kind="AUTHORITATIVE", cantidad=1, venta_neta=100)
         SucursalRentabilidad.objects.create(sucursal=branch, periodo=date(2026,9,1))

@@ -53,8 +53,8 @@
   </div>
 
   {% if can_manage_rrhh %}
-    <section class="adjustment-panel no-print">
-      <h2>Solicitar ajuste de asistencia</h2>
+    <details class="adjustment-panel no-print">
+      <summary>Solicitar ajuste de asistencia</summary>
       <form class="adjustment-form" method="post" action="{% url 'rrhh:prenomina_ajuste_crear' corte.pk resumen.empleado_id %}">
         {% csrf_token %}
         <div class="form-field">
@@ -79,7 +79,7 @@
         </div>
         <button class="btn" type="submit">Solicitar</button>
       </form>
-    </section>
+    </details>
   {% endif %}
 
   <main class="page">
@@ -118,10 +118,10 @@
       <thead>
         <tr>
           <th>Días periodo</th>
-          <th>Días laborables</th>
+          <th>Días calendario desde ingreso</th>
           <th>Previo ingreso</th>
-          <th>Asistencias</th>
-          <th>Faltas</th>
+          <th>Días con checada</th>
+          <th>Incidencias de falta</th>
           <th>Retardos</th>
           <th>Suspensiones</th>
           <th>Incapacidades</th>
@@ -144,6 +144,36 @@
         </tr>
       </tbody>
     </table>
+
+    <section aria-labelledby="asistencia-diaria">
+      <h2 id="asistencia-diaria" class="section-title" style="margin-top:22px">Asistencia diaria</h2>
+      {% if resumen.snapshot.asistencia_diaria %}
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Fecha</th>
+              <th scope="col">Jornada</th>
+              <th scope="col">Evidencia</th>
+              <th scope="col">Por revisar</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for dia in resumen.snapshot.asistencia_diaria.dias %}
+              <tr>
+                <th scope="row">{{ dia.fecha }}</th>
+                <td>{{ dia.jornada }}</td>
+                <td>{{ dia.evidencia|join:" · "|default:"—" }}</td>
+                <td>{{ dia.motivos|join:" "|default:"—" }}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4">Sin fechas aplicables desde el ingreso.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p>Este resumen se guardó sin un desglose diario vigente.</p>
+      {% endif %}
+    </section>
 
     <h2 class="section-title" style="margin-top:22px">Ajustes de asistencia</h2>
     <table>

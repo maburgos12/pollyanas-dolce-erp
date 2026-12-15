@@ -138,7 +138,7 @@ def _regla_gasto_coincide(regla, *, centro_costo, categoria_gasto) -> bool:
     return sucursal is None or sucursal.id == centro_costo.sucursal_id
 
 
-def _asegurar_fuente_rubro(*, rubro, centro_costo, categoria_gasto) -> None:
+def _asegurar_fuente_rubro(*, rubro, centro_costo, categoria_gasto, periodo=None) -> None:
     reglas = list(rubro.reglas_fuente.filter(activa=True).exclude(tipo_fuente=ReglaFuenteRubro.FUENTE_MANUAL))
     if any(regla.tipo_fuente == ReglaFuenteRubro.FUENTE_OBLIGACION_GASTO for regla in reglas):
         return
@@ -166,11 +166,16 @@ def _asegurar_fuente_rubro(*, rubro, centro_costo, categoria_gasto) -> None:
                 "La categoría o el centro de costo no coincide con la fuente configurada para este rubro."
             )
         return
+    # filtros["desde"] ancla la vigencia al periodo de la obligación;
+    # sin él, _asignar_cobertura rechaza el real histórico cuando actualizado_en
+    # cae después del mes objetivo ("Sin historia verificable").
+    filtros = {"desde": periodo.isoformat()} if periodo is not None else {}
     ReglaFuenteRubro.objects.create(
         rubro=rubro,
         tipo_fuente=ReglaFuenteRubro.FUENTE_OBLIGACION_GASTO,
         origen=ReglaFuenteRubro.ORIGEN_ADMIN,
         notas="Fuente creada al habilitar captura estructurada de obligaciones.",
+        filtros=filtros,
     )
 
 
@@ -267,6 +272,7 @@ def _crear_obligacion(*, usuario, origen, area, rubro, centro_costo, categoria_g
         rubro=rubro,
         centro_costo=centro_costo,
         categoria_gasto=categoria_gasto,
+        periodo=periodo.replace(day=1),
     )
     obligacion = ObligacionGasto.objects.create(
         origen=origen,

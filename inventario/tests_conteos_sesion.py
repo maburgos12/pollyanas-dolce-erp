@@ -55,7 +55,7 @@ class ConteoSesionTests(TestCase):
         response=self.client.get(reverse('operacion:conteos_app:preparar'))
         self.assertEqual(response.status_code,200)
         self.assertContains(response,self.branch.nombre)
-        self.assertNotContains(response,'name="sucursal"')
+        self.assertNotContains(response,'id="sucursal-inventario"')
         self.assertNotContains(response,'name="responsable"')
         self.assertNotContains(response,self.other.username)
 
@@ -83,16 +83,21 @@ class ConteoSesionTests(TestCase):
         self.assertEqual(self.client.post(reverse('operacion:conteos_app:preparar'),self.body(sucursal=self.branch.pk,responsable=self.operator.pk)).status_code,403)
         self.assertEqual(self.client.get(self.url()).status_code,404)
 
-    def test_profile_change_revokes_mobile_access_even_with_cross_branch_grant(self):
+    def test_profile_change_preserves_only_explicit_mobile_coverage(self):
         branch=Sucursal.objects.create(codigo='CT-OTHER',nombre='Otra sucursal')
         UserProfile.objects.filter(user=self.operator).update(sucursal=branch)
-        AccesoConteoSucursal.objects.create(user=self.operator,sucursal=self.branch,activo=True,capturar=True,revisar=True)
+        grant=AccesoConteoSucursal.objects.create(user=self.operator,sucursal=self.branch,activo=True,capturar=True,revisar=True)
         self.client.force_login(self.operator)
         for name in ['detalle','exportar']:
-            self.assertEqual(self.client.get(self.url(name)).status_code,404)
-        self.assertEqual(self.client.post(self.url('accion'),{'action':'guardar','version':1,'request_id':uuid4()}).status_code,404)
+            self.assertEqual(self.client.get(self.url(name)).status_code,200)
         response=self.client.get(reverse('operacion:conteos_app:lista'),{'sucursal':self.branch.pk})
-        self.assertNotContains(response,self.count.titulo)
+        self.assertContains(response,self.count.titulo)
+        self.assertEqual(self.client.post(self.url('accion'),{'action':'iniciar','version':1,'request_id':uuid4()}).status_code,302)
+        grant.activo=False
+        grant.save(update_fields=['activo'])
+        for name in ['detalle','exportar']:
+            self.assertEqual(self.client.get(self.url(name)).status_code,404)
+        self.assertEqual(self.client.post(self.url('accion'),{'action':'guardar','version':2,'request_id':uuid4()}).status_code,404)
 
     def test_service_rechecks_session_identity(self):
         from inventario.services_conteos import preparar_conteo, ConteoError

@@ -79,6 +79,7 @@ def ventas_para_costeo(desde, hasta):
         "tax_amount": Value(ZERO, output_field=DecimalField()),
         "discount_amount": F("descuento"),
         "quantity": F("cantidad"),
+        "net_amount": F("venta_neta"),
     })
 
 
@@ -87,7 +88,7 @@ def leer_resultado_mensual(periodo):
     ventas = ventas_para_costeo(periodo, fin)
     filas = list(ventas.values("sucursal_historica_id", "receta_id", "product_id", "product__sku", "product__name")
                  .annotate(brutas=Sum("gross_amount"), impuestos=Sum("tax_amount"),
-                           descuentos=Sum("discount_amount"), cantidad=Sum("quantity")))
+                           descuentos=Sum("discount_amount"), cantidad=Sum("quantity"), neto=Sum("net_amount")))
     asignar_costos_filas(filas, periodo, fin, aplicar_componentes_incrementales=True)
     mermas = list(MermaMensualSucursal.objects.filter(periodo=periodo))
     receta_ids = {f["receta_id"] for f in filas if f["receta_id"]}
@@ -99,7 +100,8 @@ def leer_resultado_mensual(periodo):
     for fila in filas:
         suc = sucursales[fila["sucursal_historica_id"]]
         suc["tiene_ventas"] = True
-        suc["ventas_brutas"] += (fila["brutas"] or ZERO) - (fila["impuestos"] or ZERO)
+        neto = fila["neto"] or ZERO
+        suc["ventas_brutas"] += neto + (fila["descuentos"] or ZERO)
         suc["descuentos"] += fila["descuentos"] or ZERO
         evidence = fila["cost_evidence"]
         costo = evidence["cost"] if evidence else ZERO
@@ -109,7 +111,6 @@ def leer_resultado_mensual(periodo):
             material_incremental[fila["sucursal_historica_id"]] += importe
         else:
             suc[campo] += importe
-        neto = (fila["brutas"] or ZERO) - (fila["impuestos"] or ZERO) - (fila["descuentos"] or ZERO)
         if neto > 0 and costo * (fila["cantidad"] or ZERO) > neto:
             suc["advertencias"].append(f"Revisar costo/unidad superior a venta: producto {fila['product_id']}")
         if costo <= 0 and fila["cantidad"] and not (evidence and evidence.get("authorized")):

@@ -32,7 +32,7 @@ class RepartoHistoricoTests(TestCase):
         directos = {s.pk: RubroPresupuesto.objects.create(area=areas['gastos-venta'], concepto='Gasto '+s.codigo, sucursal=s, tipo='EGRESO') for s in (cls.crucero, cls.bamoa)}
         cls.buckets = {k: {} for k in ('ingresos', 'gastos-venta', *FONDOS)}
         for m in range(1, 10):
-            PointDailySale.objects.create(branch=cls.point, product=cls.product, sale_date=date(2026, m, 15), gross_amount=110, discount_amount=10)
+            PointDailySale.objects.create(branch=cls.point, product=cls.product, sale_date=date(2026, m, 15), gross_amount=110, discount_amount=10, net_amount=100)
             amounts = {'ingresos': 100, 'costos': 10, 'produccion': 1, 'administracion': 2, 'logistica': 3}
             for k, amount in amounts.items():
                 LineaPresupuestoMensual.objects.create(rubro=rubros[k], periodo=date(2026,m,1), monto_real=amount, fuente_real='AUTO:LEGADO')

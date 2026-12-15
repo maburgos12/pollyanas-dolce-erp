@@ -178,6 +178,247 @@ class FactoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_stage("local")
 
+    def production_ready(self):
+        self.factory.path.unlink()
+        self.factory.initialize("Keep behavior", "User approved production", "production")
+        self.through_integration()
+        return self.pr(state="MERGED", mergeCommit={"oid": self.sha})
+
+    def admission_command(self, *, busy=0, acquire_error=False, publish_error=False,
+                          delay=0, before_ready="", after_ready="", native=False, native_busy=False):
+        """Real child/pipe/flock, synthetic operator only; no network or ERP."""
+        # Do not shadow Python's stdlib operator during child interpreter startup.
+        path = self.root / "admission_driver.py"
+        path.write_text(f'''
+import sys, json, fcntl, os, time
+from contextlib import contextmanager
+from pathlib import Path
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import task_factory_admission as a
+root = Path({str(self.root)!r}).resolve()
+attempts = 0
+@contextmanager
+def admit(binding):
+    global attempts
+    attempts += 1
+    (root/'attempts').write_text(str(attempts))
+    if attempts <= {busy}:
+        raise a.AdmissionBusy('synthetic Point or worker contention')
+    if {acquire_error!r}:
+        raise ValueError('synthetic missing worker RPC')
+    with (root/'lease').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (root/'lease-owner').write_text(str(os.getpid()))
+        def publish(binding):
+            # Factory must already have a durable deploy event before GO.
+            record = json.loads(Path({str(self.factory.path)!r}).read_text())
+            assert record['events'][-1]['stage'] == 'deploy'
+            assert record['events'][-1]['result'] == 'running'
+            assert (root/'lease-owner').read_text() == str(os.getpid())
+            # A second independent descriptor cannot acquire the held lock.
+            with (root/'lease').open('r') as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError('lease was released before publication')
+            with (root/'effects').open('a') as effects:
+                effects.write('official-intent\\n')
+            time.sleep({delay})
+            if {publish_error!r}:
+                raise a.AdmissionBusy('failure after GO must not retry')
+            print(binding['release'], flush=True)
+        if {native!r}:
+            sys.path.insert(0, {str(SCRIPT.parent / 'tests')!r})
+            import test_release_supervisor as wires
+            class Adapter(wires.Fake):
+                idle_count = 0
+                def idle(self, pins, cut):
+                    super().idle(pins, cut)
+                    self.idle_count += 1
+                    if {native_busy!r} and self.idle_count > 1:
+                        raise RuntimeError('worker_busy')
+                def official(self, release, base, pins):
+                    super().official(release, base, pins)
+                    publish(binding)
+            adapter = Adapter()
+            adapter.receipt['release'] = binding['release']
+            supervisor = wires.s.Supervisor(adapter, root/'native-attempt')
+            try:
+                supervisor.preflight(wires.ROW)
+                yield lambda binding: supervisor(binding['release'], wires.BASE)
+            finally:
+                supervisor.close()
+        else:
+            yield publish
+checks = 0
+def validate(binding):
+    global checks
+    checks += 1
+    assert Path({str(self.factory.lock_path)!r}).is_dir()
+    assert Path({str(self.registry / 'locks/factory-production.lock')!r}).is_dir()
+    if checks == 1:
+{('        ' + before_ready) if before_ready else '        pass'}
+    else:
+{('        ' + after_ready) if after_ready else '        pass'}
+a.serve(admit, validate, sys.stdin.buffer, sys.stdout.buffer, timeout=4, interval=0.01)
+''')
+        return [sys.executable, str(path)]
+
+    def admitted(self, command, observed, timeout=3):
+        with patch.object(self.factory, "github_pr", return_value=observed):
+            return self.factory.run("deploy", command, timeout, "Reviewed synthetic operator",
+                                    revision=self.sha, admission_timeout=3)
+
+    def admission_log(self):
+        entry = self.factory.read().get("admissions", [{}])[-1]
+        return str(entry) + "\n" + Path(entry["log"]).read_text(errors="replace")
+
+    def test_admission_waits_before_deploy_and_retains_real_flock(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        self.assertTrue(self.admitted(self.admission_command(busy=2), observed), self.admission_log())
+        data = self.factory.read()
+        self.assertEqual(data["events"][:-1], previous)
+        self.assertEqual(data["events"][-1]["result"], "passed")
+        self.assertEqual(data["admissions"][-1]["result"], "admitted")
+        self.assertEqual((self.root / "attempts").read_text(), "3")
+        self.assertEqual((self.root / "effects").read_text(), "official-intent\n")
+
+    def test_native_supervisor_still_requires_preservation_before_official_deploy(self):
+        observed = self.production_ready()
+        self.assertTrue(self.admitted(self.admission_command(native=True), observed), self.admission_log())
+        events = [json.loads(p.read_text())["state"]
+                  for p in sorted((self.root / "native-attempt").glob("*.json"))]
+        self.assertTrue(events, self.admission_log())
+        self.assertLess(events.index("PRECHECK"), events.index("STOP_INTENT"))
+        self.assertLess(events.index("PRESERVED"), events.index("OFFICIAL_INTENT"))
+        self.assertEqual(events[-1], "RUNTIME_VERIFIED")
+
+    def test_native_busy_after_ready_holds_without_stop_or_replay(self):
+        observed = self.production_ready()
+        self.assertFalse(self.admitted(self.admission_command(native=True, native_busy=True), observed))
+        events = [json.loads(p.read_text())["state"]
+                  for p in sorted((self.root / "native-attempt").glob("*.json"))]
+        self.assertTrue(events, self.admission_log())
+        self.assertEqual(events[-1], "HOLD")
+        self.assertNotIn("STOP_INTENT", events)
+        self.assertNotIn("OFFICIAL_INTENT", events)
+        self.assertFalse((self.root / "effects").exists())
+        self.assertEqual((self.root / "attempts").read_text(), "1")
+
+    def test_missing_rpc_rejects_admission_without_consuming_deploy(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(self.admission_command(acquire_error=True), observed))
+        data = self.factory.read()
+        self.assertEqual(data["events"], previous)
+        self.assertEqual(data["admissions"][-1]["result"], "rejected")
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_busy_timeout_is_not_a_failed_deploy(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(self.admission_command(busy=100000), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_admission_rechecks_ci_before_go(self):
+        observed = self.production_ready()
+        observed["statusCheckRollup"][0]["conclusion"] = "FAILURE"
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(self.admission_command(), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_failed_intent_record_never_sends_go(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        with patch.object(self.factory, "append", side_effect=OSError("synthetic fsync failure")):
+            self.assertFalse(self.admitted(self.admission_command(), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_ready_from_another_attempt_is_rejected(self):
+        observed = self.production_ready()
+        previous = self.factory.read()["events"][:]
+        code = f'''import sys,time
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import task_factory_admission as a
+request = a.receive(sys.stdin.buffer, time.monotonic()+2)
+request['binding']['challenge'] = '0'*32
+a.send(sys.stdout.buffer, {{'state':'READY', 'binding':request['binding']}})
+'''
+        self.assertFalse(self.admitted([sys.executable, "-c", code], observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+
+    def test_admission_rejects_changed_merge_before_go(self):
+        observed = self.production_ready() | {"mergeCommit": {"oid": "d" * 40}}
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(self.admission_command(), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_admission_rejects_dirty_workspace_before_go(self):
+        observed = self.production_ready()
+        command = self.admission_command(before_ready="Path('source.txt').write_text('changed')")
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(command, observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_admission_rechecks_owner_before_go(self):
+        observed = self.production_ready()
+        mutation = f"Path({str(self.record)!r}).write_text('changed owner')"
+        previous = self.factory.read()["events"][:]
+        self.assertFalse(self.admitted(self.admission_command(before_ready=mutation), observed))
+        self.assertEqual(self.factory.read()["events"], previous)
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_no_replay_when_operator_fails_after_go(self):
+        observed = self.production_ready()
+        self.assertFalse(self.admitted(self.admission_command(publish_error=True), observed))
+        self.assertEqual(self.factory.read()["events"][-1]["result"], "failed")
+        self.assertEqual((self.root / "attempts").read_text(), "1")
+        self.assertEqual((self.root / "effects").read_text(), "official-intent\n")
+
+    def test_operator_revalidates_after_go_before_effects(self):
+        observed = self.production_ready()
+        command = self.admission_command(after_ready="raise ValueError('native base changed')")
+        self.assertFalse(self.admitted(command, observed))
+        self.assertEqual(self.factory.read()["events"][-1]["result"], "failed")
+        self.assertFalse((self.root / "effects").exists())
+
+    def test_post_go_timeout_does_not_kill_operator(self):
+        observed = self.production_ready()
+        self.assertTrue(self.admitted(self.admission_command(delay=1.2), observed, timeout=1), self.admission_log())
+        self.assertEqual((self.root / "effects").read_text(), "official-intent\n")
+
+    def test_exhausted_old_revision_cannot_launch_admission(self):
+        observed = self.production_ready()
+        for _ in range(3):
+            self.assertFalse(self.factory.run("deploy", [sys.executable, "-c", "exit(1)"],
+                3, "synthetic preexisting failure", revision=self.sha))
+        previous = self.factory.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "retry limit"):
+            self.admitted(self.admission_command(), observed)
+        self.assertEqual(self.factory.path.read_bytes(), previous)
+        self.assertFalse((self.root / "attempts").exists())
+
+    def test_invalid_ready_and_closed_transport_cannot_start_deploy(self):
+        observed = self.production_ready()
+        for code in ("print('{}', flush=True)", "pass", "print('x' * 8193, flush=True)"):
+            with self.subTest(code=code):
+                previous = self.factory.read()["events"][:]
+                self.assertFalse(self.admitted([sys.executable, "-c", code], observed))
+                self.assertEqual(self.factory.read()["events"], previous)
+
+    def test_admission_is_not_available_for_other_stages_or_tooling(self):
+        with self.assertRaisesRegex(ValueError, "production deploy"):
+            self.factory.run("local", [sys.executable, "-c", "pass"], 3, "wrong stage",
+                             admission_timeout=1)
+
     def test_close_refreshes_github_evidence(self):
         self.through_integration()
         self.run_stage("verify")
