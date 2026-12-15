@@ -7,7 +7,7 @@ from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
-from django.http import JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render, get_object_or_404
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -132,6 +132,38 @@ def _contexto(request, revision=None):
 @require_http_methods(['GET', 'POST'])
 def cierre_nativo(request, planeacion=False):
     _require_view_rentabilidad(request.user)
+    if planeacion:
+        if request.method == 'POST':
+            _require_manage_rentabilidad(request.user)
+            if (request.headers.get('X-Requested-With') == 'XMLHttpRequest' or
+                    'application/json' in request.headers.get('Accept', '')):
+                return JsonResponse({'ok': False, 'toast': 'Esta funcion fue retirada'}, status=410)
+            return HttpResponse('Esta funcion fue retirada', status=410,
+                                content_type='text/html; charset=utf-8')
+        # Conservar contrato nativo: periodo/version/revision/digest/sucursal
+        params = {}
+        periodo = request.GET.get('periodo', '')
+        try:
+            date.fromisoformat(periodo + '-01')
+            params['periodo'] = periodo
+        except (ValueError, AttributeError):
+            pass
+        version = request.GET.get('version', '')
+        if version:
+            params['version'] = version
+        revision = request.GET.get('revision', '')
+        if revision.isdecimal() and len(revision) <= 12:
+            params['revision'] = revision
+            digest = request.GET.get('digest', '')
+            if digest:
+                params['digest'] = digest
+        sucursal = request.GET.get('sucursal', '')
+        if sucursal.isdecimal() and len(sucursal) <= 12:
+            params['sucursal'] = sucursal
+        target = reverse('rentabilidad_dashboard')
+        if params:
+            target += '?' + urlencode(params)
+        return HttpResponseRedirect(target)
     revision = None
     if request.GET.get('revision'):
         valor = request.GET['revision']

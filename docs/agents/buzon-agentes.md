@@ -310,3 +310,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Continuidad propia**: reserva `rrhh-sucursal-app-sync-20261214` anterior resuelta: PR1936 publicado, consumidor verificado y tarea cerrada; sus recursos locales retirados según recibo privado.
 - **Consumidores reservados adicionales**: `core/tests.py`, `operacion/tests.py`, `operacion/tests_higiene.py` (expectativas de navegación/caché), `static/inventario/conteos.css` (controles nativos), `docs/ux/action-context-coverage.md` y `docs/data-reuse/comodines-inventarios.md`.
 - **Contrato de sesión actualizado**: reserva `inventario/tests_conteos_sesion.py`; sustituye la restricción anterior a una sola sucursal por cobertura explícita vigente y revocación comprobada.
+
+### 2026-12-14 · Retiro de pantalla Precios y escenarios · America/Mazatlan
+- **Responsable**: codex-rentabilidad, tarea `erp-retirar-precios-escenarios`, rama `codex/rentabilidad-retirar-precios`; Claude implementa y Codex revisa/publica/verifica.
+- **Autorización**: Mauricio pide revertir y confirma explícitamente «La pantalla Precios y escenarios del ERP». No se revierte el presupuesto ni el trabajo Excel de otro hilo.
+- **Reserva**: `core/navigation.py` sólo `_secciones_rentabilidad`, `core/tests_navigation_rentabilidad.py`, `rentabilidad/views_cierre_nativo.py`, `rentabilidad/templates/rentabilidad/dashboard.html`, `rentabilidad/templates/rentabilidad/escenario_guardado.html`, `rentabilidad/tests_cierre_nativo.py`. Retirar entrada y acciones de ruta de planeación, sin modelos, migraciones, precios Point ni datos.
+- **Coordinación**: la reserva previa de navegación por `rrhh-comodines-inventario-20261214` está resuelta; registro oficial `closed`, PR1937 integrado en base88373594. No tocar sus funciones de inventarios ni permisos. Ninguna petición a otro hilo.
+- **Orden**: independiente del control de fuentes históricas `erp-enlaces-reales`; PRs separados, publicar secuencialmente sobre base vigente con CI y publicador nativo. Evidencia externa `retirar-precios-escenarios-20261214`; entorno PG16 exclusivo port56139.
