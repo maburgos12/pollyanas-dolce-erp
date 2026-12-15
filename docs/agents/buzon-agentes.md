@@ -310,3 +310,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Continuidad propia**: reserva `rrhh-sucursal-app-sync-20261214` anterior resuelta: PR1936 publicado, consumidor verificado y tarea cerrada; sus recursos locales retirados según recibo privado.
 - **Consumidores reservados adicionales**: `core/tests.py`, `operacion/tests.py`, `operacion/tests_higiene.py` (expectativas de navegación/caché), `static/inventario/conteos.css` (controles nativos), `docs/ux/action-context-coverage.md` y `docs/data-reuse/comodines-inventarios.md`.
 - **Contrato de sesión actualizado**: reserva `inventario/tests_conteos_sesion.py`; sustituye la restricción anterior a una sola sucursal por cobertura explícita vigente y revocación comprobada.
+
+### 2026-12-14 · Conciliación del borrador de prenómina · America/Mazatlan
+- **Responsable**: codex-rrhh, rama `codex/rrhh-prenomina-conciliacion`.
+- **Reserva**: `rrhh/services_prenomina.py`, `rrhh/services_prenomina_asistencia.py`, `rrhh/services_asistencia_contexto.py`, `rrhh/services_contingencia.py`, `rrhh/tests_contingencia.py`, `rrhh/templates/rrhh/prenomina_detail.html`, `rrhh/templates/rrhh/prenomina_persona.html` y `rrhh/tests_prenomina.py`.
+- **Alcance**: proyección diaria para revisar borradores con datos existentes, sin reevaluar con escrituras las fuentes de asistencia ni cambiar equivalencias CONTPAQi.
+- **Estado**: preparación y revisión en curso. Sin dependencias de orden con otras tareas.
+- **Recursos**: PostgreSQL16 local sintético en tmpfs `erp-prenomina-conciliacion-20261214-db`, puerto 56141, dueño codex-rrhh. Evidencia externa en `~/.codex/task-artifacts/rrhh-prenomina-conciliacion-20261214`. Revisión 2026-12-15.

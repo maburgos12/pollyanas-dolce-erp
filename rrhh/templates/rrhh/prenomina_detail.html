@@ -19,7 +19,7 @@
     </article>
     <article class="kpi-card">
       <div class="kpi-number">{{ corte.resumen.faltas|default:0 }}</div>
-      <div class="kpi-label">Faltas</div>
+      <div class="kpi-label">Incidencias de falta</div>
     </article>
     <article class="kpi-card">
       <div class="kpi-number">{{ corte.resumen.retardos|default:0 }}</div>
@@ -31,7 +31,7 @@
     </article>
     <article class="kpi-card">
       <div class="kpi-number">{{ corte.resumen.incapacidades|default:0 }}</div>
-      <div class="kpi-label">Incapacidades</div>
+      <div class="kpi-label">Días de incapacidad</div>
     </article>
     <article class="kpi-card">
       <div class="kpi-number">{{ corte.resumen.movimientos_pendientes_configuracion|default:0 }}</div>
@@ -59,22 +59,26 @@
 </section>
 
 <section class="card">
-  <div class="card-header">Colaboradores</div>
-  <div class="table-responsive">
+  <div class="card-header" id="colaboradores-prenomina">Colaboradores</div>
+  <p class="muted">Los conteos son por fecha. Un día con checada puede quedar por revisar.</p>
+  <div class="table-responsive" tabindex="0" role="region" aria-labelledby="colaboradores-prenomina">
     <table class="table table-striped">
       <thead>
         <tr>
           <th>Código</th>
           <th>Empleado</th>
           <th>Ingreso</th>
-          <th>Asistencias</th>
-          <th>Faltas</th>
+          <th scope="col">Programados</th>
+          <th scope="col">Con checada</th>
+          <th scope="col">Justificados</th>
+          <th scope="col">Faltas conciliadas</th>
+          <th scope="col">Por revisar</th>
           <th>Retardos</th>
           <th>Suspensiones</th>
           <th>Incapacidades</th>
           <th>Horas extra</th>
           <th>Ajustes</th>
-          <th>Estado</th>
+          <th>Estado del resumen</th>
           <th>Acciones</th>
         </tr>
       </thead>
@@ -84,8 +88,17 @@
             <td>{{ row.empleado.codigo }}</td>
             <td>{{ row.empleado.nombre }}</td>
             <td>{{ row.empleado.fecha_ingreso|date:"Y-m-d" }}</td>
-            <td>{{ row.dias_asistencia }} / {{ row.dias_laborables }}</td>
-            <td>{{ row.faltas }}</td>
+            {% with diario=row.snapshot.asistencia_diaria %}
+              {% if diario %}
+                <td>{{ diario.programados }}</td>
+                <td>{{ diario.con_checada }}</td>
+                <td>{{ diario.justificados }}</td>
+                <td>{{ diario.faltas_confirmadas }}</td>
+                <td>{% if diario.por_revisar %}<a href="{% url 'rrhh:prenomina_persona' corte.pk row.empleado_id %}#asistencia-diaria">{{ diario.por_revisar }} por revisar</a>{% else %}0{% endif %}</td>
+              {% else %}
+                <td colspan="5">{{ row.dias_asistencia }} días con checada · Sin desglose diario guardado{% if corte.estado != "CERRADO" and corte.estado != "EXPORTADO" %}. Usa Recalcular.{% endif %}</td>
+              {% endif %}
+            {% endwith %}
             <td>{{ row.retardos }}</td>
             <td>{{ row.suspensiones }}</td>
             <td>{{ row.incapacidades }}</td>
@@ -95,7 +108,7 @@
             <td><a class="btn btn-secondary btn-small" href="{% url 'rrhh:prenomina_persona' corte.pk row.empleado_id %}">Persona</a></td>
           </tr>
         {% empty %}
-          <tr><td colspan="12">Sin colaboradores en el corte.</td></tr>
+          <tr><td colspan="15">Sin colaboradores en el corte.</td></tr>
         {% endfor %}
       </tbody>
     </table>
