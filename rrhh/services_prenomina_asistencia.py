@@ -74,11 +74,12 @@ def conciliar_asistencia_prenomina(contexto, empleado, fechas, incidencias):
         conciliadas_con_permiso_o_vacaciones = any(i.permiso_id or i.solicitud_vacaciones_id for i in conciliadas)
         confirmadas = [i for i in conciliadas if not (i.permiso_id or i.solicitud_vacaciones_id)]
         motivos = []
+        falta_horario = (
+            estado_jornada == "sin_asignacion" and fecha <= hoy and not coberturas and not empleado.exento_checador
+        )
 
         if estado_jornada == "ambigua":
             motivos.append("Verifica la vigencia del horario.")
-        elif estado_jornada == "sin_asignacion" and fecha <= hoy and not coberturas and not empleado.exento_checador:
-            motivos.append("Falta un horario vigente para esta fecha.")
         if marcas and not completa:
             motivos.append("Checada incompleta para la modalidad del colaborador.")
         if marcas and estado_jornada in {"descanso", "festivo"}:
@@ -113,6 +114,11 @@ def conciliar_asistencia_prenomina(contexto, empleado, fechas, incidencias):
         evidencia = []
         if marcas:
             evidencia.append(" · ".join(marcas) + (" (incompleta)" if not completa else ""))
+        if falta_horario:
+            if completa and not motivos:
+                evidencia.append("Asistencia registrada · horario por documentar")
+            else:
+                motivos.insert(0, "Falta un horario vigente para esta fecha.")
         evidencia.extend(coberturas)
         if confirmadas:
             evidencia.append("Falta conciliada" if not marcas else "Falta conciliada registrada")
