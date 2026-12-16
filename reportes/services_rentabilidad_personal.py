@@ -130,6 +130,9 @@ def leer_personal_mensual(periodo: date) -> dict:
             periodo__estatus__in=(NominaPeriodo.ESTATUS_CERRADA, NominaPeriodo.ESTATUS_PAGADA),
         ).select_related("empleado", "periodo").prefetch_related("conceptos")
     )
+    from .services_reparto_nomina_documentado import leer_repartos_nomina_documentados
+    repartos = leer_repartos_nomina_documentados(periodo, nominas)
+    sucursales_repartidas = set()
     rrhh_total = sum((n.total_percepciones for n in nominas
                      if (n.departamento_snapshot or n.empleado.departamento) == 'RRHH'), ZERO)
     rrhh_central = ZERO
@@ -163,6 +166,20 @@ def leer_personal_mensual(periodo: date) -> dict:
                 continue
         sucursal_id = linea.sucursal_snapshot_id if historica else (
             linea.sucursal_snapshot_id or linea.empleado.sucursal_ref_id)
+        if historica and sucursal_id is None and departamento == "VENTAS":
+            cuotas_reparto = repartos["percepciones"].get(linea.pk)
+            if cuotas_reparto:
+                # Reparto histórico documentado y autorizado (DG): conserva el
+                # contexto de ambas quincenas, sin crear otra línea de nómina.
+                perc = [c.importe for c in linea.conceptos.all() if c.tipo == "PERCEPCION"]
+                tiene_discrepancia = bool(perc and sum(perc, ZERO) != linea.total_percepciones)
+                for sid_reparto, monto in cuotas_reparto.items():
+                    importes[sid_reparto] += monto
+                    periodos[sid_reparto].add(linea.periodo_id)
+                    if tiene_discrepancia:
+                        discrepancias[sid_reparto].add(linea.periodo_id)
+                    sucursales_repartidas.add(sid_reparto)
+                continue
         if departamento != "VENTAS" or sucursal_id is None:
             pendientes.append(_fila(
                 periodo, origen="NOMINA", registro_id=linea.periodo_id,
@@ -189,6 +206,9 @@ def leer_personal_mensual(periodo: date) -> dict:
                 "antes de descuentos."
                 + (" El desglose de conceptos no cuadra con el total oficial; se conserva el total "
                    "de la línea sin sumar los conceptos." if tiene_discrepancia else "")
+                + (" Incluye un reparto histórico de nómina documentado y autorizado (AuditLog) "
+                   "entre sucursales para un registro sin adscripción única." if sucursal_id in
+                   sucursales_repartidas else "")
             ),
         )
         fila["periodos_nomina"] = ids
@@ -297,6 +317,16 @@ def leer_personal_mensual(periodo: date) -> dict:
     # una sola lectura (no por sucursal) para no requery. No certifica pago ni expediente fiscal.
     registrado = leer_personal_registrado(periodo, _mes_siguiente(periodo)).get(periodo) or {}
     rcv_por_sucursal = {b["sucursal_id"]: b for b in registrado.get("sucursales_ventas", [])}
+    reparto_rcv = repartos["rcv"]
+    if reparto_rcv and registrado.get("mes_cubierto") and not registrado.get("errores_cargas"):
+        for sid, monto in reparto_rcv.items():
+            branch_rcv = rcv_por_sucursal.get(sid)
+            if branch_rcv is None:
+                # Sin otros trabajadores de tienda en esta sucursal: el reparto
+                # por sí solo acredita sus tres conceptos canónicos.
+                rcv_por_sucursal[sid] = {"sucursal_id": sid, "rcv_nomina": monto, "rcv_cubierto": True}
+            else:
+                branch_rcv["rcv_nomina"] = branch_rcv["rcv_nomina"] + monto
 
     control_rcv = hay_control_rcv(periodo)
 
@@ -332,6 +362,8 @@ def leer_personal_mensual(periodo: date) -> dict:
                         "Cesantía/vejez, retiro e Infonavit patronal del mes, completos y sin duplicar en la "
                         "nómina cerrada o pagada de esta sucursal. Se acredita como costo mensual aunque no "
                         "provenga de un control oficial SUA/SIPARE; no es comprobante de pago ni expediente fiscal."
+                        + (" Incluye un reparto histórico de RCV documentado y autorizado (AuditLog) para esta "
+                           "sucursal." if sid in reparto_rcv else "")
                     ),
                 ))
                 continue

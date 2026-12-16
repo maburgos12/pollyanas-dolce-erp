@@ -54,6 +54,27 @@ class RcvCentralMensualTests(TestCase):
         # También se consume en JSON/CSV: ningún set interno puede escapar.
         json.dumps(registrado, cls=DjangoJSONEncoder)
 
+    def test_reparto_documentado_traslada_rcv_del_remanente_sin_duplicar(self):
+        from django.contrib.auth import get_user_model
+        from reportes.tests_reparto_nomina_documentado import crear_soporte
+
+        segunda_sucursal = crear_sucursal("RCV-INTEGRAL-B")
+        NominaLinea.objects.filter(empleado=self.caja).update(
+            sucursal_snapshot=None, snapshot_origen="HISTORICA",
+            departamento_snapshot="VENTAS", puesto_operativo_snapshot="CAJAS")
+        lineas = list(NominaLinea.objects.filter(empleado=self.caja).order_by("periodo_id"))
+        dg = get_user_model().objects.create_user(username="dg-rcv-integral")
+        crear_soporte(lineas, {self.sucursal.pk: D("0.5"), segunda_sucursal.pk: D("0.5")},
+                     user=dg, empleado_id=self.caja.pk, archivo_sufijo="consumidor")
+
+        rcv = {f["sucursal_id"]: f["monto_mensual"] for f in leer_personal_mensual(MES)["filas"]
+               if f["concepto"] == "RCV · registrado en nómina"}
+        self.assertEqual(rcv, {self.sucursal.pk: D(9), segunda_sucursal.pk: D(9)})
+        central = self.rcv_central(leer_resultado_mensual(MES))
+        self.assertEqual([f["monto"] for f in central], [D(2700)])
+        registrado = leer_personal_registrado(MES, date(2026, 10, 1))[MES]
+        self.assertEqual(sum(rcv.values()) + central[0]["monto"], registrado["rcv_nomina"])
+
     def test_varios_rubros_vacios_no_multiplican_el_costo_central(self):
         admin, _ = AreaPresupuesto.objects.get_or_create(codigo="administracion", defaults={"nombre": "Administración"})
         for nombre in ("Infonavit", "Infonavit-RCV"):
