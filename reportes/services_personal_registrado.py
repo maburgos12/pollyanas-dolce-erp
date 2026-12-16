@@ -72,7 +72,7 @@ def leer_personal_registrado(start, end):
         group = row['grupos'].setdefault(key, dict(sucursal_id=line.sucursal_snapshot_id,
             sucursal=line.sucursal_snapshot.nombre if line.sucursal_snapshot else 'Sin sucursal histórica',
             destino=destination, percepciones=Decimal(0), despensa=Decimal(0), total=Decimal(0), personas=set(),
-            cargas_sin_isn=Decimal(0), personas_cargas=[]))
+            cargas_sin_isn=Decimal(0), personas_cargas=[], rcv_nomina=Decimal(0), personas_rcv=set()))
         prefijo = f'M{month:%Y%m}:'
         cargas = [c for c in line.conceptos.all() if c.tipo == 'OBLIGACION'
                   and c.codigo_concepto.startswith(prefijo)]
@@ -83,9 +83,12 @@ def leer_personal_registrado(start, end):
             if not (completas or solo_rcv) or emp.pk in row['personas_rcv']:
                 row['errores_cargas'].append(f'Línea {line.pk}: cargas mensuales incompletas o duplicadas.')
             else:
+                rcv_monto = sum((c.importe for col, c in zip(columnas, cargas)
+                                 if col in COLUMNAS_RCV), Decimal(0))
                 row['personas_rcv'].add(emp.pk)
-                row['rcv_nomina'] += sum((c.importe for col, c in zip(columnas, cargas)
-                                         if col in COLUMNAS_RCV), Decimal(0))
+                row['rcv_nomina'] += rcv_monto
+                group['personas_rcv'].add(emp.pk)
+                group['rcv_nomina'] += rcv_monto
                 if completas:
                     row['destinos_cargas'][emp.pk] = destination
                     group['personas_cargas'].append(emp.pk)
@@ -132,6 +135,8 @@ def leer_personal_registrado(start, end):
         row['otros_costos'] = []
         for group in row['grupos']:
             group.setdefault('ajuste_pago_real', Decimal(0))
+            group.setdefault('rcv_nomina', Decimal(0))
+            group.setdefault('personas_rcv', set())
             departamento = departamentos.setdefault(group['destino'], dict(
                 destino=group['destino'], personas=set(), percepciones=Decimal(0),
                 despensa=Decimal(0), total=Decimal(0), cargas_sin_isn=Decimal(0), ajuste_pago_real=Decimal(0)))
@@ -143,14 +148,22 @@ def leer_personal_registrado(start, end):
             if group['destino'] in ('tienda', 'ventas_pendiente'):
                 branch = sucursales.setdefault(group['sucursal_id'], dict(sucursal_id=group['sucursal_id'],
                     sucursal=group['sucursal'], personas=set(), percepciones=Decimal(0),
-                    despensa=Decimal(0), total=Decimal(0), puestos_pendientes=0, ajuste_pago_real=Decimal(0)))
+                    despensa=Decimal(0), total=Decimal(0), puestos_pendientes=0, ajuste_pago_real=Decimal(0),
+                    rcv_nomina=Decimal(0), personas_rcv=set(), personas_tienda=set()))
                 branch['personas'].update(group['personas'])
+                # 'ventas_pendiente' (función sin clasificar) no acredita el RCV de
+                # la sucursal; tampoco una fila histórica sin sucursal (sid None).
+                if group['destino'] == 'tienda' and group['sucursal_id'] is not None:
+                    branch['personas_tienda'].update(group['personas'])
+                    branch['personas_rcv'].update(group['personas_rcv'])
+                    branch['rcv_nomina'] += group['rcv_nomina']
                 if group['destino'] == 'ventas_pendiente':
                     branch['puestos_pendientes'] += len(group['personas'])
                 for field in ('percepciones', 'despensa', 'total', 'ajuste_pago_real'):
                     branch[field] += group[field]
             else:
                 row['otros_costos'].append(group)
+            group.pop('personas_rcv', None)
             group['personas'] = len(group['personas'])
             group['destino_label'] = {'tienda': 'Personal de tienda', 'logistica': 'Logística',
                 'administracion': 'Administración', 'produccion': 'Producción', 'cedis': 'Cuartos fríos',
@@ -171,6 +184,16 @@ def leer_personal_registrado(start, end):
                                    and not row['errores_cargas'])
         row['sucursales_ventas'] = sorted(sucursales.values(), key=lambda b: b['sucursal'])
         for branch in row['sucursales_ventas']:
+            # Completo sólo si cada persona CLASIFICADA como tienda de ESTA sucursal
+            # acreditó su RCV sin error ni duplicado en ningún lado del mes, y hay al
+            # menos una persona así clasificada (puesto pendiente/'ventas_pendiente'
+            # nunca completa el RCV, ni tampoco una adscripción histórica sin
+            # sucursal). Una familia incompleta en otra sucursal no debe bloquear el
+            # fallback de ésta, pero un error de conciliación (duplicado/formato) sí
+            # es global porque no se le puede atribuir una sucursal concreta.
+            personas_tienda = branch.pop('personas_tienda')
+            branch['rcv_cubierto'] = (branch.pop('personas_rcv') == personas_tienda == branch['personas'] and bool(personas_tienda)
+                                      and row['mes_cubierto'] and not row['errores_cargas'])
             branch['personas'] = len(branch['personas'])
         row['total_ventas'] = sum((b['total'] for b in row['sucursales_ventas']), Decimal(0))
         row['total_otros'] = sum((g['total'] for g in row['otros_costos']), Decimal(0))

@@ -88,6 +88,35 @@ def _fila(periodo, *, origen, registro_id, sucursal_id, familia, concepto, monto
     }
 
 
+def hay_control_rcv(periodo: date) -> bool:
+    """No mezclar la nómina mensual con un control RCV de cualquier área.
+
+    Un presupuesto sin real no es un control: ``sin_datos_fuente`` solo indica
+    ausencia. Un importe, una fuente intentada o un expediente sí conservan
+    prioridad/conflicto, incluso cuando su asignación no es válida.
+    """
+    for linea in LineaPresupuestoMensual.objects.filter(
+        periodo=periodo, version=LineaPresupuestoMensual.VERSION_ORIGINAL,
+        rubro__activo=True,
+    ).select_related("rubro"):
+        if normalize_header_text(linea.rubro.concepto) not in {"infonavit", "infonavit rcv"}:
+            continue
+        meta = linea.metadata or {}
+        if not isinstance(meta, dict):
+            return True
+        if (linea.monto_real is not None or (linea.fuente_real or "").strip()
+                or meta.get("expediente_cedula_imss_id") is not None
+                or meta.get("cedula_imss") or meta.get("cedula_imss_documento")
+                or meta.get("soporte")):
+            return True
+    return any(_normalizar_registro_patronal(registro) == REGISTRO_PATRONAL_AUTORIZADO
+               for registro in ExpedienteCedulaIMSS.objects.filter(
+                   tipo=ExpedienteCedulaIMSS.TIPO_BIMESTRAL,
+                   estado=ExpedienteCedulaIMSS.ESTADO_APLICADO,
+                   periodo__in=(periodo, _mes_siguiente(periodo)),
+               ).values_list("registro_patronal", flat=True))
+
+
 def leer_personal_mensual(periodo: date) -> dict:
     """Importes agregados por sucursal; no devuelve nombres o salarios individuales."""
     periodo = periodo.replace(day=1)
@@ -166,6 +195,12 @@ def leer_personal_mensual(periodo: date) -> dict:
         filas.append(fila)
 
     cargas_encontradas = defaultdict(set)
+    # Un intento oficial/manual de RCV con datos (aunque inválido o contradictorio)
+    # bloquea el respaldo de nómina para esa sucursal; no se mezclan ambas fuentes.
+    intentos_rcv = defaultdict(set)
+    # Renglón ORIGINAL vacío (sin importe ni fuente intentada): candidato a que el
+    # respaldo de nómina sustituya el aviso, sin ocultar conflictos reales.
+    ausencias_rcv = defaultdict(list)
     # El flujo SIPARE ya mensualiza IMSS/RCV. Se lee su resultado ORIGINAL,
     # igual que el consolidado de Reportes; no se vuelve a dividir el bimestre.
     cargas = list(LineaPresupuestoMensual.objects.filter(
@@ -215,11 +250,26 @@ def leer_personal_mensual(periodo: date) -> dict:
             )
         ) or linea.fuente_real.startswith("MANUAL:")
         if sid is None or linea.monto_real is None or not trazable or meta.get("sin_datos_fuente"):
-            pendientes.append(_fila(
+            fila_pendiente = _fila(
                 periodo, origen="PRESUPUESTO", registro_id=linea.pk, sucursal_id=sid,
                 familia="cargas_patronales", concepto=linea.rubro.concepto,
                 detalle=f"{tipo}: falta importe patronal vigente, soporte o asignación de sucursal.",
-            ))
+            )
+            # Sólo el presupuesto sin real, fuente ni soporte es ausencia. Un
+            # control intentado conserva su advertencia aunque sea inválido.
+            es_intento = (
+                linea.monto_real is not None or bool((linea.fuente_real or "").strip())
+                or bool(meta.get("cedula_imss")) or bool(meta.get("cedula_imss_documento"))
+                or expediente_id is not None or bool(meta.get("soporte"))
+            )
+            if tipo == "RCV" and sid is not None and not es_intento:
+                # Renglón ORIGINAL en blanco: no es un intento de control oficial,
+                # sólo se decide si se suprime una vez que se sepa si hay respaldo.
+                ausencias_rcv[sid].append(fila_pendiente)
+            else:
+                pendientes.append(fila_pendiente)
+                if tipo == "RCV" and sid is not None and es_intento:
+                    intentos_rcv[sid].add("RCV")
             continue
         if tipo in cargas_encontradas[sid]:
             pendientes.append(_fila(
@@ -240,8 +290,25 @@ def leer_personal_mensual(periodo: date) -> dict:
             ),
         ))
     from core.branch_catalog import canonical_point_network_branch_qs
+    from .services_personal_registrado import leer_personal_registrado
     fin = date(periodo.year, periodo.month, monthrange(periodo.year, periodo.month)[1])
     comerciales = set(canonical_point_network_branch_qs(fin).values_list("id", flat=True))
+    # RCV de respaldo sólo cuando falta control oficial SUA/SIPARE para esa sucursal;
+    # una sola lectura (no por sucursal) para no requery. No certifica pago ni expediente fiscal.
+    registrado = leer_personal_registrado(periodo, _mes_siguiente(periodo)).get(periodo) or {}
+    rcv_por_sucursal = {b["sucursal_id"]: b for b in registrado.get("sucursales_ventas", [])}
+
+    control_rcv = hay_control_rcv(periodo)
+
+    def _rcv_respaldo_valido(sid):
+        branch_rcv = rcv_por_sucursal.get(sid)
+        return (not control_rcv and sid not in intentos_rcv and "RCV" not in cargas_encontradas[sid]
+                and branch_rcv and branch_rcv["rcv_cubierto"])
+
+    for sid, filas_pendientes_vacias in ausencias_rcv.items():
+        if not _rcv_respaldo_valido(sid):
+            pendientes.extend(filas_pendientes_vacias)
+
     for sid, codigo in Sucursal.objects.filter(activa=True).values_list("id", "codigo"):
         # The documented CEDIS location is not a retail payroll obligation.
         # Unknown active locations retain their warnings; actual rows above
@@ -254,10 +321,23 @@ def leer_personal_mensual(periodo: date) -> dict:
                 concepto="Nómina ERP", detalle="No hay nómina cerrada o pagada de ventas asignada a esta sucursal en el mes.",
             ))
         for tipo in ("IMSS", "RCV"):
-            if tipo not in cargas_encontradas[sid]:
-                pendientes.append(_fila(
-                    periodo, origen="SIPARE", registro_id=None, sucursal_id=sid,
-                    familia="cargas_patronales", concepto=f"{tipo} patronal",
-                    detalle=f"Pendiente {tipo}: falta la cédula o su importe patronal mensual trazable.",
+            if tipo in cargas_encontradas[sid]:
+                continue
+            if tipo == "RCV" and _rcv_respaldo_valido(sid):
+                branch_rcv = rcv_por_sucursal[sid]
+                filas.append(_fila(
+                    periodo, origen="NOMINA", registro_id=None, sucursal_id=sid,
+                    familia="cargas_patronales", concepto="RCV · registrado en nómina",
+                    monto=branch_rcv["rcv_nomina"], estado="COMPLETO", detalle=(
+                        "Cesantía/vejez, retiro e Infonavit patronal del mes, completos y sin duplicar en la "
+                        "nómina cerrada o pagada de esta sucursal. Se acredita como costo mensual aunque no "
+                        "provenga de un control oficial SUA/SIPARE; no es comprobante de pago ni expediente fiscal."
+                    ),
                 ))
+                continue
+            pendientes.append(_fila(
+                periodo, origen="SIPARE", registro_id=None, sucursal_id=sid,
+                familia="cargas_patronales", concepto=f"{tipo} patronal",
+                detalle=f"Pendiente {tipo}: falta la cédula o su importe patronal mensual trazable.",
+            ))
     return {"filas": filas, "pendientes": pendientes}
