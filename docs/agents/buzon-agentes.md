@@ -365,3 +365,11 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Qué espera**: nada de tareas ajenas; no tocar publicador, contratos financieros ni fuentes de costos de producto.
 - **Orden**: validación PG16, revisión, CI y publicación oficial antes de ampliar la marca de la regla existente a noviembre.
 - **Estado**: en curso; evidencia privada `rentabilidad-erp-nas-completa-20261208/ENLACES-REALES-15DIC`.
+
+### 2026-12-16 — Cobertura explícita por mes en cuota combinada (America/Mazatlan)
+
+- **Quién**: Claude Code, tarea `erp-cobertura-cuotas`, rama `codex/reportes-cobertura-cuotas`, base `9e797113`.
+- **Archivos**: `reportes/services_rentabilidad_gastos.py`, nuevo `reportes/tests_cobertura_cuota_documentada.py`.
+- **Qué entrega**: filtro `cobertura_en_cuota_documentada` en `ReglaFuenteRubro.filtros` (por mes `YYYY-MM`, con identidad exacta: gasto, clave, categoría, centro, monto string, soporte, regla y `referencia_autorizacion` no vacía) para eximir una regla GASTO_OPERATIVO cuyo servicio ya está incluido en otro gasto COMPLETO del mes (caso real: agua/basura del Túnel dentro de GOM2743). No crea gasto/importe/pago nuevo; emite sólo referencia no económica en `ausencias_documentadas` con origen `CUOTA_SERVICIO_INCLUIDO`. Fail-closed ante mes distinto, dato alterado, archivo faltante, estimado, fila parcial, tipos malformados u obligación cancelada.
+- **Qué espera del otro**: nada; cambio acotado a estos dos archivos, sin modelos/migraciones/colas nuevos.
+- **Estado**: implementación Claude y revisión Codex (regla económica, huella de archivo y cuota íntegra), 18 pruebas propias + 273 pruebas de consumidores (cobertura documentada, reparto, márgenes por sucursal, resultado integral, costos fuente, presupuesto real) verificadas en PostgreSQL16 propio (`erp-cobertura-cuotas`, puerto 56141). Pendiente revisión/CI/publicación; esta nota no afirma despliegue.
