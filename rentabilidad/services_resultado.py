@@ -83,6 +83,43 @@ def ventas_para_costeo(desde, hasta):
     })
 
 
+def _completar_rcv_central_mensual(periodo, centrales):
+    """Reconocer una sola vez el RCV de empresa que no se asignó a tiendas.
+
+    El tabular acredita costo mensual, no pago ni reparto histórico. El
+    remanente conserva producción, administración, logística y lo aún sin
+    adscripción; no se reparte por ubicación ni se suma sobre otro control.
+    """
+    from reportes.services_personal_registrado import leer_personal_registrado
+    from reportes.services_rentabilidad_personal import hay_control_rcv, leer_personal_mensual
+    from reportes.services_presupuesto_maestro import normalize_header_text
+
+    inicio = periodo.replace(day=1)
+    if inicio.year != 2026 or hay_control_rcv(inicio):
+        return
+    fin = date(inicio.year + 1, 1, 1) if inicio.month == 12 else inicio.replace(month=inicio.month + 1)
+    registrado = leer_personal_registrado(inicio, fin).get(inicio) or {}
+    if not registrado.get("rcv_cubierto"):
+        return
+    total = registrado["rcv_nomina"]
+    filas = leer_personal_mensual(inicio)["filas"]
+    directos = sum((f["monto_mensual"] for f in filas
+                    if f["familia"] == "cargas_patronales"
+                    and f["concepto"] == "RCV · registrado en nómina"), ZERO)
+    if not total.is_finite() or not directos.is_finite() or not ZERO <= directos <= total:
+        return
+    # Varios rubros vacíos del presupuesto no representan varios gastos. Se
+    # sustituyen sus avisos por un remanente, nunca por el total en cada rubro.
+    centrales[:] = [f for f in centrales if normalize_header_text(f["concepto"])
+                    not in {"infonavit", "infonavit rcv"}]
+    centrales.append(dict(id=None, area="Sin distribución histórica", personal_clave="rcv",
+        concepto="RCV · registrado en nómina · remanente de empresa", monto=total - directos,
+        pendiente=False,
+        fuente=(f"Costo mensual empresa: ${total}; reconocido directamente: ${directos}. "
+                "Remanente sin prorrateo por sucursal; no acredita pago ni expediente SUA/SIPARE."),
+        referencia="Conceptos mensuales M" + inicio.strftime("%Y%m")))
+
+
 def leer_resultado_mensual(periodo):
     fin = date(periodo.year, periodo.month, monthrange(periodo.year, periodo.month)[1])
     ventas = ventas_para_costeo(periodo, fin)
@@ -166,6 +203,8 @@ def leer_resultado_mensual(periodo):
     # shortcut: el cierre documentado y conciliado corresponde a 2025.
     if periodo.year == 2025:
         centrales = _personal_historico(periodo, centrales)
+    elif periodo.year == 2026:
+        _completar_rcv_central_mensual(periodo, centrales)
     return {"sucursales": dict(sucursales), "centrales": centrales,
         "central_registrado": sum((f["monto"] for f in centrales if not f["pendiente"]), ZERO),
         "fuente": ventas.aggregate(max_sale_date=Max("sale_date"), rows=Count("id"))}
