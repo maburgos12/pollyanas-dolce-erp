@@ -34,6 +34,12 @@
     dia.salida.disabled = esDescanso;
   }
 
+  function cambiarTurno(dia, valor) {
+    dia.turno.value = valor;
+    // El selector con búsqueda lee el cambio para sincronizar su etiqueta antes del envío.
+    dia.turno.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
   function aplicarSeleccion(esDescanso) {
     if (form.dataset.actionPending === "true") return;
     const seleccion = filas.filter((dia) => dia.elegir.checked);
@@ -47,10 +53,9 @@
     }
 
     for (const dia of seleccion) {
-      dia.turno.value = esDescanso ? "descanso" : "otro";
       dia.entrada.value = esDescanso ? "" : entradaLote.value;
       dia.salida.value = esDescanso ? "" : salidaLote.value;
-      actualizarHorasDelDia(dia);
+      cambiarTurno(dia, esDescanso ? "descanso" : "otro");
     }
     const dias = seleccion.length === 1 ? "1 día" : `${seleccion.length} días`;
     const resultado = esDescanso ? `Descanso marcado en ${dias}.` : `Horario aplicado a ${dias}.`;
@@ -75,7 +80,8 @@
     });
     for (const campo of [dia.entrada, dia.salida]) {
       campo.addEventListener("input", () => {
-        dia.turno.value = dia.entrada.value || dia.salida.value ? "otro" : "";
+        const valor = dia.entrada.value || dia.salida.value ? "otro" : "";
+        if (dia.turno.value !== valor) cambiarTurno(dia, valor);
       });
     }
   }
