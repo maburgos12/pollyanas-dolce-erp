@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
-from core.models import Sucursal
+from core.models import AuditLog, Sucursal
 
 from .models import AsignacionJornadaEmpleado, Empleado, JornadaSemanal, JornadaSemanalDia, Turno
 from .services_jornadas_empleado import guardar_jornada_personal, revision_jornada_personal
@@ -110,6 +110,63 @@ class HorariosPersonalesTests(TestCase):
         with self.assertRaisesMessage(ValidationError, "se cruza"):
             guardar_jornada_personal(**datos, revision=revision_jornada_personal(self.ana))
         self.assertEqual(JornadaSemanal.objects.count(), 1)
+
+    def test_correccion_historica_mantiene_vigencia_y_registra_jornada_anterior(self):
+        inicio = date(2026, 11, 30)
+        fin = date(2026, 12, 6)
+        anterior = AsignacionJornadaEmpleado.objects.create(
+            empleado=self.paz, jornada=self.perfil, fecha_inicio=inicio, fecha_fin=fin,
+            motivo="Captura inicial", proteger_reingesta_historica=True,
+        )
+        posterior = AsignacionJornadaEmpleado.objects.create(
+            empleado=self.paz, jornada=self.perfil, fecha_inicio=date(2026, 12, 7), motivo="Jornada siguiente",
+        )
+        url = reverse("rrhh:editar_horario", args=[self.paz.pk]) + f"?semana={inicio.isoformat()}"
+        correccion = f"{url}&corregir={anterior.pk}"
+        self.assertContains(self.client.get(url), "Corregir jornada desde el 30/11/2026")
+        self.assertContains(self.client.get(correccion), "Guardar corrección")
+        datos = {f"dia_{i}": str(self.turno.pk) for i in range(6)}
+        datos.update(
+            fecha=inicio.isoformat(), fin=fin.isoformat(), motivo="Corregir la hora capturada",
+            revision=revision_jornada_personal(self.paz), dia_0="otro",
+            entrada_0="13:00", salida_0="21:00", dia_6="descanso",
+        )
+        normal = self.client.post(url, datos, HTTP_ACCEPT="application/json")
+        self.assertEqual(normal.status_code, 400)
+        self.assertIn("elige Corregir jornada", normal.json()["toast"]["message"])
+        alterados = dict(datos, fecha="2026-12-01", fin="")
+        respuesta = self.client.post(correccion, alterados, HTTP_ACCEPT="application/json")
+        self.assertEqual(respuesta.status_code, 200, respuesta.content)
+        self.assertIn(f"corregir={anterior.pk}", respuesta.json()["redirect"])
+        anterior.refresh_from_db()
+        posterior.refresh_from_db()
+        self.assertEqual((anterior.fecha_inicio, anterior.fecha_fin), (inicio, fin))
+        self.assertTrue(anterior.proteger_reingesta_historica)
+        self.assertIsNone(anterior.creado_por)
+        self.assertEqual(posterior.jornada_id, self.perfil.pk)
+        lunes = horario_programado_para_fecha(self.paz, inicio).turno
+        self.assertEqual((lunes.hora_entrada, lunes.hora_salida), (time(13), time(21)))
+        self.assertEqual(horario_programado_para_fecha(self.paz, fin).estado, "descanso")
+        self.assertEqual(horario_programado_para_fecha(self.paz, posterior.fecha_inicio).turno, self.turno)
+        evento = AuditLog.objects.get(model="rrhh.AsignacionJornadaEmpleado", object_id=str(anterior.pk))
+        self.assertEqual(evento.user, self.actor)
+        self.assertEqual(evento.payload["tipo"], "correccion_jornada_historica")
+        self.assertEqual(evento.payload["jornada_anterior_id"], self.perfil.pk)
+        self.assertEqual(evento.payload["horario_anterior_por_dia"][0]["entrada"], "08:00:00")
+        self.assertEqual(evento.payload["motivo_anterior"], "Captura inicial")
+        self.assertEqual(evento.payload["motivo"], datos["motivo"])
+
+        reintento = self.client.post(correccion, alterados, HTTP_ACCEPT="application/json")
+        self.assertEqual(reintento.status_code, 200, reintento.content)
+        self.assertEqual(AuditLog.objects.filter(model=evento.model, object_id=evento.object_id).count(), 1)
+        alterno = self.client.post(correccion, dict(alterados, salida_0="20:00"), HTTP_ACCEPT="application/json")
+        self.assertEqual(alterno.status_code, 400)
+        self.assertIn("Las asignaciones cambiaron", alterno.json()["toast"]["message"])
+
+    def test_no_abre_la_correccion_de_otro_empleado(self):
+        ajena = self.iris.jornadas_asignadas.get()
+        url = f"{self.editar}?semana={self.fecha.isoformat()}&corregir={ajena.pk}"
+        self.assertEqual(self.client.get(url).status_code, 404)
 
     def test_solo_gestion_rrhh_puede_modificar_una_jornada(self):
         usuario = get_user_model().objects.create_user("sin-gestion-horarios")

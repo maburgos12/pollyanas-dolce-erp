@@ -9,7 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import MaxValueValidator
 from django.db.models import Prefetch, Q
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -50,8 +50,11 @@ class JornadaPersonalForm(forms.Form):
     motivo = forms.CharField(label="Motivo", max_length=200)
     revision = forms.CharField(widget=forms.HiddenInput)
 
-    def __init__(self, *args, turnos, **kwargs):
+    def __init__(self, *args, turnos, correccion=False, **kwargs):
         super().__init__(*args, **kwargs)
+        if correccion:
+            self.fields["fecha"].disabled = self.fields["fin"].disabled = True
+            self.fields["motivo"].label = "Motivo de la corrección"
         opciones = [("", "Sin horario"), ("descanso", "Descanso")]
         opciones += [(str(t.pk), f"{t.nombre} · {t.hora_entrada:%H:%M}–{t.hora_salida:%H:%M}") for t in turnos]
         for indice, nombre in enumerate(_JORNADA_DIAS):
@@ -169,12 +172,18 @@ def editar_horario(request, pk):
     fechas = _fechas(semana)
     empleado = get_object_or_404(_cargar_semana(Empleado.objects.filter(activo=True), fechas), pk=pk)
     dias = _resumen_semana(empleado, fechas)
+    historicas = [a for a in empleado.jornadas_de_la_semana if a.fecha_inicio < hoy]
+    correccion_id = request.GET.get("corregir")
+    correccion = next((a for a in historicas if str(a.pk) == correccion_id), None)
+    if correccion_id and correccion is None:
+        raise Http404
+
     catalogo = list(_catalogo())
     perfil = next((p for p in catalogo if str(p.pk) == request.GET.get("perfil")), None)
     fecha_inicio = max(fecha, hoy)
     fecha_base = fecha_inicio if fecha_inicio <= fechas[-1] else fecha
     jornada_base = dias[(fecha_base - semana).days].get("perfil")
-    plantilla = perfil or jornada_base
+    plantilla = correccion.jornada if correccion else perfil or jornada_base
     if plantilla:
         configuracion = {d.dia_semana: d.turno_id for d in plantilla.dias.all()}
     else:
@@ -194,10 +203,17 @@ def editar_horario(request, pk):
         for campo, hora in horas_turnos.get(str(turno_id), {}).items():
             initial[f"{campo}_{i}"] = hora
     initial.update(fecha=fecha_inicio, revision=revision_jornada_personal(empleado))
-    form = JornadaPersonalForm(request.POST if request.method == "POST" else None, initial=initial, turnos=turnos)
+    if correccion:
+        initial.update(fecha=correccion.fecha_inicio, fin=correccion.fecha_fin)
+    form = JornadaPersonalForm(
+        request.POST if request.method == "POST" else None, initial=initial, turnos=turnos,
+        correccion=correccion is not None,
+    )
     filtros_regreso = {k: request.GET[k] for k in FiltrosHorarios.base_fields if k in request.GET}
     filtros_regreso.setdefault("fecha", semana.isoformat())
     regreso = reverse("rrhh:horarios") + "?" + urlencode(filtros_regreso)
+    url_editor = reverse("rrhh:editar_horario", args=[pk])
+    consulta_semana = {**filtros_regreso, "semana": fecha.isoformat()}
     if request.method == "POST":
         if form.is_valid():
             data = form.cleaned_data
@@ -206,6 +222,7 @@ def editar_horario(request, pk):
                 resultado = guardar_jornada_personal(
                     empleado=empleado, actor=request.user, fecha=data["fecha"], fin=data["fin"],
                     motivo=data["motivo"], revision=data["revision"],
+                    correccion_id=correccion.pk if correccion else None,
                     turnos=[
                         (data[f"entrada_{i}"], data[f"salida_{i}"]) if data[f"dia_{i}"] == "otro"
                         else por_id.get(data[f"dia_{i}"]) for i in range(7)
@@ -215,8 +232,11 @@ def editar_horario(request, pk):
                 for mensaje in error.messages:
                     form.add_error(None, mensaje)
             else:
-                destino = {**filtros_regreso, "semana": data["fecha"].isoformat()}
-                url = reverse("rrhh:editar_horario", args=[pk]) + "?" + urlencode(destino) + "#jornada-personal"
+                destino = (
+                    {**consulta_semana, "corregir": correccion.pk} if correccion
+                    else {**filtros_regreso, "semana": data["fecha"].isoformat()}
+                )
+                url = url_editor + "?" + urlencode(destino) + "#jornada-personal"
                 if _wants_progressive_response(request):
                     return JsonResponse({"ok": True, "toast": {"type": "success", "message": resultado}, "redirect": url, "reload": True})
                 messages.success(request, resultado)
@@ -231,5 +251,10 @@ def editar_horario(request, pk):
         "form": form, "campos_dia": [(form[f"dia_{i}"], form[f"entrada_{i}"], form[f"salida_{i}"]) for i in range(7)], "semana": semana,
         "dias": list(zip(_JORNADA_DIAS, dias)), "perfil": perfil, "perfiles": catalogo,
         "fecha_jornada_base": fecha_base if jornada_base and not perfil else None,
+        "correccion": correccion,
+        "volver_edicion": url_editor + "?" + urlencode(consulta_semana),
+        "correcciones": [
+            (a, url_editor + "?" + urlencode({**consulta_semana, "corregir": a.pk})) for a in historicas
+        ],
         "regreso": regreso, "filtros_regreso": filtros_regreso, "horas_turnos": horas_turnos,
     }, status=400 if request.method == "POST" else 200)
