@@ -144,7 +144,7 @@ def revision_jornada_personal(empleado):
 
 
 @transaction.atomic
-def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, turnos):
+def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, turnos, correccion_id=None):
     if not can_manage_rrhh(actor):
         raise PermissionDenied("No tienes permisos para gestionar jornadas de RRHH.")
     empleado = Empleado.objects.select_for_update().get(pk=empleado.pk)
@@ -154,6 +154,12 @@ def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, t
         raise ValidationError("Indica los siete días, la vigencia y el motivo.")
     asignaciones = empleado.jornadas_asignadas.select_for_update(of=("self",)).select_related("jornada")
     existente = asignaciones.filter(fecha_inicio=fecha).first()
+    es_historica = fecha < timezone.localdate()
+    audit_correccion = {}
+    if correccion_id is not None and (
+        not existente or existente.pk != correccion_id or not es_historica or existente.fecha_fin != fin
+    ):
+        raise ValidationError("La corrección debe conservar la vigencia de la jornada seleccionada.")
     if existente:
         guardados = [dia.turno for dia in existente.jornada.dias.select_related("turno").order_by("dia_semana")]
         if existente.fecha_fin == fin and existente.motivo == motivo and len(guardados) == 7 and all(
@@ -163,8 +169,16 @@ def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, t
             for guardado, previsto in zip(guardados, turnos)
         ):
             return "La jornada ya estaba guardada."
-        if fecha < timezone.localdate():
-            raise ValidationError("Ya existe una jornada histórica que inicia en esa fecha. Usa una fecha posterior para conservar el historial.")
+        if es_historica and correccion_id is None:
+            raise ValidationError("Ya existe una jornada con ese inicio. Abre la semana correspondiente y elige Corregir jornada.")
+        if correccion_id is not None:
+            audit_correccion = {
+                "motivo_anterior": existente.motivo,
+                "horario_anterior_por_dia": [
+                    {"turno_id": t.pk, "entrada": t.hora_entrada.isoformat(), "salida": t.hora_salida.isoformat()}
+                    if t else None for t in guardados
+                ],
+            }
     if revision_jornada_personal(empleado) != revision:
         raise ValidationError("Las asignaciones cambiaron. Abre de nuevo el horario antes de guardar.")
     actual = existente or asignaciones.filter(fecha_inicio__lt=fecha).filter(
@@ -204,20 +218,24 @@ def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, t
         existente.jornada = jornada
         existente.fecha_fin = fin
         existente.motivo = motivo
-        existente.creado_por = actor
+        campos = ["jornada", "fecha_fin", "motivo"]
+        if correccion_id is None:
+            existente.creado_por = actor
+            campos.append("creado_por")
         existente.full_clean()
-        existente.save(update_fields=["jornada", "fecha_fin", "motivo", "creado_por"])
+        existente.save(update_fields=campos)
         asignacion = existente
     else:
         asignacion = asignar_jornada_empleado(
             empleado=empleado, jornada=jornada, fecha_inicio=fecha, fecha_fin=fin, motivo=motivo, actor=actor,
         )
     log_event(actor, "UPDATE" if existente else "CREATE", "rrhh.AsignacionJornadaEmpleado", str(asignacion.pk), {
-        "tipo": "jornada_personal", "empleado_id": empleado.pk, "jornada_id": jornada.pk,
+        "tipo": "correccion_jornada_historica" if correccion_id is not None else "jornada_personal",
+        "empleado_id": empleado.pk, "jornada_id": jornada.pk,
         "jornada_anterior_id": jornada_original.pk if jornada_original else None,
         "fecha_fin_anterior": fin_original.isoformat() if fin_original else None,
         "fecha_inicio": fecha.isoformat(), "fecha_fin": fin.isoformat() if fin else None,
-        "turno_por_dia": [dia.turno_id for dia in dias], "motivo": motivo,
+        "turno_por_dia": [dia.turno_id for dia in dias], "motivo": motivo, **audit_correccion,
     })
     if actual and fin and (fin_original is None or fin < fin_original):
         reanudada = asignar_jornada_empleado(
@@ -232,4 +250,4 @@ def guardar_jornada_personal(*, empleado, actor, fecha, fin, motivo, revision, t
             "fecha_inicio": reanudada.fecha_inicio.isoformat(),
             "fecha_fin": reanudada.fecha_fin.isoformat() if reanudada.fecha_fin else None,
         })
-    return "Jornada personal guardada."
+    return "Jornada histórica corregida." if correccion_id is not None else "Jornada personal guardada."

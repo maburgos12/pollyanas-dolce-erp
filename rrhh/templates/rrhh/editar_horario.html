@@ -20,6 +20,20 @@
     {% for nombre, dia in dias %}<li class="horarios-{{ dia.estado }}"><span>{{ nombre }}</span><strong>{{ dia.texto }}</strong></li>{% endfor %}
     </ul>
   </details>
+  {% if correccion %}
+  <section aria-labelledby="corregir-jornada-titulo">
+    <h3 id="corregir-jornada-titulo">Corregir jornada histórica</h3>
+    <p>La corrección se aplica a toda la vigencia del {{ correccion.fecha_inicio|date:"d/m/Y" }}{% if correccion.fecha_fin %} al {{ correccion.fecha_fin|date:"d/m/Y" }}{% else %}, sin fecha de fin{% endif %}.</p>
+    <a href="{{ volver_edicion }}">Volver al editor de jornada</a>
+  </section>
+  {% else %}
+  {% if correcciones %}
+    <ul>
+      {% for asignacion, url in correcciones %}
+      <li><a href="{{ url }}">Corregir jornada desde el {{ asignacion.fecha_inicio|date:"d/m/Y" }}</a>{% if asignacion.fecha_fin %} hasta el {{ asignacion.fecha_fin|date:"d/m/Y" }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
   <form class="horarios-filtros" method="get">
     <input type="hidden" name="semana" value="{{ semana|date:'Y-m-d' }}">
     {% for key, value in filtros_regreso.items %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
@@ -33,6 +47,7 @@
     <button type="submit" class="btn">Ver horarios del perfil</button>
     <a href="{% url 'rrhh:horarios' %}?perfiles=1#perfiles-semanales">Comparar perfiles</a>
   </form>
+  {% endif %}
 
   <section class="horarios-lote" data-horarios-lote aria-labelledby="horarios-lote-titulo" hidden>
     <div>
@@ -59,8 +74,8 @@
     {% csrf_token %}{{ form.revision }}
     {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
     <fieldset>
-      <legend>Días de trabajo y descanso{% if perfil %} · base {{ perfil.nombre }}{% endif %}</legend>
-      {% if fecha_jornada_base %}<p>Jornada semanal vigente el {{ fecha_jornada_base|date:"d/m/Y" }}. El cambio se aplica desde la fecha de inicio que indiques.</p>{% endif %}
+      <legend>Días de trabajo y descanso{% if perfil and not correccion %} · base {{ perfil.nombre }}{% endif %}</legend>
+      {% if fecha_jornada_base and not correccion %}<p>Jornada semanal vigente el {{ fecha_jornada_base|date:"d/m/Y" }}. El cambio se aplica desde la fecha de inicio que indiques.</p>{% endif %}
       <noscript><p>Para capturar horas propias, selecciona «Otro horario» en el día correspondiente.</p></noscript>
       <div class="horarios-editor">
         <div class="horarios-editor-cabecera" aria-hidden="true">
@@ -91,12 +106,18 @@
       </div>
     </fieldset>
     <div class="horarios-filtros">
+      {% if not correccion %}
       <div class="horarios-campo">{{ form.fecha.label_tag }}{{ form.fecha }}</div>
       <div class="horarios-campo">{{ form.fin.label_tag }}{{ form.fin }}</div>
+      {% endif %}
       <div class="horarios-campo">{{ form.motivo.label_tag }}{{ form.motivo }}</div>
     </div>
+    {% if correccion %}
+    <button type="submit" class="btn btn-primary">Guardar corrección</button>
+    {% else %}
     <p>Si dejas el fin vacío, el cambio seguirá vigente. Si defines un fin, después vuelve la jornada que correspondía.</p>
     <button type="submit" class="btn btn-primary">Guardar jornada personal</button>
+    {% endif %}
   </form>
 </div>
 {% endblock %}
