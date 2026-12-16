@@ -120,6 +120,51 @@ def _completar_rcv_central_mensual(periodo, centrales):
         referencia="Conceptos mensuales M" + inicio.strftime("%Y%m")))
 
 
+def _completar_nomina_cedis_octubre(centrales):
+    """Enlaza el costo del mes conciliado con la nómina registrada de Cuartos Fríos."""
+    from reportes.services_personal_registrado import leer_personal_registrado
+    from reportes.services_rentabilidad_gastos import _vigente
+
+    periodo = date(2026, 10, 1)
+    registrado = leer_personal_registrado(periodo, date(2026, 11, 1)).get(periodo)
+    if not registrado or not registrado["mes_cubierto"] or registrado["pendientes"]:
+        return
+    grupos = [grupo for grupo in registrado["grupos"] if grupo["destino"] == "cedis"]
+    if not grupos:
+        return
+
+    sucursales_cedis = {grupo["sucursal_id"] for grupo in grupos}
+    lineas_nomina = [fila["id"] for fila in centrales
+                     if fila["id"] is not None and not fila["pendiente"]
+                     and fila["personal_clave"] == "nomina"]
+    reglas = ReglaFuenteRubro.objects.filter(
+        activa=True,
+        tipo_fuente__in=(ReglaFuenteRubro.FUENTE_NOMINA, ReglaFuenteRubro.FUENTE_NOMINA_CONCEPTO),
+        rubro__lineas_mensuales__id__in=lineas_nomina,
+    ).select_related("rubro", "rubro__sucursal", "sucursal")
+    for regla in reglas:
+        filtros = regla.filtros or {}
+        if not _vigente(regla, periodo) or str(filtros.get("destino") or "").strip().upper() not in ("", "CEDIS"):
+            continue
+        sucursal = regla.sucursal_efectiva()
+        if sucursal is not None and sucursal.pk not in sucursales_cedis:
+            continue
+        if regla.tipo_fuente == ReglaFuenteRubro.FUENTE_NOMINA:
+            departamentos = [filtros.get("departamento")] if filtros.get("departamento") else []
+        else:
+            departamentos = filtros.get("departamentos") or []
+        if not departamentos or "PRODUCCION" in {departamento.strip().upper() for departamento in departamentos}:
+            return
+
+    monto = sum((grupo["total"] + grupo["ajuste_pago_real"] for grupo in grupos), ZERO)
+    centrales.append(dict(
+        id=None, area="Producción", personal_clave="nomina",
+        concepto="Nómina CEDIS · Cuartos Fríos", monto=monto, pendiente=False,
+        fuente="Percepciones y despensa conciliadas del destino CEDIS en la nómina del ERP.",
+        referencia="Periodos de nómina: " + ", ".join(str(p["id"]) for p in registrado["periodos"]),
+    ))
+
+
 def leer_resultado_mensual(periodo):
     fin = date(periodo.year, periodo.month, monthrange(periodo.year, periodo.month)[1])
     ventas = ventas_para_costeo(periodo, fin)
@@ -205,6 +250,8 @@ def leer_resultado_mensual(periodo):
         centrales = _personal_historico(periodo, centrales)
     elif periodo.year == 2026:
         _completar_rcv_central_mensual(periodo, centrales)
+        if periodo == date(2026, 10, 1):
+            _completar_nomina_cedis_octubre(centrales)
     return {"sucursales": dict(sucursales), "centrales": centrales,
         "central_registrado": sum((f["monto"] for f in centrales if not f["pendiente"]), ZERO),
         "fuente": ventas.aggregate(max_sale_date=Max("sale_date"), rows=Count("id"))}
