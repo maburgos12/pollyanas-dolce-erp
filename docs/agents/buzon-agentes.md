@@ -356,3 +356,12 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Alcance**: proyección diaria para revisar borradores con datos existentes, sin reevaluar con escrituras las fuentes de asistencia ni cambiar equivalencias CONTPAQi.
 - **Estado**: preparación y revisión en curso. Sin dependencias de orden con otras tareas.
 - **Recursos**: PostgreSQL16 local sintético en tmpfs `erp-prenomina-conciliacion-20261214-db`, puerto 56141, dueño codex-rrhh. Evidencia externa en `~/.codex/task-artifacts/rrhh-prenomina-conciliacion-20261214`. Revisión 2026-12-15.
+
+### 2026-12-15 — Continuidad cobertura documental octubre/noviembre
+
+- **Quién**: Codex/Claude, tarea `erp-cobertura-documentada`, rama `codex/reportes-cobertura-documentada`, hilo `01a260ba-6c7d-73a2-b3ec-aebea9c0828a`.
+- **Archivos**: `reportes/services_rentabilidad_gastos.py`, `reportes/services_presupuesto_real.py`, nueva regresión `reportes/tests_cobertura_gastos_documentados.py`.
+- **Qué entrega**: compatibilidad de cobertura documentada para varios meses explícitos, conservando el formato histórico de un mes y las validaciones de CFDI, cobertura, vigencia y no duplicación. COEPRIS ya tiene cuatro CFDI anuales; no se recaptura gasto ni pago.
+- **Qué espera**: nada de tareas ajenas; no tocar publicador, contratos financieros ni fuentes de costos de producto.
+- **Orden**: validación PG16, revisión, CI y publicación oficial antes de ampliar la marca de la regla existente a noviembre.
+- **Estado**: en curso; evidencia privada `rentabilidad-erp-nas-completa-20261208/ENLACES-REALES-15DIC`.
