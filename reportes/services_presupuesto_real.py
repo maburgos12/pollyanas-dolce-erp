@@ -35,7 +35,7 @@ from .models import (
     ReglaFuenteRubro,
 )
 from .services_presupuesto_maestro import normalize_header_text
-from .services_rentabilidad_gastos import _coincide, _reglas_del_mes, _repartir, _vigente
+from .services_rentabilidad_gastos import _cobertura_mes_activa, _coincide, _reglas_del_mes, _repartir, _vigente
 
 AUTO_PREFIX = "AUTO:"
 MANUAL_PREFIX = "MANUAL:"
@@ -268,7 +268,9 @@ class PresupuestoRealConsolidacionService:
         if regla.tipo_fuente in {ReglaFuenteRubro.FUENTE_NOMINA, ReglaFuenteRubro.FUENTE_NOMINA_CONCEPTO}:
             if not _vigente(regla, periodo):
                 return Decimal('0'), False
-        if (regla.filtros or {}).get('cobertura_mensual_documentada') == f'{periodo:%Y-%m}':
+        if _cobertura_mes_activa(regla.filtros, periodo):
+            if not _vigente(regla, periodo):
+                return Decimal('0'), False
             if regla.tipo_fuente not in {ReglaFuenteRubro.FUENTE_GASTO_OPERATIVO,
                                          ReglaFuenteRubro.FUENTE_OBLIGACION_GASTO}:
                 raise ValueError('La cobertura mensual requiere una fuente de gasto.')

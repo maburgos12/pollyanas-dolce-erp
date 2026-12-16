@@ -57,6 +57,33 @@ def _fecha_filtro(valor):
     return date.fromisoformat(texto + "-01" if len(texto) == 7 else texto)
 
 
+def _cobertura_mes_activa(filtros, periodo):
+    """True si cobertura_mensual_documentada del filtro cubre el periodo.
+
+    Acepta string YYYY-MM (valor histórico) o lista explícita de strings YYYY-MM.
+    Lista vacía, tipo incorrecto o cualquier elemento inválido → False sin
+    habilitar ningún mes. No infiere rangos ni amplía cobertura implícita.
+    """
+    if not isinstance(filtros, dict):
+        return False
+    valor = filtros.get('cobertura_mensual_documentada')
+    mes_str = f'{periodo:%Y-%m}'
+    if isinstance(valor, str):
+        return valor == mes_str
+    if isinstance(valor, list):
+        if not valor:
+            return False
+        for item in valor:
+            if not isinstance(item, str) or not re.fullmatch(r'\d{4}-\d{2}', item):
+                return False
+            try:
+                date.fromisoformat(item + '-01')
+            except ValueError:
+                return False
+        return mes_str in valor
+    return False
+
+
 def _vigente(regla, periodo):
     filtros = regla.filtros or {}
     try:
@@ -491,7 +518,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         fuente = gasto or obligacion
         categoria, centro = fuente.categoria_gasto, fuente.centro_costo
         cobertura_documentada = any(
-            (r.filtros or {}).get('cobertura_mensual_documentada') == f'{periodo:%Y-%m}'
+            _cobertura_mes_activa(r.filtros, periodo)
             and _vigente(r, periodo) and _coincide(r, centro, categoria.pk, obligacion)
             for r in reglas) if categoria.bucket == 'INDIRECTO_PROD' else False
         if (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
