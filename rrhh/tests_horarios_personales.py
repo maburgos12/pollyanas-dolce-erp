@@ -1,4 +1,5 @@
 from datetime import date, time
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -68,6 +69,34 @@ class HorariosPersonalesTests(TestCase):
         reintento = self.client.post(self.editar, datos, HTTP_ACCEPT="application/json")
         self.assertEqual(reintento.status_code, 200, reintento.content)
         self.assertEqual(self.ana.jornadas_asignadas.count(), 3)
+
+    @patch("rrhh.views_jornadas.timezone.localdate", return_value=date(2026, 12, 16))
+    def test_editor_carga_lunes_de_la_jornada_guardada_desde_mitad_de_semana(self, _localdate):
+        inicio = date(2026, 12, 15)
+        url = reverse("rrhh:editar_horario", args=[self.paz.pk])
+        AsignacionJornadaEmpleado.objects.create(
+            empleado=self.paz, jornada=self.perfil, fecha_inicio=inicio, motivo="Alta de jornada",
+        )
+
+        vista = self.client.get(url, {"semana": self.fecha})
+        nombre, lunes = vista.context["dias"][0]
+        self.assertEqual(nombre, "Lunes")
+        self.assertEqual(lunes["estado"], "sin_asignacion")
+        self.assertEqual(vista.context["form"]["dia_0"].value(), str(self.turno.pk))
+        self.assertEqual(vista.context["form"]["entrada_0"].value(), "08:00")
+        self.assertEqual(horario_programado_para_fecha(self.paz, date(2026, 12, 21)).turno, self.turno)
+
+    @patch("rrhh.views_jornadas.timezone.localdate", return_value=date(2026, 12, 16))
+    def test_al_guardar_jornada_futura_se_reabre_desde_su_fecha_especifica(self, _localdate):
+        inicio = date(2026, 12, 23)
+        url = reverse("rrhh:editar_horario", args=[self.paz.pk])
+        datos = {f"dia_{i}": str(self.turno.pk) for i in range(7)}
+        datos.update(fecha=inicio.isoformat(), motivo="Inicio en miércoles", revision=revision_jornada_personal(self.paz))
+
+        vista = self.client.post(url, datos, follow=True)
+        self.assertEqual(vista.context["form"]["fecha"].value(), inicio)
+        self.assertEqual(vista.context["form"]["dia_0"].value(), str(self.turno.pk))
+        self.assertEqual(vista.context["dias"][0][1]["estado"], "sin_asignacion")
 
     def test_revision_antigua_y_solapamiento_preservan_perfiles(self):
         AsignacionJornadaEmpleado.objects.filter(empleado=self.ana).update(fecha_fin=date(2026, 12, 31))

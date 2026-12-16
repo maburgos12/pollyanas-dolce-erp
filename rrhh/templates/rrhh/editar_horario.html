@@ -15,7 +15,7 @@
     <p class="horarios-persona">{% firstof persona.get_departamento_display "Sin área" %} · {% firstof persona.sucursal_ref.nombre persona.sucursal "Sin sucursal" %}</p>
   </div>
   <details class="horarios-perfiles">
-    <summary>Horario registrado para la semana del {{ semana|date:"d/m/Y" }}</summary>
+    <summary>Horario vigente por fecha para la semana del {{ semana|date:"d/m/Y" }}</summary>
     <ul class="horarios-dias">
     {% for nombre, dia in dias %}<li class="horarios-{{ dia.estado }}"><span>{{ nombre }}</span><strong>{{ dia.texto }}</strong></li>{% endfor %}
     </ul>
@@ -60,6 +60,7 @@
     {% if form.errors %}<div role="alert">{{ form.errors }}</div>{% endif %}
     <fieldset>
       <legend>Días de trabajo y descanso{% if perfil %} · base {{ perfil.nombre }}{% endif %}</legend>
+      {% if fecha_jornada_base %}<p>Jornada semanal vigente el {{ fecha_jornada_base|date:"d/m/Y" }}. El cambio se aplica desde la fecha de inicio que indiques.</p>{% endif %}
       <noscript><p>Para capturar horas propias, selecciona «Otro horario» en el día correspondiente.</p></noscript>
       <div class="horarios-editor">
         <div class="horarios-editor-cabecera" aria-hidden="true">

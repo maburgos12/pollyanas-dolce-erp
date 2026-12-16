@@ -171,8 +171,13 @@ def editar_horario(request, pk):
     dias = _resumen_semana(empleado, fechas)
     catalogo = list(_catalogo())
     perfil = next((p for p in catalogo if str(p.pk) == request.GET.get("perfil")), None)
-    configuracion = {d.dia_semana: d.turno_id for d in perfil.dias.all()} if perfil else {}
-    if not perfil:
+    fecha_inicio = max(fecha, hoy)
+    fecha_base = fecha_inicio if fecha_inicio <= fechas[-1] else fecha
+    jornada_base = dias[(fecha_base - semana).days].get("perfil")
+    plantilla = perfil or jornada_base
+    if plantilla:
+        configuracion = {d.dia_semana: d.turno_id for d in plantilla.dias.all()}
+    else:
         configuracion = {
             i: dia["turno"].pk if dia.get("turno") else None
             for i, dia in enumerate(dias) if dia["estado"] in {"laborable", "descanso"}
@@ -188,7 +193,7 @@ def editar_horario(request, pk):
         initial[f"dia_{i}"] = str(turno_id) if turno_id else "descanso"
         for campo, hora in horas_turnos.get(str(turno_id), {}).items():
             initial[f"{campo}_{i}"] = hora
-    initial.update(fecha=max(fecha, hoy), revision=revision_jornada_personal(empleado))
+    initial.update(fecha=fecha_inicio, revision=revision_jornada_personal(empleado))
     form = JornadaPersonalForm(request.POST if request.method == "POST" else None, initial=initial, turnos=turnos)
     filtros_regreso = {k: request.GET[k] for k in FiltrosHorarios.base_fields if k in request.GET}
     filtros_regreso.setdefault("fecha", semana.isoformat())
@@ -210,7 +215,7 @@ def editar_horario(request, pk):
                 for mensaje in error.messages:
                     form.add_error(None, mensaje)
             else:
-                destino = {**filtros_regreso, "semana": _lunes(data["fecha"]).isoformat()}
+                destino = {**filtros_regreso, "semana": data["fecha"].isoformat()}
                 url = reverse("rrhh:editar_horario", args=[pk]) + "?" + urlencode(destino) + "#jornada-personal"
                 if _wants_progressive_response(request):
                     return JsonResponse({"ok": True, "toast": {"type": "success", "message": resultado}, "redirect": url, "reload": True})
@@ -225,5 +230,6 @@ def editar_horario(request, pk):
         "module_tabs": _module_tabs("empleados", request.user), "persona": empleado,
         "form": form, "campos_dia": [(form[f"dia_{i}"], form[f"entrada_{i}"], form[f"salida_{i}"]) for i in range(7)], "semana": semana,
         "dias": list(zip(_JORNADA_DIAS, dias)), "perfil": perfil, "perfiles": catalogo,
+        "fecha_jornada_base": fecha_base if jornada_base and not perfil else None,
         "regreso": regreso, "filtros_regreso": filtros_regreso, "horas_turnos": horas_turnos,
     }, status=400 if request.method == "POST" else 200)
