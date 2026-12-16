@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from calendar import monthrange
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 import re
+import hashlib
 
 from django.db.models import Q
 from django.core.exceptions import ValidationError
@@ -432,6 +433,75 @@ def _alce_exclusion_documentada(rubro, periodo, factura_validada, cache):
     return evidencia
 
 
+def _cuota_servicio_incluida(regla, periodo, resultado):
+    """Servicio ya incluido en una cuota combinada de OTRO gasto, ya emitido
+    como fila económica COMPLETA del propio mes. Contrato mínimo sin modelo
+    nuevo: ``ReglaFuenteRubro.filtros['cobertura_en_cuota_documentada'][YYYY-MM]``
+    con identidad exacta (``gasto_operativo_id``, ``external_key``,
+    ``categoria_gasto_id``, ``centro_costo_id``, ``monto`` como string,
+    ``archivo_soporte``, ``regla_fuente_id`` de la fila económica existente) y una
+    ``referencia_autorizacion`` no vacía. Exige, contra la fila real del
+    propio ``resultado`` y contra ``GastoOperativoMensual`` vigente:
+    mes/periodo exactos, REAL no estimado, cada campo de identidad exacto,
+    soporte disponible y misma sucursal/área que esta regla. Nunca por monto
+    o nombre; una obligación cancelada ya queda fuera de ``resultado`` y de
+    la consulta. Cualquier tipo, dato o coincidencia parcial conserva el
+    pendiente (fail-closed); nunca inventa un segundo gasto ni importe.
+    """
+    mapa = (regla.filtros or {}).get("cobertura_en_cuota_documentada")
+    if not isinstance(mapa, dict):
+        return None
+    entrada = mapa.get(f"{periodo:%Y-%m}")
+    if not isinstance(entrada, dict):
+        return None
+    for campo in ("gasto_operativo_id", "categoria_gasto_id", "centro_costo_id", "regla_fuente_id"):
+        if type(entrada.get(campo)) is not int or entrada[campo] <= 0:
+            return None
+    for campo in ("external_key", "monto", "archivo_soporte"):
+        if not isinstance(entrada.get(campo), str) or not entrada[campo]:
+            return None
+    huella = entrada.get("soporte_sha256")
+    if not isinstance(huella, str) or not re.fullmatch(r"[0-9a-f]{64}", huella):
+        return None
+    referencia = entrada.get("referencia_autorizacion")
+    if not isinstance(referencia, str) or not referencia.strip():
+        return None
+    fila = next((f for f in resultado["filas"] if f["estado"] == "COMPLETO"
+                 and f["origen"] == "GASTO_OPERATIVO"
+                 and f.get("regla_id") == entrada["regla_fuente_id"]
+                 and f["soporte"].get("gasto_operativo_id") == entrada["gasto_operativo_id"]), None)
+    if (fila is None or fila["sucursal_id"] != _sucursal(regla)
+            or fila["area"] != regla.rubro.area.codigo):
+        return None
+    gasto = (GastoOperativoMensual.objects
+             .filter(pk=entrada["gasto_operativo_id"], tipo_dato="REAL", es_estimado=False, periodo=periodo)
+             .filter(Q(cobertura_mes_inicio__isnull=True) | Q(cobertura_mes_inicio=periodo))
+             .filter(Q(cobertura_mes_fin__isnull=True) | Q(cobertura_mes_fin=periodo))
+             .exclude(obligacion_gasto__estado="CANCELADO").first())
+    if (gasto is None or gasto.external_key != entrada["external_key"]
+            or gasto.categoria_gasto_id != entrada["categoria_gasto_id"]
+            or gasto.centro_costo_id != entrada["centro_costo_id"]
+            or str(gasto.monto) != entrada["monto"]
+            or gasto.archivo_soporte != entrada["archivo_soporte"]
+            or not _archivo_disponible(gasto.archivo_soporte)):
+        return None
+    if (fila.get("porcentaje") != Decimal("100")
+            or fila.get("monto_mensual") != gasto.monto
+            or fila.get("base_asignada") != gasto.monto):
+        return None
+    try:
+        with default_storage.open(gasto.archivo_soporte, "rb") as archivo:
+            digest = hashlib.sha256()
+            for fragmento in archivo.chunks():
+                digest.update(fragmento)
+        if digest.hexdigest() != huella:
+            return None
+    except (OSError, SuspiciousFileOperation, ValueError):
+        return None
+    return {"gasto_operativo_id": gasto.pk, "soporte_sha256": huella,
+            "referencia_autorizacion": referencia, "regla_fuente_id": entrada["regla_fuente_id"]}
+
+
 def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_indirectos_produccion=False):
     """Devuelve filas económicas, pendientes y previstos; importes originales
     siempre intactos.
@@ -810,6 +880,18 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                     familia, regla.rubro.area.codigo,
                     None if regla.rubro.area.codigo == 'produccion' else _sucursal(regla))):
             continue
+        if regla.tipo_fuente == "GASTO_OPERATIVO":
+            cuota = _cuota_servicio_incluida(regla, periodo, resultado)
+            if cuota:
+                resultado.setdefault("ausencias_documentadas", []).append({
+                    "origen": "CUOTA_SERVICIO_INCLUIDO", "registro_id": cuota["gasto_operativo_id"],
+                    "sucursal_id": _sucursal(regla), "area": regla.rubro.area.codigo,
+                    "familia": familia, "concepto": regla.rubro.concepto, "regla_id": regla.pk,
+                    "soporte": cuota,
+                    "detalle": "Servicio incluido en una cuota combinada ya reconocida como gasto "
+                               "completo del mes; no genera un segundo gasto ni importe.",
+                })
+                continue
         if regla.tipo_fuente == "OBLIGACION_GASTO":
             # Regla OBLIGACION_GASTO sin categoría/centro propios (el rubro
             # identifica el contrato): un real COMPLETO del mismo
