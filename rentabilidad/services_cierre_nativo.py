@@ -44,6 +44,11 @@ def _capturar(periodo, referencia):
         and referencia.version == 'ORIGINAL' and not nativo
     )
     resultado_point = None
+    if cierre_point:
+        from .services_cierre_evidencia import acreditar_evidencia_gastos
+
+        acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
+
     filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
     excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
     clasificadas_base = filas

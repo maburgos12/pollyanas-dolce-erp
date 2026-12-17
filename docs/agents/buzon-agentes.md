@@ -395,3 +395,8 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Archivos reclamados**: `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_point.py`, `rentabilidad/tests_cierre_nativo.py` y pruebas de este adaptador bajo `rentabilidad/`.
 - **Estado**: en curso. El cierre de octubre leerá el mismo corte de ventas/costo que Rentabilidad; preserva controles, auditoría y revisión de cobertura. No modifica el reparto histórico ni el orden pactado de #1882.
 - **Coordinación**: base #1948 verificada. Sin dependencias de publicación adicionales identificadas.
+
+### 2026-12-17 16:18 MST · Cierre formal con evidencia operativa · codex-rentabilidad
+- **Tarea:** `pastelerias_erp_sprint1-cierre-fuentes-2026`, rama `codex/rentabilidad-cierre-fuentes-2026`. Claude Sonnet implementa y Codex verifica. El PR #1950 antecedente está integrado y verificado en producción.
+- **Reserva:** `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_nativo.py` y `rentabilidad/tests_cierre_evidencia.py`. Se conserva el resultado económico, la referencia presupuestaria y la revisión independiente. El cotejo de limpieza con Point es de sólo lectura.
+- **Estado:** en curso. Se requiere CI vigente y verificación del consumidor. No requiere acción de otra tarea ni cambio de contrato de Reportes.
