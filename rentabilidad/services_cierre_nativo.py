@@ -34,7 +34,41 @@ def _capturar(periodo, referencia):
     nativo = bool(fondos['operacion']['lineas'])
     requeridos = ('ingresos','costos','operacion','intereses','isr','capital','capex_equipo') if nativo else REQUERIDOS
     gastos_operativos = ('costos','operacion') if nativo else REQUERIDOS[1:]
+    # La referencia ERP de octubre conserva los controles del presupuesto.
+    # El real de estos dos fondos lo acredita la lectura mensual de Point/ERP.
+    from . import services_presupuesto_erp as base_erp
+
+    referencia_erp = referencia.contrato == base_erp.CONTRATO
+    cierre_point = (
+        periodo == date(2026, 10, 1) and referencia_erp
+        and referencia.version == 'ORIGINAL' and not nativo
+    )
+    resultado_point = None
+    filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
+    excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
+    clasificadas_base = filas
+    if cierre_point:
+        from .services_resultado import resultado_operativo_documentado
+
+        resultado_point = resultado_operativo_documentado(periodo)
+        controles_point = [
+            f for f in excluidas if f['motivo'] == 'CONTROL_NO_SUMABLE'
+            and f['clave'] in ('ingresos', 'costos')
+        ]
+        clasificadas_base = filas + controles_point
+        for clave, campo in (('ingresos', 'ventas_netas'), ('costos', 'costo_variable')):
+            fondo = fondos[clave]
+            presupuestos = [Decimal(f['presupuesto']) for f in controles_point if f['clave'] == clave]
+            if presupuestos:
+                fondo['origen'] = (fondo['origen'] or Decimal('0')) + sum(presupuestos, Decimal('0'))
+                fondo['diferencia_erp'] = fondo['origen'] - fondo['presupuesto_erp']
+            fondo['real_documentado'] = resultado_point[campo]
+            fondo['reales_pendientes'] = int(resultado_point[campo] is None)
+        pendientes.extend(resultado_point['pendientes'])
+        pendientes.extend(resultado_point['pendientes_cobertura'])
     for clave in requeridos:
+        if cierre_point and clave in ('ingresos', 'costos'):
+            continue
         f = fondos[clave]
         if not f['lineas']:
             pendientes.append(f'{clave}: faltan partidas nativas')
@@ -42,8 +76,6 @@ def _capturar(periodo, referencia):
             pendientes.append(f"{clave}: {f['reales_pendientes']} reales pendientes")
     if any(f['motivo'] == 'SOLAPAMIENTO_PENDIENTE' for f in data['excluidas']):
         pendientes.append('Revisar posibles solapamientos de fuentes')
-    filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
-    excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
     # La cobertura del ERP y la equivalencia con el presupuesto son controles distintos.
     from reportes.models import LineaPresupuestoMensual, ReglaFuenteRubro
     metadatos = {l.pk: l.metadata or {} for l in LineaPresupuestoMensual.objects.filter(
@@ -64,18 +96,16 @@ def _capturar(periodo, referencia):
             valido = True
             enlace = {'origen_nativo': origen}
         enlaces.append({'linea_id': f['id'], 'equivalencia': enlace if valido else None})
-    from . import services_presupuesto_erp as base_erp
-    referencia_erp = referencia.contrato == base_erp.CONTRATO
     if referencia_erp:
         base_erp.validar_contenido(referencia.contenido, ejercicio=referencia.ejercicio, version=referencia.version)
         ids_base = {f['id'] for f in referencia.contenido['lineas'] if f['mes'] == periodo.month}
-        if ids_base != {f['id'] for f in filas}:
+        if ids_base != {f['id'] for f in clasificadas_base}:
             pendientes.append('Las partidas del mes cambiaron respecto de la base ERP aprobada')
         originales = {f['id']: f for f in referencia.contenido['lineas'] if f['mes'] == periodo.month}
         if any(f['id'] in originales and (
                 Decimal(originales[f['id']]['presupuesto']) != Decimal(f['presupuesto'])
                 or originales[f['id']]['rubro_id'] != f['rubro_id']
-                or originales[f['id']]['fondo'] != f['clave']) for f in filas):
+                or originales[f['id']]['fondo'] != f['clave']) for f in clasificadas_base):
             pendientes.append('Los importes o naturalezas cambiaron respecto de la base ERP aprobada')
     elif not filas or any(e['equivalencia'] is None for e in enlaces):
         pendientes.append('Faltan equivalencias revisadas de las partidas con la base presupuestaria')
@@ -105,7 +135,8 @@ def _capturar(periodo, referencia):
         return all(fondos[k]['lineas'] and fondos[k]['real_documentado'] is not None for k in claves)
 
     operativos = ('ingresos', *gastos_operativos)
-    resultado_real = (fondos['ingresos']['real_documentado'] - sum(
+    resultado_real = resultado_point['subtotal'] if cierre_point else (
+        fondos['ingresos']['real_documentado'] - sum(
         (fondos[k]['real_documentado'] for k in gastos_operativos), Decimal('0'))
         if disponibles(operativos) else None)
     despues_isr = (resultado_real - fondos['intereses']['real_documentado'] - fondos['isr']['real_documentado']
@@ -125,6 +156,10 @@ def _capturar(periodo, referencia):
         lineas=filas, excluidas=excluidas, equivalencias=enlaces, reglas_sha256=reglas_sha, fuentes_sha256=fuentes_sha))
     if corte_nas is not None:
         manifiesto['fuentes_nas'] = corte_nas
+    if cierre_point:
+        evidencia_point = documento(resultado_point)
+        contenido['resultado_operativo_documentado'] = evidencia_point
+        manifiesto['resultado_operativo_documentado'] = evidencia_point
     return manifiesto, contenido
 
 

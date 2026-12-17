@@ -294,6 +294,64 @@ def registros_del_mes(periodo, costos=None):
             or ((r.sucursal.activa or r.sucursal_id in gastos_historicos) and r.gasto_fijo_total)]
 
 
+def resultado_operativo_documentado(periodo, costos=None):
+    """Mismo perímetro y guardas que el dashboard de Rentabilidad: ventas Point
+    conciliadas por sucursal (``reconcile_branch_sales``), costo variable de
+    esos registros (incluye reventa, merma y centros) y costos centrales
+    registrados una sola vez. Bloqueado sin datos, con ventas no conciliadas,
+    costos pendientes o sin margen acreditado por ``build_sales_confidence``;
+    los renglones legados del presupuesto son trazabilidad, nunca se suman
+    sobre este subtotal canónico.
+    """
+    from reportes.sales_confidence import build_sales_confidence, reconcile_branch_sales, selected_sales_facts
+    from reportes.services_rentabilidad_mensual import leer_costos_mensuales
+    fin = date(periodo.year, periodo.month, monthrange(periodo.year, periodo.month)[1])
+    costos = costos if costos is not None else leer_costos_mensuales(periodo)
+    registros = sorted(registros_del_mes(periodo, costos), key=lambda r: r.sucursal_id)
+    pendientes = []
+    if not registros:
+        pendientes.append('Sin registros de sucursal del mes.')
+    fiscal = selected_sales_facts(start_date=periodo, end_date=fin).values(
+        "sucursal_id", "sucursal__nombre").annotate(total=Sum("venta_neta"))
+    fuente_por_sucursal = [{"branch_id": f["sucursal_id"], "name": f["sucursal__nombre"] or "Sin asignar",
+                             "total": f["total"] or ZERO} for f in fiscal]
+    conciliacion = reconcile_branch_sales(
+        source_rows=fuente_por_sucursal,
+        snapshot_rows=[{"branch_id": r.sucursal_id, "name": r.sucursal.nombre, "total": r.ventas_netas}
+                       for r in registros if r.en_perimetro_ventas])
+    if not conciliacion["reconciled"]:
+        pendientes.append("Ventas Point no concilian por sucursal contra la fuente fiscal del mes.")
+    con_costos_pendientes = [r for r in registros if r.en_perimetro_fuente and r.costos_pendientes]
+    if con_costos_pendientes:
+        pendientes.append(f"{len(con_costos_pendientes)} sucursal(es) con costos pendientes del mes.")
+    confianza = build_sales_confidence(start_date=periodo, end_date=fin, aplicar_componentes_incrementales=True)
+    if confianza["margin"] is None:
+        pendientes.append("La confianza de ventas no acredita margen del mes.")
+    comerciales = [r for r in registros if r.sucursal_id not in costos['sucursales_centrales']]
+    pendientes_cobertura = []
+    if not comerciales or any(r.fuente_gastos_incompleta for r in comerciales):
+        pendientes_cobertura.append("La cobertura del gasto fijo comercial del mes es incompleta.")
+    disponible = not pendientes
+    ventas_netas = sum((r.ventas_netas for r in registros), ZERO)
+    costo_variable = sum((r.costo_variable_total for r in registros), ZERO)
+    gasto_fijo = sum((r.gasto_fijo_total for r in registros), ZERO)
+    costos_centrales = costos["resultado"]["central_registrado"]
+    subtotal = ventas_netas - costo_variable - gasto_fijo - costos_centrales
+    return dict(disponible=disponible, pendientes=pendientes, pendientes_cobertura=pendientes_cobertura,
+        ventas_netas=ventas_netas if disponible else None,
+        costo_variable=costo_variable if disponible else None,
+        gasto_fijo_comercial=gasto_fijo if disponible else None,
+        costos_centrales=costos_centrales if disponible else None,
+        subtotal=subtotal if disponible else None,
+        por_sucursal=[dict(sucursal_id=r.sucursal_id, ventas_netas=r.ventas_netas,
+            costo_variable=r.costo_variable_total, gasto_fijo=r.gasto_fijo_total,
+            utilidad_operativa=r.utilidad_operativa) for r in registros] if disponible else [],
+        fuentes=sorted(confianza["sources"]),
+        alcance="Ventas netas Point menos costo variable (incluye reventa, merma y centros), "
+                "menos gasto fijo comercial una vez y costos centrales registrados una vez. "
+                "Renglones legados del presupuesto son trazabilidad/diagnóstico; no se suman aquí.")
+
+
 def leer_cierre_conciliado():
     """Cierre gerencial autorizado; comparte importes y guardas con el P&L."""
     from reportes.services_estado_resultados import leer_estado_resultados
