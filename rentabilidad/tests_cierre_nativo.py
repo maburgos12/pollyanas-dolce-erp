@@ -142,6 +142,12 @@ class CierreNativoTests(TestCase):
         contenido = self.captura_con_fondos({'costos': {'real_documentado': Decimal('0')}})
         self.assertEqual(Decimal(contenido['resultado_operativo_real']), Decimal('80'))
 
+    def test_otros_periodos_no_usan_el_lector_canonico_de_octubre(self):
+        with patch('rentabilidad.services_resultado.resultado_operativo_documentado') as mocked:
+            contenido = self.captura_con_fondos()
+        mocked.assert_not_called()
+        self.assertNotIn('resultado_operativo_documentado', contenido)
+
     def test_navegacion_y_resumen_conservan_la_misma_revision(self):
         from core.navigation import build_nav_groups
         from urllib.parse import parse_qs, urlsplit
@@ -228,3 +234,122 @@ class CierreNativoTests(TestCase):
         sin_acceso = get_user_model().objects.create_user("retiro_sin_acceso")
         self.client.force_login(sin_acceso)
         self.assertEqual(self.client.get(url).status_code, 403)
+
+
+class CierreOctubrePuntoTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from reportes.models import ReglaFuenteRubro
+        from .services_presupuesto_erp import digest, guardar_base, leer_base
+
+        cls.autor = get_user_model().objects.create_superuser('octubre_autor', password='fixture')
+        cls.periodo = date(2026, 10, 1)
+        area, _ = AreaPresupuesto.objects.get_or_create(codigo='resultados', defaults={'nombre': 'Resultados'})
+        for concepto, tipo, presupuesto, real, source in [
+            ('Ventas de prueba', RubroPresupuesto.TIPO_INGRESO, '120', '900', 'VENTA_POS'),
+            ('Costos de prueba', RubroPresupuesto.TIPO_COSTO, '35', '800', 'COSTO_REVENTA'),
+        ]:
+            rubro = RubroPresupuesto.objects.create(area=area, concepto=concepto, tipo=tipo)
+            ReglaFuenteRubro.objects.create(rubro=rubro, tipo_fuente=source)
+            LineaPresupuestoMensual.objects.create(
+                rubro=rubro, periodo=cls.periodo, version='ORIGINAL',
+                monto_presupuesto=Decimal(presupuesto), monto_real=Decimal(real),
+                fuente_real=f'AUTO:{source}',
+            )
+        cls.ref = guardar_base(cls.autor, ejercicio=2026, version='ORIGINAL',
+                               esperado=digest(leer_base(ejercicio=2026, version='ORIGINAL')))
+
+    def _fuente(self, **cambios):
+        return dict({
+            'disponible': True, 'pendientes': [], 'pendientes_cobertura': [],
+            'ventas_netas': Decimal('100.00'), 'costo_variable': Decimal('30.00'),
+            'gasto_fijo_comercial': Decimal('20.00'), 'costos_centrales': Decimal('10.00'),
+            'subtotal': Decimal('40.00'),
+            'por_sucursal': [{'sucursal_id': 1, 'ventas_netas': Decimal('100.00')}],
+            'fuentes': ['V2_FACT'], 'alcance': 'Perímetro sintético de prueba.',
+        }, **cambios)
+
+    def _preparar(self, fuente):
+        from .services_cierre_nativo import preparar_cierre
+        with patch('rentabilidad.services_resultado.resultado_operativo_documentado', return_value=fuente):
+            return preparar_cierre(self.autor, periodo=self.periodo, referencia_id=self.ref.pk)
+
+    def test_suma_el_real_canonico_y_conserva_el_presupuesto_de_los_controles(self):
+        r = self._preparar(self._fuente())
+        fondos = {f['clave']: f for f in r.contenido['fondos']}
+        self.assertEqual(Decimal(fondos['ingresos']['origen']), Decimal('120'))
+        self.assertEqual(Decimal(fondos['costos']['origen']), Decimal('35'))
+        self.assertEqual(fondos['ingresos']['real_documentado'], '100.00')
+        self.assertEqual(fondos['costos']['real_documentado'], '30.00')
+        self.assertEqual(r.contenido['resultado_operativo_real'], '40.00')
+        self.assertTrue(all(c['aprobado'] for c in r.contenido['controles']))
+        self.assertNotIn('Las partidas del mes cambiaron respecto de la base ERP aprobada', r.contenido['pendientes'])
+        self.assertEqual(r.manifiesto['resultado_operativo_documentado'], r.contenido['resultado_operativo_documentado'])
+        self.assertEqual(len(r.manifiesto['excluidas']), 2)
+        self.assertFalse(r.contenido['completo'])
+
+        from django.urls import reverse
+
+        self.client.force_login(self.autor)
+        response = self.client.get(reverse('rentabilidad_dashboard'), {'revision':r.pk, 'digest':r.digest})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['corte_resultados']['resultado_operativo_real'], Decimal('40.00'))
+        self.assertContains(response, 'Parcial · subtotal documentado')
+
+    def test_bloquea_ventas_no_conciliadas_y_no_asume_cero(self):
+        mensaje = 'Ventas Point no concilian por sucursal contra la fuente fiscal del mes.'
+        r = self._preparar(self._fuente(disponible=False, pendientes=[mensaje],
+            ventas_netas=None, costo_variable=None, subtotal=None, por_sucursal=[]))
+        self.assertIn(mensaje, r.contenido['pendientes'])
+        self.assertIsNone(r.contenido['resultado_operativo_real'])
+        self.assertFalse(r.contenido['completo'])
+        self.assertIsNone(r.contenido['resultado_operativo_documentado']['ventas_netas'])
+
+    def test_cambia_el_digest_si_cambia_el_perimetro(self):
+        r = self._preparar(self._fuente())
+        self.assertEqual(self._preparar(self._fuente()).pk, r.pk)
+        s = self._preparar(self._fuente(por_sucursal=[{'sucursal_id': 2, 'ventas_netas': Decimal('100.00')}]))
+        self.assertNotEqual(s.digest, r.digest)
+        self.assertEqual(s.anterior_id, r.pk)
+
+    def test_presupuesto_cambiado_se_detecta_en_la_linea_de_control(self):
+        LineaPresupuestoMensual.objects.filter(periodo=self.periodo, rubro__tipo='INGRESO').update(
+            monto_presupuesto=Decimal('121'))
+        r = self._preparar(self._fuente())
+        self.assertIn('Los importes o naturalezas cambiaron respecto de la base ERP aprobada', r.contenido['pendientes'])
+        self.assertFalse(r.contenido['completo'])
+
+    def test_lector_point_concilia_venta_por_sucursal_y_conserva_costo_cedis(self):
+        from types import SimpleNamespace
+        from core.models import Sucursal
+        from reportes.models import FactVentaDiaria
+        from .services_resultado import resultado_operativo_documentado
+
+        tienda = Sucursal.objects.create(codigo='OCT-TEST-VENTA', nombre='Tienda de prueba')
+        cedis = Sucursal.objects.create(codigo='OCT-TEST-CEDIS', nombre='Almacén de prueba')
+        fact = FactVentaDiaria.objects.create(
+            fecha=date(2026, 10, 12), sucursal=tienda, producto_clave='TEST-1', producto_nombre='Muestra',
+            source_kind='V2_FACT', cantidad=1, venta_neta=100, venta_total=100, costo_estimado=25,
+            metadata={'costing': {'source':'producto_costo_operativo_mensual', 'period':'2026-10-01'}},
+        )
+        registros = [
+            SimpleNamespace(sucursal_id=tienda.pk, sucursal=tienda,
+                ventas_netas=Decimal('100'), costo_variable_total=Decimal('25'),
+                gasto_fijo_total=Decimal('20'), utilidad_operativa=Decimal('55'),
+                en_perimetro_ventas=True, en_perimetro_fuente=True,
+                costos_pendientes=[], fuente_gastos_incompleta=False),
+            SimpleNamespace(sucursal_id=cedis.pk, sucursal=cedis,
+                ventas_netas=Decimal('0'), costo_variable_total=Decimal('5'),
+                gasto_fijo_total=Decimal('0'), utilidad_operativa=Decimal('-5'),
+                en_perimetro_ventas=False, en_perimetro_fuente=True,
+                costos_pendientes=[], fuente_gastos_incompleta=True),
+        ]
+        costos = {'resultado': {'central_registrado': Decimal('10')}, 'sucursales_centrales': {cedis.pk}}
+        with patch('rentabilidad.services_resultado.registros_del_mes', return_value=registros):
+            corte = resultado_operativo_documentado(self.periodo, costos)
+            self.assertEqual(corte['ventas_netas'], Decimal('100'))
+            self.assertEqual(corte['costo_variable'], Decimal('30'))
+            self.assertEqual(corte['subtotal'], Decimal('40'))
+            self.assertFalse(corte['pendientes_cobertura'])
+            FactVentaDiaria.objects.filter(pk=fact.pk).update(venta_neta=Decimal('101'))
+            self.assertIsNone(resultado_operativo_documentado(self.periodo, costos)['subtotal'])

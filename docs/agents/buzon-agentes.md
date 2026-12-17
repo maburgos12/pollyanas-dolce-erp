@@ -388,3 +388,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Reserva**: `rentabilidad/services_resultado.py` y `rentabilidad/tests_cedis_nomina_octubre.py`.
 - **En curso**: enlazar nómina y despensa CEDIS ya registradas al resultado de octubre; no modificar las fuentes ni repartir a tiendas.
 - **Dependencia**: parte de #1946 ya publicado y verificado. Sin trabajo requerido de otros agentes.
+
+### 2026-12-17 08:46 (America/Mazatlan) · Cierre de octubre con Point
+
+- **Quién**: Codex Rentabilidad y Claude Code, rama `codex/rentabilidad-cierre-octubre-point`.
+- **Archivos reclamados**: `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_point.py`, `rentabilidad/tests_cierre_nativo.py` y pruebas de este adaptador bajo `rentabilidad/`.
+- **Estado**: en curso. El cierre de octubre leerá el mismo corte de ventas/costo que Rentabilidad; preserva controles, auditoría y revisión de cobertura. No modifica el reparto histórico ni el orden pactado de #1882.
+- **Coordinación**: base #1948 verificada. Sin dependencias de publicación adicionales identificadas.
