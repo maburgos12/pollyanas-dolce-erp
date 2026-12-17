@@ -34,13 +34,13 @@ def _capturar(periodo, referencia):
     nativo = bool(fondos['operacion']['lineas'])
     requeridos = ('ingresos','costos','operacion','intereses','isr','capital','capex_equipo') if nativo else REQUERIDOS
     gastos_operativos = ('costos','operacion') if nativo else REQUERIDOS[1:]
-    # La referencia ERP de octubre conserva los controles del presupuesto.
-    # El real de estos dos fondos lo acredita la lectura mensual de Point/ERP.
+    # La referencia ERP de octubre y noviembre conserva los controles del presupuesto.
+    # El real de estos dos fondos lo acredita la lectura mensual de Point/ERP, mismo lector.
     from . import services_presupuesto_erp as base_erp
 
     referencia_erp = referencia.contrato == base_erp.CONTRATO
     cierre_point = (
-        periodo == date(2026, 10, 1) and referencia_erp
+        periodo in (date(2026, 10, 1), date(2026, 11, 1)) and referencia_erp
         and referencia.version == 'ORIGINAL' and not nativo
     )
     resultado_point = None
