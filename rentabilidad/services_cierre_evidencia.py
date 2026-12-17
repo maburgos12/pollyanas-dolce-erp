@@ -1,0 +1,73 @@
+"""Acredita evidencia del lector de gastos en el corte formal, sin escribir gastos."""
+from collections import Counter, defaultdict
+from decimal import Decimal
+
+from reportes.models import GastoRecurrenteVersion, ReglaFuenteRubro
+from reportes.services_rentabilidad_gastos import leer_gastos_mensuales
+
+
+def acreditar_evidencia_gastos(periodo, filas, fondos):
+    elegibles = [fila for fila in filas if fila['area'] == 'gastos-venta'
+                 and fila['estado_real'] == 'SIN_DATOS_FUENTE' and fila['real_observado'] is None
+                 and fila['sucursal_id'] is not None and len(fila['reglas']) == 1]
+    if not elegibles:
+        return
+    reglas = ReglaFuenteRubro.objects.in_bulk(f['reglas'][0]['id'] for f in elegibles)
+    datos = leer_gastos_mensuales(periodo)
+
+    rentas = [g for g in datos['filas'] if g['familia'] == 'renta' and g['estado'] == 'COMPLETO'
+              and g['origen'] == 'GASTO_OPERATIVO' and g['regla_id'] is None
+              and g['version_recurrente_id'] and g['referencia_soporte'].startswith('CFDI ')
+              and g['cobertura_inicio'] == periodo == g['cobertura_fin']]
+    contratos = dict(GastoRecurrenteVersion.objects.filter(pk__in=[g['version_recurrente_id'] for g in rentas])
+                     .values_list('pk', 'gasto_recurrente__rubro_id'))
+    por_rubro = defaultdict(list)
+    for gasto in rentas:
+        por_rubro[contratos.get(gasto['version_recurrente_id'])].append(gasto)
+    ciclos = defaultdict(list)
+    for ciclo in datos.get('ciclos_facturacion', []):
+        ciclos[ciclo['regla_id']].append(ciclo)
+
+    candidatos = []
+    for fila in elegibles:
+        regla = reglas.get(fila['reglas'][0]['id'])
+        if (regla is None or not regla.activa or regla.rubro_id != fila['rubro_id']
+                or regla.modo_asignacion != 'CANONICA'):
+            continue
+        if regla.tipo_fuente == 'OBLIGACION_GASTO' and not regla.categoria_gasto_id and not regla.centro_costo_id:
+            gastos = por_rubro[fila['rubro_id']]
+            if len(gastos) == 1:
+                gasto = gastos[0]
+                monto = gasto['monto_mensual']
+                if (gasto['sucursal_id'] == fila['sucursal_id'] and gasto['area'] == fila['area']
+                        and isinstance(monto, Decimal) and monto.is_finite() and monto > 0):
+                    candidatos.append((fila, ('gasto', gasto['registro_id']), monto, {
+                        'tipo': 'RENTA_RECONOCIDA', 'gasto_id': gasto['registro_id'],
+                        'contrato_version_id': gasto['version_recurrente_id'], 'regla_id': regla.pk,
+                        'referencia': gasto['referencia_soporte'],
+                    }))
+        elif regla.tipo_fuente == 'GASTO_OPERATIVO' and len(ciclos[regla.pk]) == 1:
+            ciclo = ciclos[regla.pk][0]
+            if (ciclo['familia'] == 'electricidad' and ciclo['sucursal_id'] == fila['sucursal_id']
+                    and ciclo['area'] == fila['area'] and ciclo['monto_mensual'] is None
+                    and ciclo['uuid'] and ciclo['gasto_id'] and ciclo['mes_factura'] < periodo):
+                candidatos.append((fila, ('ciclo', regla.pk), None, {
+                    'tipo': 'CFE_CICLO_INTERMEDIO', 'anterior': ciclo,
+                }))
+
+    usos = Counter(identidad for _, identidad, _, _ in candidatos)
+    for fila, identidad, monto, soporte in candidatos:
+        if usos[identidad] != 1:
+            continue
+        fondo = fondos[fila['clave']]
+        fondo['reales_pendientes'] -= 1
+        fila['evidencia_integral'] = soporte
+        if monto is None:
+            fila['estado_real'] = 'CICLO_SIN_FACTURA_DEL_MES'
+            continue
+        fila['estado_real'] = 'REGISTRADO_CON_FUENTE'
+        fila['real_documentado'] = monto
+        fondo['reales_documentados'] += 1
+        fondo['real_documentado'] = (fondo['real_documentado'] or Decimal('0')) + monto
+        if fondo['real_erp'] is not None:
+            fondo['diferencia_real_erp'] = fondo['real_documentado'] - fondo['real_erp']

@@ -1,0 +1,79 @@
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from django.test import SimpleTestCase
+
+from .services_cierre_evidencia import acreditar_evidencia_gastos
+
+
+class CierreEvidenciaTests(SimpleTestCase):
+    periodo = date(2026, 11, 1)
+
+    def fila(self, rubro=8, sucursal=3, regla=10):
+        return dict(rubro_id=rubro, area='gastos-venta', clave='gastos-venta', sucursal_id=sucursal,
+                    estado_real='SIN_DATOS_FUENTE', real_observado=None, real_documentado=None,
+                    reglas=[{'id': regla}])
+
+    def fondo(self, pendientes=1):
+        return {'gastos-venta': dict(reales_pendientes=pendientes, reales_documentados=3,
+                                     real_documentado=Decimal('200'), real_erp=Decimal('200'))}
+
+    def aplicar(self, filas, datos, *, contrato=8, tipo='OBLIGACION_GASTO'):
+        fondos = self.fondo(len(filas))
+        reglas = {f['reglas'][0]['id']: SimpleNamespace(
+            pk=f['reglas'][0]['id'], activa=True, rubro_id=f['rubro_id'], modo_asignacion='CANONICA',
+            tipo_fuente=tipo, categoria_gasto_id=None, centro_costo_id=None) for f in filas}
+        with (patch('rentabilidad.services_cierre_evidencia.ReglaFuenteRubro.objects.in_bulk', return_value=reglas),
+              patch('rentabilidad.services_cierre_evidencia.GastoRecurrenteVersion.objects.filter') as contratos,
+              patch('rentabilidad.services_cierre_evidencia.leer_gastos_mensuales', return_value=datos)):
+            contratos.return_value.values_list.return_value = [(7, contrato)]
+            acreditar_evidencia_gastos(self.periodo, filas, fondos)
+        return fondos['gastos-venta']
+
+    def renta(self, **opciones):
+        return dict(dict(familia='renta', estado='COMPLETO', origen='GASTO_OPERATIVO', regla_id=None,
+                         version_recurrente_id=7, registro_id=9, referencia_soporte='CFDI prueba',
+                         cobertura_inicio=self.periodo, cobertura_fin=self.periodo, sucursal_id=3,
+                         area='gastos-venta', monto_mensual=Decimal('80.00')), **opciones)
+
+    def ciclo(self, **opciones):
+        return dict(dict(regla_id=10, familia='electricidad', sucursal_id=3, area='gastos-venta',
+                         gasto_id=11, uuid='recibo', mes_factura=date(2026, 10, 1), monto_mensual=None), **opciones)
+
+    def test_renta_usa_identidad_del_contrato_y_el_importe_del_lector(self):
+        fila = self.fila()
+        caja = self.aplicar([fila], {'filas': [self.renta()]})
+        self.assertEqual(fila['evidencia_integral']['gasto_id'], 9)
+        self.assertEqual(fila['real_documentado'], Decimal('80'))
+        self.assertEqual(caja['real_documentado'], Decimal('280'))
+        self.assertEqual(caja['reales_pendientes'], 0)
+
+    def test_no_reconoce_centro_contrato_o_soporte_incorrecto_y_rechaza_dos_fuentes(self):
+        for rentas, contrato in [([self.renta(sucursal_id=4)], 8), ([self.renta()], 99),
+                                 ([self.renta(referencia_soporte='')], 8),
+                                 ([self.renta(), self.renta(registro_id=21)], 8)]:
+            with self.subTest(rentas=rentas, contrato=contrato):
+                fila = self.fila()
+                caja = self.aplicar([fila], {'filas': rentas}, contrato=contrato)
+                self.assertNotIn('evidencia_integral', fila)
+                self.assertEqual(caja['reales_pendientes'], 1)
+
+    def test_ciclo_documenta_ausencia_del_cargo_sin_cambiar_importes(self):
+        fila = self.fila()
+        caja = self.aplicar([fila], {'filas': [], 'ciclos_facturacion': [self.ciclo()]},
+                            tipo='GASTO_OPERATIVO')
+        self.assertEqual(fila['estado_real'], 'CICLO_SIN_FACTURA_DEL_MES')
+        self.assertEqual(fila['evidencia_integral']['anterior']['gasto_id'], 11)
+        self.assertIsNone(fila['real_documentado'])
+        self.assertEqual(caja['real_documentado'], Decimal('200'))
+        self.assertEqual(caja['reales_pendientes'], 0)
+
+    def test_ciclo_no_interpreta_otro_centro_o_mes_como_ausencia_propia(self):
+        for ciclo in (self.ciclo(regla_id=22), self.ciclo(sucursal_id=2), self.ciclo(mes_factura=self.periodo)):
+            with self.subTest(ciclo=ciclo):
+                fila = self.fila()
+                caja = self.aplicar([fila], {'filas': [], 'ciclos_facturacion': [ciclo]}, tipo='GASTO_OPERATIVO')
+                self.assertIsNone(fila['real_documentado'])
+                self.assertEqual(caja['reales_pendientes'], 1)
