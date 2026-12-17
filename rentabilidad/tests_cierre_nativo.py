@@ -146,7 +146,7 @@ class CierreNativoTests(TestCase):
         with patch('rentabilidad.services_resultado.resultado_operativo_documentado') as mocked:
             contenido = self.captura_con_fondos()
         mocked.assert_not_called()
-        self.assertNotIn('resultado_operativo_documentado', contenido)
+        self.assertIsNone(contenido.get('resultado_operativo_documentado'))
 
     def test_navegacion_y_resumen_conservan_la_misma_revision(self):
         from core.navigation import build_nav_groups
@@ -237,13 +237,14 @@ class CierreNativoTests(TestCase):
 
 
 class CierreOctubrePuntoTests(TestCase):
+    periodo = date(2026, 10, 1)
+
     @classmethod
     def setUpTestData(cls):
         from reportes.models import ReglaFuenteRubro
         from .services_presupuesto_erp import digest, guardar_base, leer_base
 
-        cls.autor = get_user_model().objects.create_superuser('octubre_autor', password='fixture')
-        cls.periodo = date(2026, 10, 1)
+        cls.autor = get_user_model().objects.create_superuser('point_autor', password='fixture')
         area, _ = AreaPresupuesto.objects.get_or_create(codigo='resultados', defaults={'nombre': 'Resultados'})
         for concepto, tipo, presupuesto, real, source in [
             ('Ventas de prueba', RubroPresupuesto.TIPO_INGRESO, '120', '900', 'VENTA_POS'),
@@ -328,9 +329,9 @@ class CierreOctubrePuntoTests(TestCase):
         tienda = Sucursal.objects.create(codigo='OCT-TEST-VENTA', nombre='Tienda de prueba')
         cedis = Sucursal.objects.create(codigo='OCT-TEST-CEDIS', nombre='Almacén de prueba')
         fact = FactVentaDiaria.objects.create(
-            fecha=date(2026, 10, 12), sucursal=tienda, producto_clave='TEST-1', producto_nombre='Muestra',
+            fecha=self.periodo.replace(day=12), sucursal=tienda, producto_clave='TEST-1', producto_nombre='Muestra',
             source_kind='V2_FACT', cantidad=1, venta_neta=100, venta_total=100, costo_estimado=25,
-            metadata={'costing': {'source':'producto_costo_operativo_mensual', 'period':'2026-10-01'}},
+            metadata={'costing': {'source':'producto_costo_operativo_mensual', 'period':self.periodo.isoformat()}},
         )
         registros = [
             SimpleNamespace(sucursal_id=tienda.pk, sucursal=tienda,
@@ -353,3 +354,38 @@ class CierreOctubrePuntoTests(TestCase):
             self.assertFalse(corte['pendientes_cobertura'])
             FactVentaDiaria.objects.filter(pk=fact.pk).update(venta_neta=Decimal('101'))
             self.assertIsNone(resultado_operativo_documentado(self.periodo, costos)['subtotal'])
+
+
+class CierreNoviembrePuntoTests(CierreOctubrePuntoTests):
+    periodo = date(2026, 11, 1)
+
+    def test_costo_faltante_impide_cerrar_noviembre(self):
+        mensaje = '1 sucursal(es) con costos pendientes del mes.'
+        revision = self._preparar(self._fuente(disponible=False, pendientes=[mensaje],
+            ventas_netas=None, costo_variable=None, subtotal=None, por_sucursal=[]))
+        self.assertIn(mensaje, revision.contenido['pendientes'])
+        self.assertFalse(revision.contenido['completo'])
+        self.assertIsNone(revision.contenido['resultado_operativo_real'])
+
+    def test_diciembre_no_usa_el_lector_canonico(self):
+        from .services_cierre_nativo import _capturar
+
+        with patch('rentabilidad.services_resultado.resultado_operativo_documentado') as mocked:
+            _, contenido = _capturar(date(2026, 12, 1), self.ref)
+        mocked.assert_not_called()
+        self.assertIsNone(contenido.get('resultado_operativo_documentado'))
+
+    def test_version_revisado_no_usa_el_lector_canonico(self):
+        from .services_cierre_nativo import _capturar
+        from .services_presupuesto_erp import digest, guardar_base, leer_base
+
+        for linea in LineaPresupuestoMensual.objects.filter(periodo=self.periodo, version='ORIGINAL'):
+            linea.pk = None
+            linea.version = 'REVISADO'
+            linea.save()
+        ref_revisado = guardar_base(self.autor, ejercicio=2026, version='REVISADO',
+            esperado=digest(leer_base(ejercicio=2026, version='REVISADO')))
+        with patch('rentabilidad.services_resultado.resultado_operativo_documentado') as mocked:
+            _, contenido = _capturar(self.periodo, ref_revisado)
+        mocked.assert_not_called()
+        self.assertIsNone(contenido.get('resultado_operativo_documentado'))
