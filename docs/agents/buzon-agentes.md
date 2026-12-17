@@ -381,3 +381,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Resultado**: tres componentes mensuales completos de nómina acreditan RCV como costo, sin afirmar pago. Un control oficial/manual o un expediente aplicado del mes conserva prioridad y conflicto. Las sucursales usan adscripción histórica; en 2026, el remanente de empresa aparece una sola vez sin prorrateo, descontando el costo directo. Varios rubros vacíos no multiplican el costo ni dejan avisos falsos. Otras familias y la ruta histórica 2025 se conservan.
 - **Estado**: validación PostgreSQL16 propia (puerto56142), revisión y CI antes de publicación oficial. Captura operativa trazable fuera del PR; sin modelos, maestros, pagos ni migraciones nuevos. Recursos y recibos privados en `ENLACES-REALES-16DIC/RCV-NOMINA-FALLBACK`.
 - **Ampliación 2026-12-16 (misma rama/entorno)**: nuevo lector `reportes/services_reparto_nomina_documentado.py` (+ `reportes/tests_reparto_nomina_documentado.py`) lee un reparto histórico 50/50 Matriz-Bamoa de nómina/RCV para una persona con ambas quincenas de noviembre, sólo si hay evidencia íntegra en `NominaImportacion` SOPORTE + `AuditLog` DOCUMENT (hash de archivo, firma por línea, porcentajes exactos a 1, cero duplicados). `leer_personal_mensual` lo consume antes del pendiente de sucursal NULL; no crea NominaLinea ni modifica neto/CFDI. Evidencia inválida/duplicada/alterada conserva el pendiente existente. Sin modelos ni migraciones nuevos; validación PG16/CI pendiente por Codex.
+
+### 2026-12-16 16:50 — Nómina de Cuartos Fríos en octubre (America/Mazatlan)
+
+- **Responsable**: Codex y Claude Sonnet, tarea `erp-cedis-nomina-octubre`.
+- **Reserva**: `rentabilidad/services_resultado.py` y `rentabilidad/tests_cedis_nomina_octubre.py`.
+- **En curso**: enlazar nómina y despensa CEDIS ya registradas al resultado de octubre; no modificar las fuentes ni repartir a tiendas.
+- **Dependencia**: parte de #1946 ya publicado y verificado. Sin trabajo requerido de otros agentes.
