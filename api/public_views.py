@@ -404,19 +404,22 @@ class PublicPickupAvailabilityView(APIView):
         product_code = (request.query_params.get("product_code") or "").strip()
         branch_code = (request.query_params.get("branch_code") or "").strip()
         quantity = request.query_params.get("quantity") or "1"
+        maya_account = client.has_capability(PublicApiClient.CAPABILITY_SALES_READ_ONLY)
         response_cache_seconds = max(int(getattr(settings, "PICKUP_AVAILABILITY_RESPONSE_CACHE_SECONDS", 3)), 0)
         cache_key = None
         if response_cache_seconds > 0:
             raw_cache_key = (
                 f"{product_code.lower()}|{branch_code.lower()}|{str(quantity).strip().lower()}"
             )
+            if maya_account:
+                raw_cache_key = f"maya|{raw_cache_key}"
             cache_key = f"public_pickup_availability:v2:{hashlib.sha1(raw_cache_key.encode('utf-8')).hexdigest()}"
             cached_payload = cache.get(cache_key)
             if cached_payload is not None:
                 _log_access(client, request, status.HTTP_200_OK)
                 return Response(cached_payload, status=status.HTTP_200_OK)
 
-        service = PickupAvailabilityService()
+        service = PickupAvailabilityService(maya_account=maya_account)
         try:
             availability = _get_pickup_availability_with_timeout(
                 service,

@@ -10,10 +10,13 @@ from django.db import connection
 # nuevo. Este candado debe envolver operaciones que mantengan una sesión Point
 # abierta durante varios requests (navegador o HTTP).
 POINT_ACCOUNT_SESSION_LOCK_ID = 7_532_026_080_700_001
+MAYA_POINT_ACCOUNT_SESSION_LOCK_ID = 7_532_026_080_700_002
 
 
 @contextmanager
-def point_account_session_lock(*, wait: bool, timeout_seconds: float | None = None):
+def point_account_session_lock(
+    *, wait: bool, timeout_seconds: float | None = None, lock_id: int = POINT_ACCOUNT_SESSION_LOCK_ID,
+):
     if connection.vendor != "postgresql":
         raise RuntimeError("La coordinación de sesiones Point requiere PostgreSQL.")
 
@@ -23,7 +26,7 @@ def point_account_session_lock(*, wait: bool, timeout_seconds: float | None = No
     lock_deadline = time.monotonic() + (60 if timeout_seconds is None else timeout_seconds)
     while True:
         with connection.cursor() as cursor:
-            cursor.execute(query, [POINT_ACCOUNT_SESSION_LOCK_ID])
+            cursor.execute(query, [lock_id])
             acquired = True if wait and not bounded else bool(cursor.fetchone()[0])
         if acquired or not bounded:
             break
@@ -42,5 +45,5 @@ def point_account_session_lock(*, wait: bool, timeout_seconds: float | None = No
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT pg_advisory_unlock(%s)",
-                    [POINT_ACCOUNT_SESSION_LOCK_ID],
+                    [lock_id],
                 )

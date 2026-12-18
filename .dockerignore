@@ -22,3 +22,5 @@ _archive
 .ruff_cache
 .coverage
 htmlcov
+
+.env.point-maya

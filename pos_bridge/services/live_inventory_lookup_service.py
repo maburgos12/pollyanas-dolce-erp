@@ -12,9 +12,12 @@ from django.utils import timezone
 
 from core.models import Sucursal
 from maestros.models import Insumo
-from pos_bridge.config import load_point_bridge_settings
+from pos_bridge.config import load_point_bridge_settings, maya_point_credentials
 from pos_bridge.models import PointBranch
-from pos_bridge.services.point_account_session_lock import point_account_session_lock
+from pos_bridge.services.point_account_session_lock import (
+    MAYA_POINT_ACCOUNT_SESSION_LOCK_ID,
+    point_account_session_lock,
+)
 from pos_bridge.services.point_http_client import PointHttpSessionClient
 from pos_bridge.utils.exceptions import AuthenticationError, ConfigurationError, ExtractionError
 from pos_bridge.utils.helpers import normalize_text
@@ -76,7 +79,8 @@ def _first_present(row: dict[str, Any], keys: tuple[str, ...]) -> Any:
 
 
 class PointLiveInventoryLookupService:
-    def __init__(self, *, client_factory=None):
+    def __init__(self, *, client_factory=None, maya_account: bool = False):
+        self.maya_account = maya_account
         self.enabled = _env_bool("PICKUP_LIVE_POINT_LOOKUP_ENABLED", False)
         self.timeout_seconds = _env_int("PICKUP_LIVE_POINT_LOOKUP_TIMEOUT_MS", 5000, minimum=1000) / 1000
         self.cache_seconds = _env_int("PICKUP_LIVE_POINT_LOOKUP_CACHE_SECONDS", 20, minimum=0)
@@ -104,12 +108,14 @@ class PointLiveInventoryLookupService:
 
         settings = load_point_bridge_settings()
         try:
-            with point_account_session_lock(wait=False) as acquired:
+            dedicated = maya_point_credentials(settings) if self.maya_account else None
+            lock_options = {"lock_id": MAYA_POINT_ACCOUNT_SESSION_LOCK_ID} if dedicated else {}
+            with point_account_session_lock(wait=False, **lock_options) as acquired:
                 if not acquired:
                     raise PointLiveInventoryBusyError(
                         "Point está ocupado con una sincronización. Tu captura se conserva."
                     )
-                with self.client_factory(settings) as client:
+                with self.client_factory(dedicated or settings) as client:
                     client.login(branch_hint=sucursal.nombre or sucursal.codigo)
                     product = self._find_product(client=client, codes=codes)
                     product_id = _first_present(product, ("PK", "PK_Producto", "id", "Id"))
@@ -257,7 +263,8 @@ class PointLiveInventoryLookupService:
     def _cache_key(self, *, codes: list[str], sucursal: Sucursal, point_branch: PointBranch | None) -> str:
         code_key = sha256(repr(tuple(code.casefold() for code in codes)).encode()).hexdigest()
         branch_key = str(point_branch.external_id if point_branch else sucursal.codigo).strip().lower()
-        return f"pos_bridge:pickup_live_point:v4:{code_key}:{branch_key}"
+        namespace = "v5:maya" if self.maya_account else "v4"
+        return f"pos_bridge:pickup_live_point:{namespace}:{code_key}:{branch_key}"
 
     def _result_to_cache(self, result: PointLiveInventoryResult) -> dict[str, Any]:
         return {
