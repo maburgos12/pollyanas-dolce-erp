@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
 
@@ -95,6 +96,83 @@ class ClosedSalesTests(TestCase):
             {field: value for field, value in daily['daily_sales_snapshot'].items() if not field.startswith('month_')},
             {field: value for field, value in snapshot.items() if not field.startswith('month_')},
         )
+
+    def approve_hours(self, day, *, closed, weekly=False):
+        from horarios_especiales.services.requests import approve_request, create_request_from_rules
+
+        actor = get_user_model().objects.create_user(username="dashboard-hours-approver")
+        rule = {
+            "kind": "weekly" if weekly else "date", "start_date": day.isoformat(),
+            "closed_all_day": closed,
+            "time_windows": [] if closed else [{"open": "14:00", "close": "19:00"}],
+        }
+        if weekly:
+            rule["weekdays"] = [day.weekday()]
+        request, _ = create_request_from_rules(
+            raw_text="Horario de prueba", branch_ids=[self.branches[1].erp_branch_id],
+            rules=[rule], actor=actor,
+        )
+        approve_request(request_obj=request, actor=actor, expected_revision=request.canonical_payload["revision"])
+
+    def test_weekly_closed_branch_with_empty_official_report_does_not_require_tickets(self):
+        day = date(2026, 9, 1)
+        self.close_day(day, self.branches[:1])
+        self.official_report(day, self.branches[1])
+        self.approve_hours(day, closed=True, weekly=True)
+        snapshot = get_dashboard_sales_dataset(today=day + timedelta(days=1), daily_only=True)["daily_sales_snapshot"]
+        self.assertEqual(snapshot["total_amount"], Decimal("100"))
+        self.assertEqual(snapshot["total_tickets"], 1)
+        self.assertEqual(snapshot["avg_ticket"], Decimal("100.00"))
+        self.assertIn("cerrada según BOT Horarios", snapshot["hours_notes"][0])
+        self.assertFalse(PointDailyBranchIndicator.objects.filter(branch=self.branches[1], indicator_date=day).exists())
+
+    def test_reduced_hours_keep_tickets_required(self):
+        day = self.today - timedelta(days=1)
+        self.close_day(day, self.branches[:1])
+        self.official_report(day, self.branches[1])
+        self.approve_hours(day, closed=False)
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertIsNone(snapshot["avg_ticket"])
+        self.assertEqual(snapshot["missing_ticket_branches"], ["COLOSIO"])
+        self.assertIn("14:00-19:00", snapshot["hours_notes"][0])
+
+    def test_closed_branch_with_sales_is_flagged_even_with_all_indicators(self):
+        day = self.today - timedelta(days=1)
+        self.close_day(day)
+        self.official_report(day, self.branches[1])
+        self.approve_hours(day, closed=True)
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertIsNone(snapshot["avg_ticket"])
+        self.assertEqual(snapshot["total_amount"], Decimal("200"))
+        self.assertIn("pese al cierre aprobado", snapshot["hours_notes"][0])
+
+    def test_closed_branch_requires_a_verified_empty_report(self):
+        day = self.today - timedelta(days=1)
+        self.close_day(day, self.branches[:1])
+        job = self.official_report(day, self.branches[1])
+        log = job.logs.get()
+        log.context["rows_imported"] = 1
+        log.save(update_fields=["context"])
+        self.approve_hours(day, closed=True)
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertIsNone(snapshot["avg_ticket"])
+        self.assertIn("falta verificar", snapshot["hours_notes"][0])
+
+    def test_confirmed_sales_fact_cannot_be_ignored_for_a_closed_branch(self):
+        from reportes.models import FactVentaDiaria
+
+        day = self.today - timedelta(days=1)
+        self.close_day(day, self.branches[:1])
+        self.official_report(day, self.branches[1])
+        self.approve_hours(day, closed=True)
+        FactVentaDiaria.objects.create(
+            fecha=day, sucursal=self.branches[1].erp_branch, producto_clave="SALE",
+            cantidad=1, venta_total=Decimal("50"), source_kind=FactVentaDiaria.SOURCE_AUTHORITATIVE,
+        )
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertIsNone(snapshot["avg_ticket"])
+        self.assertEqual(snapshot["total_amount"], Decimal("50"))
+        self.assertIn("pese al cierre aprobado", snapshot["hours_notes"][0])
 
     def test_incomplete_indicator_amount_cannot_replace_official_sales(self):
         from reportes.models import FactVentaDiaria

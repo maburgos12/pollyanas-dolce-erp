@@ -9,14 +9,19 @@ from django.db import connection
 from django.utils import timezone
 
 from core.cache_versions import get_or_set_versioned_cache
-from reportes.closed_sales import CLOSED_SALES_VERSION, closed_indicator_evidence, latest_closed_sales_date, required_sales_branches
+from horarios_especiales.services.effective_hours import read_effective_hours
+from pos_bridge.models import PointDailyBranchIndicator
+from reportes.closed_sales import (
+    CLOSED_SALES_VERSION, closed_indicator_evidence, latest_closed_sales_date,
+    official_backfill_evidence, required_sales_branches,
+)
 from ventas.services.sales_canonical_source import (
     SALES_CANONICAL_CACHE_GENERATION,
     canonical_point_previous_dates,
     point_sales_month_total,
 )
 from ventas.services.sales_read_service import get_daily_sales_bulk, get_sales_range
-from reportes.models import CorteOficialDiario
+from reportes.models import CorteOficialDiario, FactVentaDiaria
 
 
 MONTH_NAMES = {
@@ -45,6 +50,52 @@ def _coerce_json(value):
     if isinstance(value, str):
         return json.loads(value)
     return value
+
+
+def _scheduled_ticket_coverage(day, required, sales_rows):
+    notes, closed = [], {}
+    for row in required:
+        branch_id = row["branch_id"]
+        name = row["branch_name"]
+        try:
+            hours = read_effective_hours(row["branch_code"] or name, day, include_regular=False)
+        except ValueError:
+            continue
+        effective = hours["effective"]
+        if (hours["branch_id"] != str(branch_id) or effective["status"] != "VERIFIED"
+                or effective["source"] != "ERP_APPROVED_SPECIAL_HOURS"):
+            continue
+        if effective["closed_all_day"]:
+            closed[branch_id] = name
+        else:
+            windows = ", ".join(f"{window['open']}-{window['close']}" for window in effective["windows"])
+            notes.append(f"{name}: horario ajustado según BOT Horarios ({windows}).")
+    if not closed:
+        return set(), set(), notes
+
+    empty_reports = official_backfill_evidence([day], set(closed), closed_only=True, empty_only=True)
+    activity = {
+        row["branch_id"] for row in sales_rows
+        if _to_decimal(row.get("amount")) or _to_decimal(row.get("units")) or row.get("tickets")
+    }
+    activity.update(PointDailyBranchIndicator.objects.filter(
+        indicator_date=day, branch__erp_branch_id__in=closed,
+    ).exclude(total_amount=0, total_tickets=0).values_list("branch__erp_branch_id", flat=True))
+    activity.update(FactVentaDiaria.objects.filter(
+        fecha=day, sucursal_id__in=closed,
+    ).exclude(venta_total=0, cantidad=0).values_list("sucursal_id", flat=True))
+    confirmed, unresolved = set(), set()
+    for branch_id, name in closed.items():
+        if branch_id in activity:
+            unresolved.add(branch_id)
+            notes.append(f"{name}: hay ventas o tickets pese al cierre aprobado; requiere revisión.")
+        elif (day, branch_id) not in empty_reports:
+            unresolved.add(branch_id)
+            notes.append(f"{name}: cierre aprobado; falta verificar el reporte vacío de Point.")
+        else:
+            confirmed.add(branch_id)
+            notes.append(f"{name}: cerrada según BOT Horarios; reporte oficial Point sin ventas.")
+    return confirmed, unresolved, notes
 
 
 def _fetch_dashboard_sales_dataset(*, today: date, months: int, visible_cutoff: date | None) -> dict[str, object]:
@@ -451,10 +502,18 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     required = required_sales_branches(raw["latest_date"]) if raw["latest_date"] else []
     ticket_branch_ids = set(closed_indicator_evidence().filter(indicator_date=raw["latest_date"])
         .values_list("branch__erp_branch_id", flat=True)) if raw["latest_date"] else set()
-    missing_tickets = [row["branch_name"] for row in required if row["branch_id"] not in ticket_branch_ids]
-    tickets_complete = not missing_tickets or raw["cut_tickets"] > 0
-    official_cut = not tickets_complete and CorteOficialDiario.objects.filter(corte_date=raw["latest_date"]).exists()
-    total_amount = raw["cut_amount"] if raw["cut_amount"] > 0 and (tickets_complete or official_cut) else raw["raw_day_amount"]
+    original_tickets_complete = all(row["branch_id"] in ticket_branch_ids for row in required) or raw["cut_tickets"] > 0
+    confirmed, unresolved, hours_notes = (
+        _scheduled_ticket_coverage(raw["latest_date"], required, raw["top_branches"])
+        if required else (set(), set(), [])
+    )
+    missing_tickets = [
+        row["branch_name"] for row in required
+        if row["branch_id"] not in ticket_branch_ids | confirmed
+    ]
+    tickets_complete = not unresolved and (not missing_tickets or raw["cut_tickets"] > 0)
+    official_cut = not original_tickets_complete and CorteOficialDiario.objects.filter(corte_date=raw["latest_date"]).exists()
+    total_amount = raw["cut_amount"] if raw["cut_amount"] > 0 and (tickets_complete or original_tickets_complete or official_cut) else raw["raw_day_amount"]
     total_tickets = raw["cut_tickets"] if raw["cut_tickets"] > 0 else raw["raw_day_tickets"]
     comparison_label = "Base inicial"
     comparison_tone = "warning"
@@ -499,7 +558,7 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     ]
 
     tickets_available = total_tickets > 0 and tickets_complete
-    month_tickets_available = raw["month_tickets"] > 0 and tickets_complete
+    month_tickets_available = raw["month_tickets"] > 0 and original_tickets_complete
     return {
         "latest_date": raw["latest_date"],
         "prev_date": raw["prev_date"],
@@ -508,8 +567,9 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
         "daily_sales_snapshot": {
             "status": ("Cierre completo" if tickets_complete else "Ventas reportadas · tickets pendientes") if raw["latest_date"] else "Cierre pendiente",
             "tone": "success" if raw["latest_date"] and tickets_complete else "warning",
-            "detail": ("Resumen del último cierre de ventas. Fuente canónica Point bridge." if tickets_complete else
-                "Ventas respaldadas por reportes oficiales Point. Tickets pendientes de: " + ", ".join(missing_tickets) + "."),
+            "detail": ("Ventas respaldadas por reportes oficiales Point. Tickets pendientes de: " + ", ".join(missing_tickets) + "."
+                if missing_tickets else "Resumen del último cierre de ventas. Fuente canónica Point bridge."),
+            "hours_notes": hours_notes,
             "date": raw["latest_date"],
             "date_label": raw["latest_date"].isoformat() if raw["latest_date"] else "",
             "month_label": f"{raw['latest_date'].year}-{raw['latest_date'].month:02d}" if raw["latest_date"] else "",
@@ -547,7 +607,7 @@ def get_dashboard_sales_dataset(*, today: date | None = None, months: int = 6, d
     if bool(getattr(settings, "RUNNING_TESTS", False)):
         return _build_dashboard_sales_dataset(today=today, months=months)
     return get_or_set_versioned_cache(
-        key_parts=("erp", "analytics", "dashboard-sales-dataset", SALES_CANONICAL_CACHE_GENERATION, CLOSED_SALES_VERSION, today.isoformat(), months),
+        key_parts=("erp", "analytics", "dashboard-sales-dataset-hours-v1", SALES_CANONICAL_CACHE_GENERATION, CLOSED_SALES_VERSION, today.isoformat(), months),
         scopes=("ventas", "dashboard"),
         builder=lambda: _build_dashboard_sales_dataset(today=today, months=months),
     )
