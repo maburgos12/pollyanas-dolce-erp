@@ -6,9 +6,11 @@ import re
 import subprocess
 from threading import Barrier, BrokenBarrierError, Event, Thread
 from types import SimpleNamespace
-from unittest.mock import patch
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 from uuid import UUID
 
+import requests
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -2931,6 +2933,75 @@ class RecargaCedisInvariantTests(LogisticaInvariantFixtures):
             secure=True,
         )
 
+    def test_llegue_cedis_recupera_sesion_y_toma_enviado_sin_recepcion_solo_del_tramo(self):
+        checklist = RutaCargaChecklist.objects.create(ruta=self.ruta)
+        capturada = RutaCargaChecklistLinea.objects.create(
+            checklist=checklist, parada=self.parada_previa, source_hash="previa-inmutable",
+            transfer_external_id="previa", detail_external_id="previa-1", item_name="Captura anterior",
+            cantidad_cargada=Decimal("7"), estatus=RutaCargaChecklistLinea.ESTATUS_CARGADA,
+            validado_por=self.user, validado_en=timezone.now(),
+        )
+        ParadaRuta.objects.filter(pk=self.parada_previa.pk).update(
+            entrega_estado=ParadaRuta.ENTREGA_ENTREGADA,
+        )
+        datos_previos = RutaCargaChecklistLinea.objects.filter(pk=capturada.pk).values().get()
+        entrega_previa = ParadaRuta.objects.filter(pk=self.parada_previa.pk).values().get()
+        timestamp = f"{self.ruta.fecha_ruta.isoformat()}T12:00:00"
+        envio = {
+            "PK_Transferencia": "42759", "Fecha_registro": timestamp, "Fecha_envio": timestamp,
+            "isEnviado": True, "isRecibido": False, "Sucursal_Provee": "CEDIS",
+            "Sucursal_Solicitante": self.sucursal.nombre, "fk_suc_soli": self.sucursal.codigo,
+        }
+        envio_ajeno = dict(envio, PK_Transferencia="42762", fk_suc_soli=self.parada_previa.punto.sucursal.codigo,
+                           Sucursal_Solicitante=self.parada_previa.punto.sucursal.nombre)
+        solicitud = dict(envio, PK_Transferencia="42764", Fecha_envio=None, isEnviado=False)
+        detail = [{"PK_Transf_Det": 1, "Articulo": "Pastel", "Unidad": "pz", "Solicitado": 4, "Enviado": 4}]
+        response_error = requests.Response()
+        response_error.status_code = 500
+        response_error.url = "https://point.invalid/Account/get_acctok"
+        ayer = Mock()
+        ayer.get.return_value = Mock(text="[]")
+        hoy = Mock()
+        hoy.get.side_effect = [
+            Mock(text=json.dumps([envio, envio_ajeno, solicitud])),
+            Mock(text=json.dumps(detail)),
+            Mock(text=json.dumps(detail)),
+        ]
+        with TemporaryDirectory() as directory, patch(
+            "pos_bridge.services.transfer_extractor.PointHttpSessionService.create",
+            side_effect=[
+                requests.HTTPError(response=response_error),
+                SimpleNamespace(session=ayer),
+                SimpleNamespace(session=hoy),
+            ],
+        ) as abrir, patch(
+            "pos_bridge.services.transfer_extractor.PointTransferExtractor._raw_export_path",
+            return_value=Path(directory) / "transfers.json",
+        ):
+            response = self._post()
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["estado_sync"], "ACTUALIZADO")
+        self.assertEqual(abrir.call_count, 3)
+        self.assertEqual(hoy.get.call_args_list[0].kwargs["params"]["recibido"], "false")
+        self.assertEqual(
+            [call.kwargs["params"]["recibido"] for call in hoy.get.call_args_list if "recibido" in call.kwargs["params"]],
+            ["false"],
+        )
+        self.assertEqual(
+            [call.kwargs["params"]["idTransfer"] for call in hoy.get.call_args_list if "idTransfer" in call.kwargs["params"]],
+            ["42759", "42762"],
+        )
+        hoy.close.assert_called_once_with()
+        nueva = checklist.lineas.get(parada=self.parada)
+        self.assertEqual(nueva.transfer_external_id, "42759")
+        self.assertEqual(nueva.cantidad_enviada_esperada, Decimal("4"))
+        self.assertFalse(nueva.point_transfer_line.is_received)
+        self.assertIsNone(nueva.cantidad_cargada)
+        self.assertFalse(checklist.lineas.filter(transfer_external_id__in=["42762", "42764"]).exists())
+        self.assertEqual(RutaCargaChecklistLinea.objects.filter(pk=capturada.pk).values().get(), datos_previos)
+        self.assertEqual(ParadaRuta.objects.filter(pk=self.parada_previa.pk).values().get(), entrega_previa)
+
     def _pending_next_segment(self):
         checklist, _ = RutaCargaChecklist.objects.get_or_create(
             ruta=self.ruta,
@@ -3759,7 +3830,7 @@ class RecargaCedisInvariantTests(LogisticaInvariantFixtures):
             ).count(),
             1,
         )
-        sync.assert_called_once_with(ruta=self.ruta, user=self.user)
+        sync.assert_called_once_with(ruta=self.ruta, user=self.user, parada=self.cedis)
 
     def test_visita_cedis_no_abre_tramo_sin_recarga(self):
         self.cedis.estado = ParadaRuta.ESTADO_VISITADA
@@ -3835,7 +3906,7 @@ class RecargaCedisInvariantTests(LogisticaInvariantFixtures):
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["estado_sync"], "ACTUALIZADO")
-        sync.assert_called_once_with(ruta=self.ruta, user=self.user)
+        sync.assert_called_once_with(ruta=self.ruta, user=self.user, parada=self.cedis)
 
     @patch("logistica.services_carga_ruta.sincronizar_checklist_recarga_desde_point")
     def test_tramo_con_sucursal_planeada_sin_lineas_point_bloquea_y_alerta(self, sync):

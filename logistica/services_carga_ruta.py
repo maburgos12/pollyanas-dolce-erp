@@ -931,7 +931,9 @@ def sincronizar_checklist_carga_desde_point(
     )
 
 
-def sincronizar_checklist_recarga_desde_point(*, ruta: RutaEntrega, user=None) -> ChecklistCargaResumen:
+def sincronizar_checklist_recarga_desde_point(
+    *, ruta: RutaEntrega, user=None, parada: ParadaRuta | None = None,
+) -> ChecklistCargaResumen:
     ruta = RutaEntrega.objects.get(pk=ruta.pk)
     if ruta.estatus not in {RutaEntrega.ESTATUS_PLANEADA, RutaEntrega.ESTATUS_EN_RUTA}:
         raise ValidationError("La carga solo se puede sincronizar mientras la ruta está planeada o en ruta.")
@@ -950,6 +952,7 @@ def sincronizar_checklist_recarga_desde_point(*, ruta: RutaEntrega, user=None) -
             end_date=fecha,
             triggered_by=user,
             apply_inventory=False,
+            reload_snapshot=parada is not None,
         )
         if sync_job.status != sync_job.STATUS_SUCCESS:
             raise PointSyncUnavailableError(
@@ -962,6 +965,7 @@ def sincronizar_checklist_recarga_desde_point(*, ruta: RutaEntrega, user=None) -
         user=user,
         sync_job=sync_job,
         solo_abiertas=False,
+        parada_recarga=parada,
     )
 
 
@@ -976,6 +980,7 @@ def _actualizar_checklist_carga_desde_point(
     recarga_cedis_id: int | None = None,
     solo_tramo_vigente: bool = False,
     contexto_erp=None,
+    parada_recarga: ParadaRuta | None = None,
 ) -> ChecklistCargaResumen:
     ruta = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
     if contexto_erp is not None:
@@ -991,6 +996,27 @@ def _actualizar_checklist_carga_desde_point(
         raise ValidationError("La ruta no tiene paradas ligadas a sucursales para relacionar transferencias Point.")
     checklist = RutaCargaChecklist.objects.select_for_update().filter(ruta=ruta).first()
     checklist = checklist or obtener_checklist_carga(ruta)
+    if parada_recarga is not None:
+        _, parada_actual = _validar_parada_recarga_pre_sync(ruta=ruta, parada=parada_recarga)
+        if ruta.estatus != RutaEntrega.ESTATUS_EN_RUTA or parada_actual is None:
+            raise ValidationError("La ruta dejó de estar en operación durante la recarga.")
+        ordenes = set(_paradas_siguiente_tramo(ruta, parada_actual).values_list("orden", flat=True))
+        paradas_tramo = _paradas_por_sucursal(ruta, ordenes_abiertas=ordenes)
+        creadas, actualizadas, omitidas = _sincronizar_lineas_point_para_ruta(
+            ruta=ruta, checklist=checklist, paradas_tramo=paradas_tramo,
+        )
+        checklist.point_sync_job = sync_job
+        checklist.sincronizado_en = timezone.now()
+        campos = ["point_sync_job", "sincronizado_en", "actualizado_en"]
+        if checklist.lineas.filter(
+            parada_id__in={parada.pk for parada in paradas_tramo.values()},
+            estatus=RutaCargaChecklistLinea.ESTATUS_PENDIENTE,
+        ).exists():
+            checklist.estatus = RutaCargaChecklist.ESTATUS_EN_REVISION
+            campos.append("estatus")
+        checklist.save(update_fields=campos)
+        return ChecklistCargaResumen(checklist, creadas, actualizadas, omitidas)
+
     if solo_tramo_vigente and ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA:
         recarga_cedis_id, _ = _tramo_carga_actual(ruta)
     if recarga_cedis_id is not None or desde_repartidor or solo_tramo_vigente:
@@ -1897,7 +1923,7 @@ def _orquestar_recarga_cedis(
     estado_sync = "ACTUALIZADO"
     if ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA:
         try:
-            sincronizar_checklist_recarga_desde_point(ruta=ruta, user=user)
+            sincronizar_checklist_recarga_desde_point(ruta=ruta, user=user, parada=parada)
         except PointSyncUnavailableError as exc:
             snapshot = _snapshot_siguiente_tramo(ruta, parada, actor=user)
             detalle_error = "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc)

@@ -1023,17 +1023,31 @@ class PointMovementSyncService:
         except Exception as exc:
             return self._mark_failure(sync_job, PersistenceError(f"Error no controlado en sync de producción Point: {exc}"), source_exc=exc)
 
-    def run_transfer_sync(self, *, start_date: date, end_date: date, branch_filter: str | None = None, triggered_by=None, apply_inventory: bool = True) -> PointSyncJob:
+    def run_transfer_sync(self, *, start_date: date, end_date: date, branch_filter: str | None = None,
+        triggered_by=None, apply_inventory: bool = True, reload_snapshot: bool = False,
+    ) -> PointSyncJob:
         parameters = {
             "start_date": start_date.isoformat(),
             "end_date": end_date.isoformat(),
             "branch_filter": branch_filter or "",
             "apply_inventory": apply_inventory,
         }
+        if reload_snapshot:
+            if apply_inventory:
+                raise ValueError("El snapshot de recarga no escribe inventario.")
+            parameters["reload_snapshot"] = True
         sync_job = self.create_job(job_type=PointSyncJob.JOB_TYPE_TRANSFERS, triggered_by=triggered_by, parameters=parameters)
         self.record_log(sync_job, PointExtractionLog.LEVEL_INFO, "Inicio de sincronización Point transferencias.", context=parameters)
         try:
-            lines = self.transfer_extractor.extract(start_date=start_date, end_date=end_date, branch_filter=branch_filter)
+            if reload_snapshot:
+                with point_account_session_lock(wait=True, timeout_seconds=8) as acquired:
+                    if not acquired:
+                        raise PersistenceError("Point está atendiendo otra actualización. Reintenta en unos momentos.")
+                    lines = self.transfer_extractor.extract_reload(
+                        start_date=start_date, end_date=end_date, branch_filter=branch_filter,
+                    )
+            else:
+                lines = self.transfer_extractor.extract(start_date=start_date, end_date=end_date, branch_filter=branch_filter)
             summary = self.persist_transfer_lines(sync_job, lines, apply_inventory=apply_inventory)
             return self._mark_success(sync_job, summary)
         except PosBridgeError as exc:

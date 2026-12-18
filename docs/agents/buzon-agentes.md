@@ -413,3 +413,9 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Reserva:** `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_evidencia.py` y lector mensual de ausencias en `reportes/services_rentabilidad_gastos.py`. Cotejo de transferencias con Point y fuentes económicas antes de reservar un consumidor adicional.
 - **Estado:** en curso con Claude y Codex. Se conservan importes de presupuesto, las validaciones del cierre y la revisión independiente. Sin dependencia nueva de publicación.
 - **Reserva adicional:** `rentabilidad/services_transferencias_gastos.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_nativo.py`, `reportes/services_rentabilidad_mensual.py` y pruebas asociadas. La primera imputación usa recepciones de limpieza verificables. Las coincidencias con recetas o gastos reconocidos conservan revisión económica.
+
+### 2026-12-18 15:57 — Llegué a CEDIS con folios enviados
+
+- **Quién**: Codex, tarea `logistica-llegada-cedis-point`.
+- **Archivos reclamados**: `logistica/services_carga_ruta.py`, `logistica/tests_invariantes_ruta.py`, `pos_bridge/services/transfer_extractor.py` y `pos_bridge/services/movement_sync_service.py`.
+- **Coordinación**: sucesora del borrador #1958. Una sola integración de la recuperación y de la consulta de envíos para la recarga; no publicar el borrador anterior en paralelo.

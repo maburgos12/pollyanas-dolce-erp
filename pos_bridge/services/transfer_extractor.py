@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
+import requests
 from django.utils import timezone
 
 from pos_bridge.config import PointBridgeSettings, load_point_bridge_settings
@@ -118,6 +120,32 @@ class PointTransferExtractor:
                     return pk
         raise ExtractionError(f"No fue posible resolver la sucursal '{branch_filter}' en Point.")
 
+    def _open_reload_session(self):
+        try:
+            return self.http_session_service.create()
+        except (requests.HTTPError, ExtractionError) as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None) or 0
+            if not 500 <= status < 600:
+                body = response.text if response is not None else getattr(exc, "context", {}).get("body_preview", "")
+                message = normalize_text(body)
+                if "sesion expirada" not in message and "session expired" not in message:
+                    raise
+
+        # create() descartó la sesión fallida. Repite login y workspace.
+        return self.http_session_service.create()
+
+    def extract_reload(
+        self, *, start_date: date, end_date: date, branch_filter: str | None = None,
+    ) -> list[ExtractedTransferLine]:
+        auth_session = self._open_reload_session()
+        with closing(auth_session.session) as session:
+            return self._extract(
+                start_date=start_date, end_date=end_date, branch_filter=branch_filter,
+                received=False, mode="reload_open", strict_dates=True, session=session,
+                sent_only=True,
+            )
+
     def _extract(
         self,
         *,
@@ -127,12 +155,15 @@ class PointTransferExtractor:
         received: bool,
         mode: str,
         strict_dates: bool = False,
+        session=None,
+        sent_only: bool = False,
     ) -> list[ExtractedTransferLine]:
-        auth_session = self.http_session_service.create()
-        sucursal_param = self._resolve_branch_filter_value(auth_session.session, branch_filter)
+        if session is None:
+            session = self.http_session_service.create().session
+        sucursal_param = self._resolve_branch_filter_value(session, branch_filter)
         fecha_inicio = str(self._to_epoch_ms(start_date)) if start_date else "0"
         fecha_fin = str(self._to_epoch_ms_end(end_date)) if end_date else "0"
-        response = auth_session.session.get(
+        response = session.get(
             urljoin(self.settings.base_url.rstrip("/") + "/", self.LIST_PATH.lstrip("/")),
             params={
                 "sucursal": sucursal_param,
@@ -159,6 +190,11 @@ class PointTransferExtractor:
         }
 
         for transfer in transfers:
+            if sent_only and (
+                transfer.get("Cancelado")
+                or not (transfer.get("Fecha_envio") or transfer.get("isEnviado") is True)
+            ):
+                continue
             transfer_id = str(transfer.get("PK_Transferencia") or "").strip()
             if not transfer_id:
                 continue
@@ -169,7 +205,7 @@ class PointTransferExtractor:
                 or (end_date is not None and registered_at.date() > end_date)
             ):
                 continue
-            detail_response = auth_session.session.get(
+            detail_response = session.get(
                 urljoin(self.settings.base_url.rstrip("/") + "/", self.DETAIL_PATH.lstrip("/")),
                 params={"idTransfer": transfer_id},
                 timeout=self.settings.timeout_ms / 1000,
