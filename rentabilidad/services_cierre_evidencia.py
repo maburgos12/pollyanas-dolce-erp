@@ -5,6 +5,40 @@ from decimal import Decimal
 from reportes.models import GastoRecurrenteVersion, ReglaFuenteRubro
 from reportes.services_rentabilidad_gastos import leer_gastos_mensuales
 
+# Previsiones de compras o entregas puntuales. Servicios, personal e insumos
+# recurrentes conservan su comprobación aunque su presupuesto sea cero.
+_COMPRAS_PUNTUALES = frozenset({
+    'computadora', 'decoración', 'gorra', 'herramientas de trabajo', 'mandil',
+    'mesa fria', 'mesa fría', 'minisplit', 'playera', 'refrigerador 1',
+    'refrigerador 2', 'uniformes', 'vitrina',
+})
+
+
+def distinguir_previsiones_sin_cargo(filas, fondos):
+    candidatas = [
+        f for f in filas
+        if f['clave'] in ('gastos-venta', 'administracion', 'produccion', 'logistica')
+        and f['concepto'].strip().casefold() in _COMPRAS_PUNTUALES
+        and f['presupuesto'] == Decimal('0')
+        and f['estado_real'] == 'SIN_FUENTE'
+        and f['real_observado'] is None and f['real_documentado'] is None
+        and not f['fuente_real'] and not f['enlaces_reales'] and not f['pendientes_fuentes']
+    ]
+    ids = {r['id'] for f in candidatas for r in f['reglas']}
+    reglas = ReglaFuenteRubro.objects.in_bulk(ids) if ids else {}
+    for fila in candidatas:
+        if any(
+            not (regla := reglas.get(r['id']))
+            or not regla.activa or regla.rubro_id != fila['rubro_id']
+            or regla.tipo_fuente != ReglaFuenteRubro.FUENTE_MANUAL
+            or regla.modo_asignacion != 'CANONICA' or regla.clave_fuente
+            for r in fila['reglas']
+        ):
+            continue
+        fila['estado_real'] = 'REFERENCIA_PRESUPUESTARIA_SIN_REAL'
+        fila['evidencia_integral'] = {'tipo': 'PREVISION_PUNTUAL_SIN_CARGO_VINCULADO'}
+        fondos[fila['clave']]['reales_pendientes'] -= 1
+
 
 def acreditar_evidencia_gastos(periodo, filas, fondos):
     elegibles = [fila for fila in filas if fila['area'] == 'gastos-venta'

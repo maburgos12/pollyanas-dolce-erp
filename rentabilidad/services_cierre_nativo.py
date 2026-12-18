@@ -45,9 +45,10 @@ def _capturar(periodo, referencia):
     )
     resultado_point = None
     if cierre_point:
-        from .services_cierre_evidencia import acreditar_evidencia_gastos
+        from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
 
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
+        distinguir_previsiones_sin_cargo(data['lineas'], fondos)
 
     filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
     excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])

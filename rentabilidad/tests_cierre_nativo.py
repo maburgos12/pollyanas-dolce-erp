@@ -297,6 +297,23 @@ class CierreOctubrePuntoTests(TestCase):
         self.assertEqual(response.context['corte_resultados']['resultado_operativo_real'], Decimal('40.00'))
         self.assertContains(response, 'Parcial · subtotal documentado')
 
+    def test_compra_puntual_en_cero_no_exige_captura_ni_cambia_el_real_point(self):
+        from .services_presupuesto_erp import digest, guardar_base, leer_base
+
+        area, _ = AreaPresupuesto.objects.get_or_create(
+            codigo='gastos-venta', defaults={'nombre': 'Gastos de venta'})
+        rubro = RubroPresupuesto.objects.create(area=area, concepto='Computadora', tipo=RubroPresupuesto.TIPO_EGRESO)
+        linea = LineaPresupuestoMensual.objects.create(
+            rubro=rubro, periodo=self.periodo, version='ORIGINAL', monto_presupuesto=Decimal('0'))
+        self.ref = guardar_base(self.autor, ejercicio=2026, version='ORIGINAL',
+                                esperado=digest(leer_base(ejercicio=2026, version='ORIGINAL')))
+        revision = self._preparar(self._fuente())
+        fila = next(f for f in revision.contenido['lineas'] if f['id'] == linea.pk)
+        self.assertEqual(fila['estado_real'], 'REFERENCIA_PRESUPUESTARIA_SIN_REAL')
+        self.assertIsNone(fila['real_documentado'])
+        self.assertEqual(revision.contenido['resultado_operativo_real'], '40.00')
+        self.assertFalse(any(p.startswith('gastos-venta:') for p in revision.contenido['pendientes']))
+
     def test_bloquea_ventas_no_conciliadas_y_no_asume_cero(self):
         mensaje = 'Ventas Point no concilian por sucursal contra la fuente fiscal del mes.'
         r = self._preparar(self._fuente(disponible=False, pendientes=[mensaje],

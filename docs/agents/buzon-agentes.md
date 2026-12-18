@@ -400,3 +400,9 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Tarea:** `pastelerias_erp_sprint1-cierre-fuentes-2026`, rama `codex/rentabilidad-cierre-fuentes-2026`. Claude Sonnet implementa y Codex verifica. El PR #1950 antecedente está integrado y verificado en producción.
 - **Reserva:** `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_nativo.py` y `rentabilidad/tests_cierre_evidencia.py`. Se conserva el resultado económico, la referencia presupuestaria y la revisión independiente. El cotejo de limpieza con Point es de sólo lectura.
 - **Estado:** en curso. Se requiere CI vigente y verificación del consumidor. No requiere acción de otra tarea ni cambio de contrato de Reportes.
+
+### 2026-12-17 · Cierre desde los gastos reales · codex-rentabilidad
+- **Tarea:** `cierre-oct-nov-reales`, rama `codex/rentabilidad-cierre-reales`. Continuación del cierre formal con evidencia operativa ya integrado.
+- **Reserva:** `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_evidencia.py` y `rentabilidad/tests_cierre_nativo.py`.
+- **Contrato:** conservar los bloqueos de los gastos reales sin resolver, las firmas y la validación de Point. Distinguir las previsiones sin fuente de un gasto por acreditar.
+- **Estado:** en curso con Claude Code y revisión de Codex. Sin dependencia de otro PR identificada.
