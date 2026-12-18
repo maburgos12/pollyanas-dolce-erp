@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .services_cierre_evidencia import acreditar_evidencia_gastos
+from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
 
 
 class CierreEvidenciaTests(SimpleTestCase):
@@ -77,3 +77,52 @@ class CierreEvidenciaTests(SimpleTestCase):
                 caja = self.aplicar([fila], {'filas': [], 'ciclos_facturacion': [ciclo]}, tipo='GASTO_OPERATIVO')
                 self.assertIsNone(fila['real_documentado'])
                 self.assertEqual(caja['reales_pendientes'], 1)
+
+class PrevisionesSinCargoTests(SimpleTestCase):
+    def fila(self, **cambios):
+        return {
+            'clave': 'gastos-venta', 'concepto': 'Computadora', 'rubro_id': 5,
+            'presupuesto': Decimal('0'), 'estado_real': 'SIN_FUENTE',
+            'real_observado': None, 'real_documentado': None, 'fuente_real': '',
+            'enlaces_reales': [], 'pendientes_fuentes': 0, 'reglas': [],
+        } | cambios
+
+    def test_conserva_la_referencia_con_real_nulo_sin_exigir_captura(self):
+        fila = self.fila()
+        gastos = {'reales_pendientes': 1, 'real_documentado': Decimal('80')}
+        distinguir_previsiones_sin_cargo([fila], {'gastos-venta': gastos})
+        self.assertEqual(fila['estado_real'], 'REFERENCIA_PRESUPUESTARIA_SIN_REAL')
+        self.assertIsNone(fila['real_documentado'])
+        self.assertEqual(gastos, {'reales_pendientes': 0, 'real_documentado': Decimal('80')})
+
+    def test_conserva_cargos_y_fuentes_pendientes(self):
+        cambios = (
+            {'presupuesto': Decimal('100')},
+            {'real_observado': Decimal('30')},
+            {'estado_real': 'SIN_DATOS_FUENTE'},
+            {'fuente_real': 'AUTO:NATIVO'},
+            {'enlaces_reales': [3]},
+            {'concepto': 'Artículos para aseo y limpieza'},
+            {'concepto': 'Teléfono e internet'},
+        )
+        filas = [self.fila(**cambio) for cambio in cambios]
+        antes = [f.copy() for f in filas]
+        gastos = {'reales_pendientes': len(filas)}
+        distinguir_previsiones_sin_cargo(filas, {'gastos-venta': gastos})
+        self.assertEqual(filas, antes)
+        self.assertEqual(gastos['reales_pendientes'], len(filas))
+
+    def test_la_regla_manual_debe_corresponder_al_rubro_y_carecer_de_fuente(self):
+        for clave, rubro, tipo, excluye in (
+            ('', 5, 'MANUAL', True), ('proveedor', 5, 'MANUAL', False),
+            ('', 8, 'MANUAL', False), ('', 5, 'GASTO_OPERATIVO', False),
+        ):
+            with self.subTest(clave=clave, rubro=rubro, tipo=tipo):
+                fila = self.fila(reglas=[{'id': 6}])
+                gastos = {'reales_pendientes': 1}
+                regla = SimpleNamespace(activa=True, rubro_id=rubro, tipo_fuente=tipo,
+                                        modo_asignacion='CANONICA', clave_fuente=clave)
+                with patch('rentabilidad.services_cierre_evidencia.ReglaFuenteRubro.objects.in_bulk',
+                           return_value={6: regla}):
+                    distinguir_previsiones_sin_cargo([fila], {'gastos-venta': gastos})
+                self.assertEqual(gastos['reales_pendientes'], 0 if excluye else 1)
