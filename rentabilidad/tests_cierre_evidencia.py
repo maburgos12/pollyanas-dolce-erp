@@ -78,6 +78,33 @@ class CierreEvidenciaTests(SimpleTestCase):
                 self.assertIsNone(fila['real_documentado'])
                 self.assertEqual(caja['reales_pendientes'], 1)
 
+
+    def test_ausencia_documentada_cubre_solo_rubro_regla_y_centro_exactos(self):
+        ausencia = dict(origen='CUOTA_SERVICIO_INCLUIDO', registro_id=104,
+                        rubro_id=8, sucursal_id=3, area='gastos-venta', regla_id=10)
+        for ausencias, excluye in (
+            ([ausencia], True),
+            ([{**ausencia, 'sucursal_id': 7}], False),
+            ([{**ausencia, 'regla_id': 11}], False),
+            ([ausencia, {**ausencia, 'registro_id': 108}], False),
+        ):
+            with self.subTest(ausencias=ausencias):
+                fila = self.fila()
+                caja = self.aplicar([fila], {'filas': [], 'ausencias_documentadas': ausencias},
+                                     tipo='GASTO_OPERATIVO')
+                self.assertEqual(fila['estado_real'], 'NO_APLICA' if excluye else 'SIN_DATOS_FUENTE')
+                self.assertEqual(caja['reales_pendientes'], 0 if excluye else 1)
+                self.assertIsNone(fila['real_documentado'])
+
+    def test_renta_registrada_prevalece_sobre_ausencia_conflictiva(self):
+        fila = self.fila()
+        ausencia = dict(origen='CUOTA_SERVICIO_INCLUIDO', registro_id=104,
+                        rubro_id=8, sucursal_id=3, area='gastos-venta', regla_id=10)
+        self.aplicar([fila], {'filas': [self.renta()], 'ausencias_documentadas': [ausencia]})
+        self.assertEqual(fila['evidencia_integral']['tipo'], 'RENTA_RECONOCIDA')
+        self.assertEqual(fila['real_documentado'], Decimal('80'))
+
+
 class PrevisionesSinCargoTests(SimpleTestCase):
     def fila(self, **cambios):
         return {

@@ -46,17 +46,18 @@ def _capturar(periodo, referencia):
     resultado_point = None
     if cierre_point:
         from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
+        from .services_resultado import resultado_operativo_documentado
+        from .services_transferencias_gastos import acreditar_limpieza_en_cierre
 
+        resultado_point = resultado_operativo_documentado(periodo)
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
         distinguir_previsiones_sin_cargo(data['lineas'], fondos)
+        acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
 
     filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
     excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
     clasificadas_base = filas
     if cierre_point:
-        from .services_resultado import resultado_operativo_documentado
-
-        resultado_point = resultado_operativo_documentado(periodo)
         controles_point = [
             f for f in excluidas if f['motivo'] == 'CONTROL_NO_SUMABLE'
             and f['clave'] in ('ingresos', 'costos')

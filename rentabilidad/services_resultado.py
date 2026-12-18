@@ -331,6 +331,9 @@ def resultado_operativo_documentado(periodo, costos=None):
     pendientes_cobertura = []
     if not comerciales or any(r.fuente_gastos_incompleta for r in comerciales):
         pendientes_cobertura.append("La cobertura del gasto fijo comercial del mes es incompleta.")
+    transferencias = costos.get("transferencias_gastos")
+    if transferencias and any(f["sucursal_id"] is None for f in transferencias["pendientes"]):
+        pendientes_cobertura.append("Hay recepciones Point de limpieza sin sucursal asignada.")
     disponible = not pendientes
     ventas_netas = sum((r.ventas_netas for r in registros), ZERO)
     costo_variable = sum((r.costo_variable_total for r in registros), ZERO)
@@ -347,6 +350,8 @@ def resultado_operativo_documentado(periodo, costos=None):
             costo_variable=r.costo_variable_total, gasto_fijo=r.gasto_fijo_total,
             utilidad_operativa=r.utilidad_operativa) for r in registros] if disponible else [],
         fuentes=sorted(confianza["sources"]),
+        **({"transferencias_gastos": transferencias} if transferencias and
+           (transferencias["filas"] or transferencias["pendientes"]) else {}),
         alcance="Ventas netas Point menos costo variable (incluye reventa, merma y centros), "
                 "menos gasto fijo comercial una vez y costos centrales registrados una vez. "
                 "Renglones legados del presupuesto son trazabilidad/diagnóstico; no se suman aquí.")
