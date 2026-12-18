@@ -127,6 +127,28 @@
     line-height: 1.4;
   }
 
+  .home-exec-operation {
+    min-inline-size: 0;
+    margin: 12px 0 0;
+    padding: 8px;
+  }
+
+  .home-exec-operation legend {
+    overflow-wrap: anywhere;
+    font-weight: 600;
+  }
+
+  .home-exec-operation-choice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 48px;
+  }
+
+  .home-exec-operation .btn {
+    min-height: 48px;
+  }
+
   .home-exec-kpi-actions {
     margin-top: 10px;
     display: flex;

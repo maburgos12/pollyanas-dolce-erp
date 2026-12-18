@@ -575,6 +575,20 @@ class ProductBusinessRule(models.Model):
         return f"{self.product_name} · {self.classification} · {fixed}"
 
 
+class ConfirmacionOperacionSucursal(models.Model):
+    sucursal = models.ForeignKey("core.Sucursal", on_delete=models.PROTECT)
+    fecha = models.DateField(db_index=True)
+    cerrada = models.BooleanField()
+    sin_ventas_confirmado = models.BooleanField(default=False)
+    autor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    creada_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("fecha", "sucursal"), name="reportes_confirmacion_operacion_dia_uniq"),
+        ]
+
+
 class CorteOficialDiario(models.Model):
     corte_date = models.DateField(unique=True, db_index=True)
     total_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)

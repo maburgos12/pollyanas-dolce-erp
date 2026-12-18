@@ -8,7 +8,7 @@
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/sales_confidence.css?v=20261004-v1">
 <link rel="stylesheet" href="{% static 'css/bi_dashboard.css' %}?v=20260526-word-guard-v1">
-<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261127-duo-v3">
+<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261218-confirmacion-operacion">
 {% endblock %}
 
 {% block content %}
@@ -532,7 +532,7 @@
 {% block extra_js %}
 {{ forecast_panel.weekly_rows|json_script:"home-forecast-weekly-data" }}
 {{ yoy_panel.rows|json_script:"home-yoy-data" }}
-<script src="{% static 'js/dashboard_cut_refresh.js' %}?v=20261011-mobile-cut-v2" defer></script>
+<script src="{% static 'js/dashboard_cut_refresh.js' %}?v=20261218-confirmacion-operacion" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script>
   (() => {
