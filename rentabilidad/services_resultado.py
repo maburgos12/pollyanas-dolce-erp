@@ -294,6 +294,27 @@ def registros_del_mes(periodo, costos=None):
             or ((r.sucursal.activa or r.sucursal_id in gastos_historicos) and r.gasto_fijo_total)]
 
 
+def _evidencia_rcv_de_noviembre(periodo, costos):
+    if periodo != date(2026, 11, 1):
+        return None
+    remanentes = [
+        f for f in costos["resultado"].get("centrales", [])
+        if f["concepto"] == "RCV · registrado en nómina · remanente de empresa"
+        and f["personal_clave"] == "rcv" and not f["pendiente"]
+    ]
+    directos = [
+        f for f in costos.get("filas", [])
+        if f["concepto"] == "RCV · registrado en nómina" and f["origen"] == "NOMINA"
+        and f["estado"] == "COMPLETO"
+    ]
+    por_sucursal = {f["sucursal_id"]: f["monto_mensual"] for f in directos}
+    if len(remanentes) != 1 or not por_sucursal or None in por_sucursal or len(por_sucursal) != len(directos):
+        return None
+    remanente, = remanentes
+    return {"referencia": remanente["referencia"], "remanente_empresa": remanente["monto"],
+            "por_sucursal": por_sucursal}
+
+
 def resultado_operativo_documentado(periodo, costos=None):
     """Mismo perímetro y guardas que el dashboard de Rentabilidad: ventas Point
     conciliadas por sucursal (``reconcile_branch_sales``), costo variable de
@@ -332,6 +353,7 @@ def resultado_operativo_documentado(periodo, costos=None):
     if not comerciales or any(r.fuente_gastos_incompleta for r in comerciales):
         pendientes_cobertura.append("La cobertura del gasto fijo comercial del mes es incompleta.")
     transferencias = costos.get("transferencias_gastos")
+    empaques = costos.get("transferencias_empaques")
     if transferencias and any(f["sucursal_id"] is None for f in transferencias["pendientes"]):
         pendientes_cobertura.append("Hay recepciones Point de limpieza sin sucursal asignada.")
     disponible = not pendientes
@@ -340,6 +362,7 @@ def resultado_operativo_documentado(periodo, costos=None):
     gasto_fijo = sum((r.gasto_fijo_total for r in registros), ZERO)
     costos_centrales = costos["resultado"]["central_registrado"]
     subtotal = ventas_netas - costo_variable - gasto_fijo - costos_centrales
+    rcv_nomina = _evidencia_rcv_de_noviembre(periodo, costos) if disponible else None
     return dict(disponible=disponible, pendientes=pendientes, pendientes_cobertura=pendientes_cobertura,
         ventas_netas=ventas_netas if disponible else None,
         costo_variable=costo_variable if disponible else None,
@@ -352,6 +375,9 @@ def resultado_operativo_documentado(periodo, costos=None):
         fuentes=sorted(confianza["sources"]),
         **({"transferencias_gastos": transferencias} if transferencias and
            (transferencias["filas"] or transferencias["pendientes"]) else {}),
+        **({"transferencias_empaques": empaques} if empaques and
+           (empaques["filas"] or empaques["pendientes"]) else {}),
+        **({"rcv_nomina": rcv_nomina} if rcv_nomina else {}),
         alcance="Ventas netas Point menos costo variable (incluye reventa, merma y centros), "
                 "menos gasto fijo comercial una vez y costos centrales registrados una vez. "
                 "Renglones legados del presupuesto son trazabilidad/diagnóstico; no se suman aquí.")
