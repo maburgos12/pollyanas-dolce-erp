@@ -6,6 +6,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import requests
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, connection, transaction
 from django.test import SimpleTestCase, TestCase
@@ -388,6 +389,45 @@ class OpenTransferSyncServiceTests(TestCase):
 
 
 class TransferReceivedDateTests(SimpleTestCase):
+    def test_500_al_seleccionar_workspace_reabre_sesion_y_lee_transferencias(self):
+        with TemporaryDirectory() as directory:
+            settings = SimpleNamespace(base_url="https://point.invalid", timeout_ms=1000, raw_exports_dir=Path(directory))
+            response = requests.Response()
+            response.status_code = 500
+            response.url = "https://point.invalid/Account/get_acctok"
+            response._content = b"Internal Server Error"
+            sessions = Mock()
+            session = sessions.create.return_value.session
+            sessions.create.side_effect = [
+                requests.HTTPError(response=response),
+                sessions.create.return_value,
+            ]
+            session.get.side_effect = [
+                Mock(text=json.dumps([{"PK_Transferencia": 42759, "Fecha_registro": "2026-12-18T10:00:00"}])),
+                Mock(text=json.dumps([{"PK_Transf_Det": 1001, "Articulo": "Pastel", "Enviado": 4}])),
+            ]
+            extractor = PointTransferExtractor(bridge_settings=settings, http_session_service=sessions)
+
+            lines = extractor.extract(start_date=date(2026, 12, 18), end_date=date(2026, 12, 18))
+
+            self.assertEqual(sessions.create.call_count, 2)
+            self.assertEqual([line.transfer_external_id for line in lines], ["42759"])
+
+    def test_reingreso_es_acotado_y_conserva_el_error_final(self):
+        settings = SimpleNamespace(base_url="https://point.invalid", timeout_ms=1000)
+        sessions = Mock()
+        first = requests.Response()
+        first.status_code = 500
+        last_error = requests.HTTPError("Point sigue sin responder", response=first)
+        sessions.create.side_effect = [requests.HTTPError(response=first), last_error]
+        extractor = PointTransferExtractor(bridge_settings=settings, http_session_service=sessions)
+
+        with self.assertRaises(requests.HTTPError) as raised:
+            extractor.extract_open()
+
+        self.assertIs(raised.exception, last_error)
+        self.assertEqual(sessions.create.call_count, 2)
+
     def test_recibidas_de_otros_dias_no_piden_detalles_ni_entran_al_snapshot(self):
         with TemporaryDirectory() as directory:
             settings = SimpleNamespace(base_url="https://point.invalid", timeout_ms=1000, raw_exports_dir=Path(directory))

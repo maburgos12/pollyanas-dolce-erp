@@ -413,3 +413,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Reserva:** `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_evidencia.py` y lector mensual de ausencias en `reportes/services_rentabilidad_gastos.py`. Cotejo de transferencias con Point y fuentes económicas antes de reservar un consumidor adicional.
 - **Estado:** en curso con Claude y Codex. Se conservan importes de presupuesto, las validaciones del cierre y la revisión independiente. Sin dependencia nueva de publicación.
 - **Reserva adicional:** `rentabilidad/services_transferencias_gastos.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_nativo.py`, `reportes/services_rentabilidad_mensual.py` y pruebas asociadas. La primera imputación usa recepciones de limpieza verificables. Las coincidencias con recetas o gastos reconocidos conservan revisión económica.
+
+### 2026-12-18 15:52 — Reingreso Point en transferencias
+
+- **Quién**: Codex, tarea `logistica-point-reingreso-transferencias`.
+- **Archivos reclamados**: `pos_bridge/services/transfer_extractor.py`, `pos_bridge/tests/test_open_transfer_sync_service.py`.
+- **Estado**: en curso. Rehacer el inicio de sesión al fallar la apertura de Point.
+- **Coordinación**: sin dependencia de publicación identificada. Los contratos de inventario y de selección de transferencias siguen su flujo actual.

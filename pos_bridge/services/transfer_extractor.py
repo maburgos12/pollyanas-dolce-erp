@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import urljoin
 
+import requests
 from django.utils import timezone
 
 from pos_bridge.config import PointBridgeSettings, load_point_bridge_settings
@@ -118,6 +119,24 @@ class PointTransferExtractor:
                     return pk
         raise ExtractionError(f"No fue posible resolver la sucursal '{branch_filter}' en Point.")
 
+    def _open_point_session(self):
+        try:
+            return self.http_session_service.create()
+        except (requests.HTTPError, ExtractionError) as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", 0)
+            if not (500 <= status < 600):
+                body = getattr(exc, "context", {}).get("body_preview", "")
+                if response is not None:
+                    body = response.text
+                message = normalize_text(body)
+                if "sesion expirada" not in message and "session expired" not in message:
+                    raise
+
+        # create() descartó la sesión fallida. Rehacer el login y el workspace
+        # una vez antes de pedir el listado, sin repetir sólo el token.
+        return self.http_session_service.create()
+
     def _extract(
         self,
         *,
@@ -128,7 +147,7 @@ class PointTransferExtractor:
         mode: str,
         strict_dates: bool = False,
     ) -> list[ExtractedTransferLine]:
-        auth_session = self.http_session_service.create()
+        auth_session = self._open_point_session()
         sucursal_param = self._resolve_branch_filter_value(auth_session.session, branch_filter)
         fecha_inicio = str(self._to_epoch_ms(start_date)) if start_date else "0"
         fecha_fin = str(self._to_epoch_ms_end(end_date)) if end_date else "0"
