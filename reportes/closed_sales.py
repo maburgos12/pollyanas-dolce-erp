@@ -8,9 +8,9 @@ from django.db.models import F
 from django.utils import timezone
 
 from core.models import Sucursal
-from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointDailySale, PointExtractionLog, PointSyncJob
+from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtractionLog, PointSyncJob
 from reportes.models import FactVentaDiaria
-from ventas.services.sales_read_service import get_daily_sales_bulk
+from ventas.services.sales_read_service import get_daily_sales_bulk, point_sales_with_historical_branch_identity
 
 CLOSED_SALES_VERSION = 'closed-sales-v9-verified-zero-tickets'
 MONTHS = ('', 'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic')
@@ -87,9 +87,10 @@ def branch_days_without_point_activity(days, branch_ids):
     activity = set(PointDailyBranchIndicator.objects.filter(
         indicator_date__in=days, branch__erp_branch_id__in=branch_ids,
     ).exclude(total_amount=0, total_tickets=0).values_list('indicator_date', 'branch__erp_branch_id'))
-    activity.update(PointDailySale.objects.filter(
-        sale_date__in=days, branch__erp_branch_id__in=branch_ids,
-    ).exclude(total_amount=0, quantity=0, tickets=0).values_list('sale_date', 'branch__erp_branch_id'))
+    point_rows = point_sales_with_historical_branch_identity(start_date=min(days), end_date=max(days))
+    activity.update(point_rows.filter(
+        sale_date__in=days, sucursal_historica_id__in=branch_ids,
+    ).exclude(total_amount=0, quantity=0, tickets=0).values_list('sale_date', 'sucursal_historica_id'))
     activity.update(FactVentaDiaria.objects.filter(
         fecha__in=days, sucursal_id__in=branch_ids,
     ).exclude(venta_total=0, cantidad=0).values_list('fecha', 'sucursal_id'))
