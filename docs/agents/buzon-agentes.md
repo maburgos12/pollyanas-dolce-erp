@@ -406,3 +406,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Reserva:** `rentabilidad/services_cierre_nativo.py`, `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_evidencia.py` y `rentabilidad/tests_cierre_nativo.py`.
 - **Contrato:** conservar los bloqueos de los gastos reales sin resolver, las firmas y la validación de Point. Distinguir las previsiones sin fuente de un gasto por acreditar.
 - **Estado:** en curso con Claude Code y revisión de Codex. Sin dependencia de otro PR identificada.
+
+### 2026-12-17 · Ausencias acreditadas y transferencias de sucursal
+
+- **Tarea:** `cierre-oct-nov-imputaciones`, rama `codex/rentabilidad-imputaciones-cierre`. Continuación de #1955, publicado y verificado en producción.
+- **Reserva:** `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/tests_cierre_evidencia.py` y lector mensual de ausencias en `reportes/services_rentabilidad_gastos.py`. Cotejo de transferencias con Point y fuentes económicas antes de reservar un consumidor adicional.
+- **Estado:** en curso con Claude y Codex. Se conservan importes de presupuesto, las validaciones del cierre y la revisión independiente. Sin dependencia nueva de publicación.
+- **Reserva adicional:** `rentabilidad/services_transferencias_gastos.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_nativo.py`, `reportes/services_rentabilidad_mensual.py` y pruebas asociadas. La primera imputación usa recepciones de limpieza verificables. Las coincidencias con recetas o gastos reconocidos conservan revisión económica.

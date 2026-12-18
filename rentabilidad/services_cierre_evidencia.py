@@ -44,9 +44,18 @@ def acreditar_evidencia_gastos(periodo, filas, fondos):
     elegibles = [fila for fila in filas if fila['area'] == 'gastos-venta'
                  and fila['estado_real'] == 'SIN_DATOS_FUENTE' and fila['real_observado'] is None
                  and fila['sucursal_id'] is not None and len(fila['reglas']) == 1]
-    if not elegibles:
+    sin_cargo = [
+        fila for fila in filas
+        if fila['area'] == 'gastos-venta' and fila['sucursal_id'] is not None
+        and fila['estado_real'] in ('SIN_DATOS_FUENTE', 'SIN_FUENTE')
+        and fila['real_observado'] is None and fila['real_documentado'] is None
+        and not fila.get('fuente_real') and not fila.get('enlaces_reales')
+        and not fila.get('pendientes_fuentes') and len(fila['reglas']) <= 1
+    ]
+    if not (elegibles or sin_cargo):
         return
-    reglas = ReglaFuenteRubro.objects.in_bulk(f['reglas'][0]['id'] for f in elegibles)
+    ids_reglas = {r['id'] for fila in elegibles + sin_cargo for r in fila['reglas']}
+    reglas = ReglaFuenteRubro.objects.in_bulk(ids_reglas) if ids_reglas else {}
     datos = leer_gastos_mensuales(periodo)
 
     rentas = [g for g in datos['filas'] if g['familia'] == 'renta' and g['estado'] == 'COMPLETO'
@@ -105,3 +114,34 @@ def acreditar_evidencia_gastos(periodo, filas, fondos):
         fondo['real_documentado'] = (fondo['real_documentado'] or Decimal('0')) + monto
         if fondo['real_erp'] is not None:
             fondo['diferencia_real_erp'] = fondo['real_documentado'] - fondo['real_erp']
+
+
+    ausencias = defaultdict(list)
+    for ausencia in datos.get('ausencias_documentadas', []):
+        if ausencia.get('registro_id') and ausencia.get('rubro_id') and ausencia.get('origen') in {
+            'CUOTA_SERVICIO_INCLUIDO', 'ALCE_EXCLUSION_DOCUMENTADA', 'ALCE_SIN_CARGO',
+        }:
+            ausencias[_destino(ausencia)].append(ausencia)
+    partidas = Counter(_destino(fila) for fila in filas)
+    for fila in sin_cargo:
+        destino = _destino(fila)
+        coincidencias = ausencias[destino]
+        if fila['estado_real'] not in ('SIN_DATOS_FUENTE', 'SIN_FUENTE') or len(coincidencias) != 1:
+            continue
+        if partidas[destino] != 1 or por_rubro[fila['rubro_id']]:
+            continue
+        ausencia, = coincidencias
+        regla_id = fila['reglas'][0]['id'] if fila['reglas'] else None
+        regla = reglas.get(regla_id)
+        if regla_id is not None and (not regla or not regla.activa or regla.rubro_id != fila['rubro_id']
+                                     or regla.modo_asignacion != 'CANONICA' or ciclos[regla_id]):
+            continue
+        if ausencia.get('regla_id') not in (None, regla_id):
+            continue
+        fila['estado_real'] = 'NO_APLICA'
+        fila['evidencia_integral'] = {'tipo': ausencia['origen'], **ausencia}
+        fondos[fila['clave']]['reales_pendientes'] -= 1
+
+
+def _destino(fila):
+    return fila['rubro_id'], fila['area'], fila['sucursal_id']

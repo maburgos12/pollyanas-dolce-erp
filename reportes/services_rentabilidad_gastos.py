@@ -885,6 +885,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             if cuota:
                 resultado.setdefault("ausencias_documentadas", []).append({
                     "origen": "CUOTA_SERVICIO_INCLUIDO", "registro_id": cuota["gasto_operativo_id"],
+                    "rubro_id": regla.rubro_id,
                     "sucursal_id": _sucursal(regla), "area": regla.rubro.area.codigo,
                     "familia": familia, "concepto": regla.rubro.concepto, "regla_id": regla.pk,
                     "soporte": cuota,
@@ -911,6 +912,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 if regla.rubro_id not in rubros_alce_exclusion_registrada:
                     resultado.setdefault("ausencias_documentadas", []).append({
                         "origen": "ALCE_EXCLUSION_DOCUMENTADA",
+                        "rubro_id": regla.rubro_id,
                         "registro_id": evidencia_exclusion["gasto_operativo_id"],
                         "sucursal_id": _sucursal(regla), "area": regla.rubro.area.codigo,
                         "familia": familia, "concepto": regla.rubro.concepto,
@@ -951,6 +953,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                 # que acredita la ausencia para este rubro/periodo concretos.
                 resultado.setdefault("ausencias_documentadas", []).append({
                     "origen": "ALCE_SIN_CARGO", "registro_id": evidencia_sin_cargo["gasto_operativo_id"],
+                    "rubro_id": recurrente.rubro_id,
                     "sucursal_id": recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
                     "area": recurrente.area.codigo, "familia": familia, "concepto": recurrente.concepto,
                     "detalle": "Cuenta ALCE sin cargo en la factura global validada del periodo.",
@@ -969,6 +972,7 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
                     if recurrente.rubro_id not in rubros_alce_exclusion_registrada:
                         resultado.setdefault("ausencias_documentadas", []).append({
                             "origen": "ALCE_EXCLUSION_DOCUMENTADA",
+                            "rubro_id": recurrente.rubro_id,
                             "registro_id": evidencia_exclusion["gasto_operativo_id"],
                             "sucursal_id": recurrente.rubro.sucursal_id or recurrente.centro_costo.sucursal_id,
                             "area": recurrente.area.codigo, "familia": familia, "concepto": recurrente.concepto,
