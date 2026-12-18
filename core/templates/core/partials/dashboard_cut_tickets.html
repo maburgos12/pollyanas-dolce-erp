@@ -1,13 +1,13 @@
 {% load humanize %}
     <article id="dashboard-ticket-confirmacion" tabindex="-1" data-cut-fragment="tickets" class="home-exec-card home-exec-kpi is-hero">
-      <div class="home-exec-kpi-value {% if not daily_sales_snapshot.tickets_available %}is-warning{% endif %}">
-        {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% else %}N/D{% endif %}
+      <div class="home-exec-kpi-value {% if not daily_sales_snapshot.tickets_available and not daily_sales_snapshot.zero_ticket_cut %}is-warning{% endif %}">
+        {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% elif daily_sales_snapshot.zero_ticket_cut %}Sin tickets{% else %}N/D{% endif %}
       </div>
       <div class="home-exec-kpi-label">Ticket promedio</div>
       <div class="home-exec-note">
         {% if daily_sales_snapshot.tickets_available %}
           {{ daily_sales_snapshot.total_tickets|intcomma }} tickets confirmados
-        {% elif daily_sales_snapshot.date and daily_sales_snapshot.tickets_complete %}
+        {% elif daily_sales_snapshot.zero_ticket_cut %}
           El corte se cerró con 0 tickets
         {% else %}
           Point no entregó tickets válidos para el corte visible
@@ -23,12 +23,12 @@
           <fieldset class="home-exec-operation">
             <legend id="operacion-{{ row.branch_id }}-{{ row.date|date:'Ymd' }}">{{ row.branch_name }} · {{ row.date|date:"d/m/Y" }}. ¿Estuvo cerrada todo el día?</legend>
             <p class="home-exec-note">
-              {% if row.official_empty %}El reporte de Point de ese día llegó sin ventas.
-              {% else %}Point aún no tiene datos para esta sucursal.{% endif %}
+              {% if row.official_empty %}Point reportó $0 de venta para esta sucursal.
+              {% else %}Falta el reporte de Point de esta sucursal.{% endif %}
               {% if row.scheduled_closed %}Había un cierre programado en Horarios Especiales.{% endif %}
             </p>
             <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="si" required> Sí, estuvo cerrada</label>
-            <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="no" required> No, abrió y faltan datos</label>
+            <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="no" required> No, sí abrió</label>
             {% if row.official_empty %}
               <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="sin_ventas" required> No, abrió y confirmo que no vendió</label>
             {% endif %}
