@@ -13,6 +13,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
+from core.access import _group_names
+from integraciones.sales_read_policy import SALES_GROUP
 from pos_bridge.api.pagination import StandardPagination
 from pos_bridge.api.serializers.products import PointProductSerializer, ProductRecipeSerializer
 from pos_bridge.models import PointProduct
@@ -34,9 +36,12 @@ class ProductsViewSet(ReadOnlyModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="sale-price")
     def sale_price(self, request):
-        from pos_bridge.config import load_point_bridge_settings
+        from pos_bridge.config import load_point_bridge_settings, maya_point_credentials
         from pos_bridge.services.catalog_recipe_execution import DEADLINE, remaining_seconds
-        from pos_bridge.services.point_account_session_lock import point_account_session_lock
+        from pos_bridge.services.point_account_session_lock import (
+            MAYA_POINT_ACCOUNT_SESSION_LOCK_ID,
+            point_account_session_lock,
+        )
         from pos_bridge.services.point_http_client import PointHttpSessionClient
         from pos_bridge.utils.exceptions import AuthenticationError, ConfigurationError, ExtractionError
 
@@ -63,11 +68,14 @@ class ProductsViewSet(ReadOnlyModelViewSet):
         token = DEADLINE.set(min(deadline, outer_deadline) if outer_deadline is not None else deadline)
         try:
             remaining_seconds()
-            with point_account_session_lock(wait=True) as acquired:
+            config = load_point_bridge_settings()
+            dedicated = maya_point_credentials(config) if SALES_GROUP in _group_names(request.user) else None
+            lock_options = {"lock_id": MAYA_POINT_ACCOUNT_SESSION_LOCK_ID} if dedicated else {}
+            with point_account_session_lock(wait=True, **lock_options) as acquired:
                 if not acquired:
                     return Response(payload, status=status.HTTP_503_SERVICE_UNAVAILABLE)
                 remaining_seconds()
-                with PointHttpSessionClient(load_point_bridge_settings()) as client:
+                with PointHttpSessionClient(dedicated or config) as client:
                     client.login()
                     if product is None:
                         from pos_bridge.services.customer_catalog import customer_products
@@ -122,10 +130,13 @@ class ProductsViewSet(ReadOnlyModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="customer-catalog")
     def customer_catalog(self, request):
-        from pos_bridge.config import load_point_bridge_settings
+        from pos_bridge.config import load_point_bridge_settings, maya_point_credentials
         from pos_bridge.services.catalog_recipe_execution import DEADLINE, remaining_seconds
         from pos_bridge.services.customer_catalog import customer_products
-        from pos_bridge.services.point_account_session_lock import point_account_session_lock
+        from pos_bridge.services.point_account_session_lock import (
+            MAYA_POINT_ACCOUNT_SESSION_LOCK_ID,
+            point_account_session_lock,
+        )
         from pos_bridge.services.point_http_client import PointHttpSessionClient
         from pos_bridge.utils.exceptions import AuthenticationError, ConfigurationError, ExtractionError
 
@@ -142,11 +153,14 @@ class ProductsViewSet(ReadOnlyModelViewSet):
         token = DEADLINE.set(min(deadline, outer_deadline) if outer_deadline is not None else deadline)
         try:
             remaining_seconds()
-            with point_account_session_lock(wait=True) as acquired:
+            config = load_point_bridge_settings()
+            dedicated = maya_point_credentials(config) if SALES_GROUP in _group_names(request.user) else None
+            lock_options = {"lock_id": MAYA_POINT_ACCOUNT_SESSION_LOCK_ID} if dedicated else {}
+            with point_account_session_lock(wait=True, **lock_options) as acquired:
                 if not acquired:
                     return Response(payload, status=status.HTTP_503_SERVICE_UNAVAILABLE)
                 remaining_seconds()
-                with PointHttpSessionClient(load_point_bridge_settings()) as client:
+                with PointHttpSessionClient(dedicated or config) as client:
                     client.login()
                     rows = client.get_products(text_art=query, activo=True)
                     remaining_seconds()

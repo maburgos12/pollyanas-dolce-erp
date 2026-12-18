@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
+
+from pos_bridge.utils.exceptions import ConfigurationError
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -176,3 +178,20 @@ def load_point_bridge_settings() -> PointBridgeSettings:
         config.sales_sync_source_mode = "OFFICIAL"
     config.ensure_directories()
     return config
+
+
+def maya_point_credentials(config: PointBridgeSettings) -> PointBridgeSettings | None:
+    """Use a separate Point login for the existing Maya read-only principals."""
+    try:
+        payload = json.loads((Path(settings.BASE_DIR) / ".env.point-maya").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ConfigurationError("La credencial Point de Maya no está disponible.") from exc
+
+    username = payload.get("username") if isinstance(payload, dict) else None
+    password = payload.get("password") if isinstance(payload, dict) else None
+    if (not isinstance(username, str) or not username.strip() or not isinstance(password, str)
+            or not password.strip() or username.strip().casefold() == config.username.casefold()):
+        raise ConfigurationError("Maya requiere una cuenta de Point independiente.")
+    return replace(config, username=username.strip(), password=password)

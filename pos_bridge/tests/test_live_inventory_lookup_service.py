@@ -243,6 +243,27 @@ class PointLiveInventoryLookupServiceTests(TestCase):
                 stock_rows=[{"Cantidad": 3}], sucursal=self.sucursal, point_branch=self.point_branch,
             )
 
+    def test_maya_stock_uses_dedicated_settings_and_lock(self):
+        from pos_bridge.services.point_account_session_lock import MAYA_POINT_ACCOUNT_SESSION_LOCK_ID
+
+        self.client.get_stock_products.return_value = [
+            {"PK": 12, "Codigo": "PASTEL-1", "Nombre": "Pastel", "isInsumo": False}
+        ]
+        self.client.get_product_stock.return_value = [
+            {"PK_Sucursal": 2, "Sucursal": "Bamoa", "Cantidad": 2}
+        ]
+        dedicated = Mock()
+        with patch(
+            "pos_bridge.services.live_inventory_lookup_service.maya_point_credentials", return_value=dedicated,
+        ), patch("pos_bridge.services.live_inventory_lookup_service.point_account_session_lock") as lock:
+            lock.return_value.__enter__.return_value = True
+            result = PointLiveInventoryLookupService(client_factory=self.client_factory, maya_account=True).get_stock(
+                product_codes=["PASTEL-1"], sucursal=self.sucursal, point_branch=self.point_branch,
+            )
+        self.assertEqual(result.stock_qty, 2)
+        self.client_factory.assert_called_once_with(dedicated)
+        lock.assert_called_once_with(wait=False, lock_id=MAYA_POINT_ACCOUNT_SESSION_LOCK_ID)
+
     @patch("pos_bridge.services.live_inventory_lookup_service.point_account_session_lock")
     def test_live_lookup_does_not_open_a_session_while_monthly_sync_owns_point(self, session_lock):
         session_lock.return_value.__enter__.return_value = False

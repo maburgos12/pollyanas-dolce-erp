@@ -97,14 +97,14 @@ class PickupAvailabilityService:
     STATUS_UNKNOWN = "UNKNOWN"
     MIN_DATETIME = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
 
-    def __init__(self):
+    def __init__(self, *, maya_account: bool = False):
         configured_freshness = max(int(getattr(settings, "PICKUP_AVAILABILITY_FRESHNESS_MINUTES", 20)), 1)
         realtime_interval_minutes = max(int(os.getenv("POS_BRIDGE_REALTIME_INTERVAL_MINUTES", "0") or "0"), 0)
         self.freshness_minutes = max(configured_freshness, realtime_interval_minutes) if realtime_interval_minutes else configured_freshness
         self.default_buffer_qty = self._decimal(getattr(settings, "PICKUP_STOCK_BUFFER_DEFAULT", "1"))
         self.low_stock_threshold = self._decimal(getattr(settings, "PICKUP_LOW_STOCK_THRESHOLD", "3"))
         self.default_ttl_minutes = max(int(getattr(settings, "PICKUP_RESERVATION_TTL_MINUTES", 15)), 1)
-        self.live_lookup_service = PointLiveInventoryLookupService()
+        self.live_lookup_service = PointLiveInventoryLookupService(maya_account=maya_account)
 
     @staticmethod
     def _decimal(value, default: Decimal = ZERO) -> Decimal:

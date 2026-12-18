@@ -195,6 +195,20 @@ class LiveSalePriceApiTests(APITestCase):
                         self.assert_unknown(self.read(), 503)
         self.get_detail.assert_not_called()
 
+    def test_maya_price_read_can_use_point_while_shared_account_is_locked(self):
+        from django.contrib.auth.models import Group
+        from integraciones.sales_read_policy import SALES_GROUP
+
+        self.user.groups.add(Group.objects.create(name=SALES_GROUP))
+        with self.held_point_lock(), patch(
+            "pos_bridge.config.maya_point_credentials",
+            return_value=SimpleNamespace(base_url="https://point.test", timeout_ms=30000),
+        ):
+            response = self.read()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["amount"], "340.0")
+        self.login.assert_called_once_with()
+
     def test_busy_point_lock_does_not_login(self):
         with patch("pos_bridge.services.point_account_session_lock.point_account_session_lock", unavailable_lock):
             self.assert_unknown(self.read(), 503)
