@@ -2,13 +2,15 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.contrib.auth import get_user_model
+from django.test import RequestFactory, TestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from core.models import Sucursal
 from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtractionLog, PointSyncJob
 from reportes.dashboard_sales_dataset import get_dashboard_sales_dataset
-from reportes.models import CorteOficialDiario
+from reportes.models import ConfirmacionOperacionSucursal, CorteOficialDiario
 
 
 class ClosedSalesTests(TestCase):
@@ -19,7 +21,7 @@ class ClosedSalesTests(TestCase):
         for code in ('MATRIZ', 'COLOSIO'):
             branch = Sucursal.objects.create(codigo=code, nombre=code, activa=True)
             self.branches.append(PointBranch.objects.create(
-                external_id=str(branch.id), name=code, erp_branch=branch,
+                external_id=f"TEST-{code}", name=code, erp_branch=branch,
                 status=PointBranch.STATUS_ACTIVE,
             ))
 
@@ -118,6 +120,87 @@ class ClosedSalesTests(TestCase):
         for branch in self.branches:
             self.official_report(day, branch)
         self.assertEqual(self.cutoff(), day)
+
+    def test_operational_confirmation_recovers_ticket_average_without_creating_point_rows(self):
+        day = self.today - timedelta(days=1)
+        branch = self.branches[1]
+        self.close_day(day, self.branches[:1])
+        PointDailyBranchIndicator.objects.update(total_amount=Decimal("136185.00"), total_tickets=429)
+        self.official_report(day, branch)
+        self.assertIsNone(get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]["avg_ticket"])
+
+        user = get_user_model().objects.create_superuser(username="direccion", password=None)
+        self.client.force_login(user)
+        form = {"action": "confirm_branch_operation", "fecha": day.isoformat(),
+                "sucursal": branch.erp_branch_id, "cerrada": "si"}
+        url = reverse("dashboard") + "?months=9"
+        with patch("core.views.timezone.localdate", return_value=self.today):
+            # Preserve explicit dates used to validate the Point job.
+            with patch("reportes.closed_sales.timezone.localdate", side_effect=lambda value=None: value.date() if value else self.today):
+                first = self.client.post(url, form, HTTP_ACCEPT="application/json")
+                retry = self.client.post(url, form, HTTP_ACCEPT="application/json")
+                conflict = self.client.post(url, {**form, "cerrada": "no"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first.json()["redirect"].endswith("?months=9#dashboard-ticket-confirmacion"))
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(conflict.status_code, 409)
+        receipt = ConfirmacionOperacionSucursal.objects.get()
+        self.assertEqual((receipt.fecha, receipt.sucursal_id, receipt.autor_id), (day, branch.erp_branch_id, user.pk))
+        self.assertTrue(receipt.cerrada)
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertEqual(snapshot["total_amount"], Decimal("136185.00"))
+        self.assertEqual(snapshot["total_tickets"], 429)
+        self.assertEqual(snapshot["avg_ticket"], Decimal("317.45"))
+        self.assertFalse(PointDailyBranchIndicator.objects.filter(branch=branch).exists())
+
+    def test_confirmed_closure_cannot_replace_missing_report_or_report_with_sales(self):
+        day = self.today - timedelta(days=1)
+        branch = self.branches[1]
+        self.close_day(day, self.branches[:1])
+        user = get_user_model().objects.create_superuser(username="direccion", password=None)
+        ConfirmacionOperacionSucursal.objects.create(fecha=day, sucursal=branch.erp_branch, cerrada=True, autor=user)
+        self.assertIsNone(self.cutoff())
+        self.official_report(day, branch)
+        self.assertTrue(get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]["tickets_available"])
+        from reportes.models import FactVentaDiaria
+        FactVentaDiaria.objects.create(
+            fecha=day, sucursal=branch.erp_branch, producto_clave="TEST", cantidad=1, venta_total=Decimal("45"),
+            source_kind=FactVentaDiaria.SOURCE_AUTHORITATIVE,
+        )
+        self.assertIsNone(get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]["avg_ticket"])
+
+    def test_pending_questions_show_branch_and_date_without_inventing_a_zero(self):
+        from django.template.loader import render_to_string
+        from reportes.branch_operation_confirmation import branch_operation_questions
+
+        day = self.today - timedelta(days=1)
+        self.close_day(day, self.branches[:1])
+        rows = branch_operation_questions(today=self.today, visible_cutoff=None)
+        self.assertEqual([(row["branch_id"], row["date"], row["official_empty"]) for row in rows],
+                         [(self.branches[1].erp_branch_id, day, False)])
+        html = render_to_string("core/partials/dashboard_cut_tickets.html", {
+            "branch_operation_questions": rows, "cut_return_url": reverse("dashboard"),
+        }, request=RequestFactory().get(reverse("dashboard")))
+        self.assertIn("COLOSIO · 06/09/2026. ¿Estuvo cerrada todo el día?", html)
+        self.assertNotIn('value="sin_ventas"', html)
+        self.assertNotIn("MATRIZ", html)
+
+    def test_scheduled_closure_and_official_empty_report_restore_ticket_average(self):
+        from horarios_especiales.models import HorarioEspecialDetalle, SolicitudHorarioEspecial
+
+        day = self.today - timedelta(days=1)
+        branch = self.branches[1]
+        self.close_day(day, self.branches[:1])
+        self.official_report(day, branch)
+        schedule = SolicitudHorarioEspecial.objects.create(
+            status=SolicitudHorarioEspecial.STATUS_APROBADO, approved_at=timezone.now(),
+        )
+        HorarioEspecialDetalle.objects.create(
+            request=schedule, sucursal=branch.erp_branch, target_date=day, closed_all_day=True,
+        )
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertEqual(snapshot["avg_ticket"], Decimal("100.00"))
+        self.assertFalse(snapshot["month_tickets_available"])
 
     def test_failed_undownloaded_or_intraday_official_report_cannot_close_day(self):
         day = date(2026, 9, 6)

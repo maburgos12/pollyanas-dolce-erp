@@ -1,5 +1,5 @@
 {% load humanize %}
-    <article data-cut-fragment="tickets" class="home-exec-card home-exec-kpi is-hero">
+    <article id="dashboard-ticket-confirmacion" tabindex="-1" data-cut-fragment="tickets" class="home-exec-card home-exec-kpi is-hero">
       <div class="home-exec-kpi-value {% if not daily_sales_snapshot.tickets_available %}is-warning{% endif %}">
         {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% else %}N/D{% endif %}
       </div>
@@ -7,8 +7,33 @@
       <div class="home-exec-note">
         {% if daily_sales_snapshot.tickets_available %}
           {{ daily_sales_snapshot.total_tickets|intcomma }} tickets confirmados
+        {% elif daily_sales_snapshot.date and daily_sales_snapshot.tickets_complete %}
+          El corte se cerró con 0 tickets
         {% else %}
           Point no entregó tickets válidos para el corte visible
         {% endif %}
       </div>
+      {% for row in branch_operation_questions %}
+        <form method="post" action="{{ cut_return_url|default:request.get_full_path }}"
+              aria-labelledby="operacion-{{ row.branch_id }}-{{ row.date|date:'Ymd' }}" data-async-action>
+          {% csrf_token %}
+          <input type="hidden" name="action" value="confirm_branch_operation">
+          <input type="hidden" name="sucursal" value="{{ row.branch_id }}">
+          <input type="hidden" name="fecha" value="{{ row.date|date:'Y-m-d' }}">
+          <fieldset class="home-exec-operation">
+            <legend id="operacion-{{ row.branch_id }}-{{ row.date|date:'Ymd' }}">{{ row.branch_name }} · {{ row.date|date:"d/m/Y" }}. ¿Estuvo cerrada todo el día?</legend>
+            <p class="home-exec-note">
+              {% if row.official_empty %}El reporte de Point de ese día llegó sin ventas.
+              {% else %}Point aún no tiene datos para esta sucursal.{% endif %}
+              {% if row.scheduled_closed %}Había un cierre programado en Horarios Especiales.{% endif %}
+            </p>
+            <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="si" required> Sí, estuvo cerrada</label>
+            <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="no" required> No, abrió y faltan datos</label>
+            {% if row.official_empty %}
+              <label class="home-exec-operation-choice"><input type="radio" name="cerrada" value="sin_ventas" required> No, abrió y confirmo que no vendió</label>
+            {% endif %}
+            <button class="btn btn-secondary btn-sm" type="submit" data-pending-label="Guardando…">Guardar respuesta</button>
+          </fieldset>
+        </form>
+      {% endfor %}
     </article>

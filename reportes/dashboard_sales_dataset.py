@@ -9,7 +9,13 @@ from django.db import connection
 from django.utils import timezone
 
 from core.cache_versions import get_or_set_versioned_cache
-from reportes.closed_sales import CLOSED_SALES_VERSION, closed_indicator_evidence, latest_closed_sales_date, required_sales_branches
+from reportes.branch_operation_confirmation import verified_zero_ticket_branches
+from reportes.closed_sales import (
+    CLOSED_SALES_VERSION,
+    closed_indicator_evidence,
+    latest_closed_sales_date,
+    required_sales_branches,
+)
 from ventas.services.sales_canonical_source import (
     SALES_CANONICAL_CACHE_GENERATION,
     canonical_point_previous_dates,
@@ -448,14 +454,33 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     current_month_row = next((row for row in monthly_rows if row["periodo"] == current_month_key), None)
     current_month_amount = current_month_row["value"] if current_month_row else raw["month_amount"]
 
-    required = required_sales_branches(raw["latest_date"]) if raw["latest_date"] else []
-    ticket_branch_ids = set(closed_indicator_evidence().filter(indicator_date=raw["latest_date"])
-        .values_list("branch__erp_branch_id", flat=True)) if raw["latest_date"] else set()
-    missing_tickets = [row["branch_name"] for row in required if row["branch_id"] not in ticket_branch_ids]
+    day = raw["latest_date"]
+    required = required_sales_branches(day) if day else []
+    required_ids = {row["branch_id"] for row in required}
+    ticket_indicators = list(closed_indicator_evidence().filter(
+        indicator_date=day, branch__erp_branch_id__in=required_ids,
+    ).values_list("branch__erp_branch_id", "total_amount", "total_tickets"))
+    ticket_branch_ids = {branch_id for branch_id, _, _ in ticket_indicators}
+    unresolved_ids = required_ids - ticket_branch_ids
+    confirmed_zero_ids = verified_zero_ticket_branches(
+        day, [row for row in required if row["branch_id"] in unresolved_ids],
+    )
+    missing_tickets = [
+        row["branch_name"] for row in required if row["branch_id"] in unresolved_ids - confirmed_zero_ids
+    ]
     tickets_complete = not missing_tickets or raw["cut_tickets"] > 0
-    official_cut = not tickets_complete and CorteOficialDiario.objects.filter(corte_date=raw["latest_date"]).exists()
+    official_cut = CorteOficialDiario.objects.filter(corte_date=day).exists() if day and (
+        not tickets_complete or confirmed_zero_ids
+    ) else False
     total_amount = raw["cut_amount"] if raw["cut_amount"] > 0 and (tickets_complete or official_cut) else raw["raw_day_amount"]
     total_tickets = raw["cut_tickets"] if raw["cut_tickets"] > 0 else raw["raw_day_tickets"]
+    ticket_amount = total_amount
+    if confirmed_zero_ids and not raw["cut_tickets"]:
+        # Both sides of the average cover the same branches with post-close evidence.
+        total_tickets = sum(tickets for _, _, tickets in ticket_indicators)
+        ticket_amount = sum((amount for _, amount, _ in ticket_indicators), Decimal("0"))
+        if not official_cut and not raw["raw_day_amount"]:
+            total_amount = ticket_amount
     comparison_label = "Base inicial"
     comparison_tone = "warning"
     comparison_detail = "Aún no hay un corte previo comparable."
@@ -499,7 +524,7 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     ]
 
     tickets_available = total_tickets > 0 and tickets_complete
-    month_tickets_available = raw["month_tickets"] > 0 and tickets_complete
+    month_tickets_available = raw["month_tickets"] > 0 and (not unresolved_ids or raw["cut_tickets"] > 0)
     return {
         "latest_date": raw["latest_date"],
         "prev_date": raw["prev_date"],
@@ -524,7 +549,7 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
             "missing_ticket_branches": missing_tickets,
             "branch_count": raw["branch_count"],
             "recipe_count": raw["recipe_count"],
-            "avg_ticket": (total_amount / Decimal(total_tickets)).quantize(Decimal("0.01")) if tickets_available else None,
+            "avg_ticket": (ticket_amount / Decimal(total_tickets)).quantize(Decimal("0.01")) if tickets_available else None,
             "avg_branch_amount": (total_amount / Decimal(raw["branch_count"])) if raw["branch_count"] else Decimal("0"),
             "month_amount": current_month_amount,
             "month_units": raw["month_units"],

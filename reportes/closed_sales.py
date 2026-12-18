@@ -9,9 +9,10 @@ from django.utils import timezone
 
 from core.models import Sucursal
 from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtractionLog, PointSyncJob
-from ventas.services.sales_read_service import get_daily_sales_bulk
+from reportes.models import FactVentaDiaria
+from ventas.services.sales_read_service import get_daily_sales_bulk, point_sales_with_historical_branch_identity
 
-CLOSED_SALES_VERSION = 'closed-sales-v8-branch-preparation'
+CLOSED_SALES_VERSION = 'closed-sales-v9-verified-zero-tickets'
 MONTHS = ('', 'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic')
 
 
@@ -75,6 +76,26 @@ def official_backfill_evidence(days: list[date], expected_branch_ids: set[int], 
                     continue
             evidence.add((sale_date, branch_id))
     return evidence
+
+
+def branch_days_without_point_activity(days, branch_ids):
+    """Return official empty days and days still eligible for an operational answer."""
+    if not days or not branch_ids:
+        return set(), set()
+    empty = official_backfill_evidence(days, branch_ids, closed_only=True, empty_only=True)
+    reported = official_backfill_evidence(days, branch_ids, closed_only=True)
+    activity = set(PointDailyBranchIndicator.objects.filter(
+        indicator_date__in=days, branch__erp_branch_id__in=branch_ids,
+    ).exclude(total_amount=0, total_tickets=0).values_list('indicator_date', 'branch__erp_branch_id'))
+    point_rows = point_sales_with_historical_branch_identity(start_date=min(days), end_date=max(days))
+    activity.update(point_rows.filter(
+        sale_date__in=days, sucursal_historica_id__in=branch_ids,
+    ).exclude(total_amount=0, quantity=0, tickets=0).values_list('sale_date', 'sucursal_historica_id'))
+    activity.update(FactVentaDiaria.objects.filter(
+        fecha__in=days, sucursal_id__in=branch_ids,
+    ).exclude(venta_total=0, cantidad=0).values_list('fecha', 'sucursal_id'))
+    blocked = activity | (reported - empty)
+    return empty - blocked, {(day, branch_id) for day in days for branch_id in branch_ids} - blocked
 
 
 def latest_closed_sales_date(*, today: date | None = None) -> date | None:

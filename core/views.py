@@ -12,7 +12,7 @@ from django.db import OperationalError, ProgrammingError
 from django.db.models import Count, Q
 from django.db.models import Sum
 from django.core.paginator import Paginator
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpRequest, HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, render, redirect
 from django.contrib import messages
@@ -149,7 +149,7 @@ def _dashboard_cached_value(
     parts: tuple[object, ...] = (),
 ):
     return get_or_set_versioned_cache(
-        key_parts=("erp", "dashboard", "closed-sales-v2-network-total", section, *parts),
+        key_parts=("erp", "dashboard", "closed-sales-v3-verified-zero-tickets", section, *parts),
         scopes=("dashboard",),
         builder=builder,
         runtime_cache=runtime_cache,
@@ -2795,6 +2795,70 @@ def home_redirect(request: HttpRequest) -> HttpResponse:
     return redirect("login")
 
 
+def _can_confirm_branch_operation(user):
+    from rrhh.services_permisos import can_authorize_direccion
+
+    return user.is_active and can_view_reportes(user) and can_authorize_direccion(user)
+
+
+def _dashboard_operation_questions(user, snapshot):
+    from reportes.branch_operation_confirmation import branch_operation_questions
+
+    if not _can_confirm_branch_operation(user):
+        return []
+    return branch_operation_questions(
+        today=timezone.localdate(), visible_cutoff=(snapshot or {}).get("date"),
+    )
+
+
+def _post_dashboard_branch_operation(request):
+    from reportes.branch_operation_confirmation import confirm_branch_operation
+
+    async_action = "application/json" in request.headers.get("Accept", "")
+    query = request.GET.copy()
+    for key in ("cut_refresh", "source", "dashboard_loading"):
+        query.pop(key, None)
+    target = reverse("dashboard") + ("?" + query.urlencode() if query else "") + "#dashboard-ticket-confirmacion"
+
+    status = 200
+    if not _can_confirm_branch_operation(request.user):
+        status, message = 403, "Se requiere acceso de Dirección General para confirmar la operación."
+    else:
+        try:
+            branch_id = int(request.POST.get("sucursal", ""))
+            if not 0 < branch_id <= 2**63 - 1:
+                raise ValueError
+            day = date.fromisoformat(request.POST.get("fecha", ""))
+            answer = request.POST.get("cerrada")
+            if answer not in ("si", "no", "sin_ventas"):
+                raise ValueError
+        except ValueError:
+            status, message = 400, "Selecciona si la sucursal estuvo cerrada todo el día."
+        else:
+            try:
+                confirm_branch_operation(
+                    today=timezone.localdate(), day=day, branch_id=branch_id, closed=answer == "si",
+                    confirmed_zero=answer == "sin_ventas", actor=request.user,
+                )
+                message = {
+                    "si": "Cierre de sucursal confirmado.",
+                    "no": "Operación confirmada. Ticket de Point pendiente.",
+                    "sin_ventas": "Operación sin ventas confirmada.",
+                }[answer]
+            except ValidationError as error:
+                status, message = 409, error.messages[0]
+
+    if async_action:
+        payload = {"ok": status == 200, "toast": {"type": "success" if status == 200 else "error", "message": message}}
+        if status == 200:
+            payload.update(redirect=target, reload=True)
+        return JsonResponse(payload, status=status)
+    if status == 403:
+        return HttpResponseForbidden(message)
+    messages.add_message(request, messages.SUCCESS if status == 200 else messages.ERROR, message)
+    return redirect(target)
+
+
 @never_cache
 def dashboard(request: HttpRequest) -> HttpResponse:
     if not request.user.is_authenticated:
@@ -2803,6 +2867,9 @@ def dashboard(request: HttpRequest) -> HttpResponse:
         return _redirect_capture_module()
     if not _can_open_dashboard(request.user):
         return redirect("seguimiento:mi_seguimiento")
+
+    if request.method == "POST" and request.POST.get("action") == "confirm_branch_operation":
+        return _post_dashboard_branch_operation(request)
 
     if request.GET.get("source") == "pwa":
         target = mobile_resume_target(request)
@@ -2830,6 +2897,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
         cut_return_url = request.path + ("?" + return_query.urlencode() if return_query else "")
         context = {"cut_return_url": cut_return_url, "daily_sales_snapshot": snapshot, "sales_refresh_status": status,
                    "can_manage_orquestacion": True, "cut_refreshed": status.get("last_status") == "OK"}
+        context["branch_operation_questions"] = _dashboard_operation_questions(request.user, snapshot)
         html = "".join(render_to_string(f"core/partials/dashboard_cut_{part}.html", context, request=request)
                        for part in ("status", "sales", "tickets"))
         tone = "error" if status.get("last_status") == "ERROR" else "warning" if status.get("is_cut_delayed") else "info"
@@ -2944,6 +3012,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
             materialized_ctx = _dashboard_materialized_executive_context(request.GET.get("months"))
             if materialized_ctx:
                 ctx.update(materialized_ctx)
+                ctx["branch_operation_questions"] = _dashboard_operation_questions(u, ctx["daily_sales_snapshot"])
                 return render(request, "core/dashboard_executive.html", ctx)
         except Exception:
             logger.exception("Dashboard full materialized read failed")
@@ -4171,6 +4240,8 @@ def dashboard(request: HttpRequest) -> HttpResponse:
         logger.exception("Dashboard cockpit summary failed")
 
     template_name = "core/dashboard_executive.html" if ctx.get("dashboard_exec_ready") else "core/dashboard.html"
+    if template_name == "core/dashboard_executive.html":
+        ctx["branch_operation_questions"] = _dashboard_operation_questions(u, ctx.get("daily_sales_snapshot"))
     return render(request, template_name, ctx)
 
 
