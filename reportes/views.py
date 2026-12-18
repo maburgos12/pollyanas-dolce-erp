@@ -6489,7 +6489,7 @@ def bi(request: HttpRequest) -> HttpResponse:
             runtime_cache=bi_runtime_cache,
             section="daily-sales-snapshot",
             builder=lambda: _bi_daily_sales_snapshot(daily_only=True),
-            parts=(timezone.localdate().isoformat(),),
+            parts=(timezone.localdate().isoformat(), closed_sales.CLOSED_SALES_VERSION),
         ),
         "branch_weekday_rows": _bi_cached_value(
             runtime_cache=bi_runtime_cache,

@@ -12,7 +12,7 @@ from pos_bridge.models import PointBranch, PointDailyBranchIndicator, PointExtra
 from reportes.models import FactVentaDiaria
 from ventas.services.sales_read_service import get_daily_sales_bulk, point_sales_with_historical_branch_identity
 
-CLOSED_SALES_VERSION = 'closed-sales-v9-verified-zero-tickets'
+CLOSED_SALES_VERSION = 'closed-sales-v10-point-zero-coverage'
 MONTHS = ('', 'ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic')
 
 

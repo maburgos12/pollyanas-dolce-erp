@@ -9,9 +9,9 @@ from django.db import connection
 from django.utils import timezone
 
 from core.cache_versions import get_or_set_versioned_cache
-from reportes.branch_operation_confirmation import verified_zero_ticket_branches
 from reportes.closed_sales import (
     CLOSED_SALES_VERSION,
+    branch_days_without_point_activity,
     closed_indicator_evidence,
     latest_closed_sales_date,
     required_sales_branches,
@@ -462,9 +462,9 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     ).values_list("branch__erp_branch_id", "total_amount", "total_tickets"))
     ticket_branch_ids = {branch_id for branch_id, _, _ in ticket_indicators}
     unresolved_ids = required_ids - ticket_branch_ids
-    confirmed_zero_ids = verified_zero_ticket_branches(
-        day, [row for row in required if row["branch_id"] in unresolved_ids],
-    )
+    # An official empty post-close report covers the branch with zero sales and tickets.
+    official_empty, _ = branch_days_without_point_activity([day], unresolved_ids)
+    confirmed_zero_ids = {branch_id for _, branch_id in official_empty}
     missing_tickets = [
         row["branch_name"] for row in required if row["branch_id"] in unresolved_ids - confirmed_zero_ids
     ]
@@ -524,6 +524,7 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
     ]
 
     tickets_available = total_tickets > 0 and tickets_complete
+    zero_ticket_cut = bool(day and tickets_complete and total_tickets == 0 and total_amount == 0)
     month_tickets_available = raw["month_tickets"] > 0 and (not unresolved_ids or raw["cut_tickets"] > 0)
     return {
         "latest_date": raw["latest_date"],
@@ -545,6 +546,7 @@ def _build_dashboard_sales_dataset(*, today: date, months: int) -> dict[str, obj
             "total_tickets": total_tickets if tickets_complete else None,
             "raw_total_tickets": raw["raw_day_tickets"],
             "tickets_available": tickets_available,
+            "zero_ticket_cut": zero_ticket_cut,
             "tickets_complete": tickets_complete,
             "missing_ticket_branches": missing_tickets,
             "branch_count": raw["branch_count"],

@@ -4,7 +4,6 @@ from datetime import timedelta
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from core.cache_versions import bump_cache_scopes
 from horarios_especiales.services.effective_hours import read_effective_hours
 from reportes.closed_sales import (
     branch_days_without_point_activity,
@@ -50,24 +49,6 @@ def _has_scheduled_closure(branch, day):
     )
 
 
-def verified_zero_ticket_branches(day, required):
-    if not required:
-        return set()
-    branch_ids = {branch["branch_id"] for branch in required}
-    empty, _ = branch_days_without_point_activity([day], branch_ids)
-    zero_candidates = {branch_id for _, branch_id in empty}
-    resolutions = {
-        branch_id: closed or zero for branch_id, closed, zero in ConfirmacionOperacionSucursal.objects.filter(
-            fecha=day, sucursal_id__in=zero_candidates,
-        ).values_list("sucursal_id", "cerrada", "sin_ventas_confirmado")
-    }
-    return {
-        branch_id for branch in required
-        if (branch_id := branch["branch_id"]) in zero_candidates
-        and (resolutions[branch_id] if branch_id in resolutions else _has_scheduled_closure(branch, day))
-    }
-
-
 def branch_operation_questions(*, today, visible_cutoff):
     rows = pending_branch_operation(today=today, visible_cutoff=visible_cutoff)
     for row in rows:
@@ -95,4 +76,3 @@ def confirm_branch_operation(*, today, day, branch_id, closed, confirmed_zero, a
         )
     if (existing.cerrada, existing.sin_ventas_confirmado) != (closed, confirmed_zero):
         raise ValidationError("Ya existe una respuesta diferente para esa sucursal y fecha.")
-    transaction.on_commit(lambda: bump_cache_scopes("ventas", "dashboard"))

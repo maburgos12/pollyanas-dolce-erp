@@ -66,21 +66,21 @@ class ClosedSalesTests(TestCase):
         self.close_day(date(2026, 9, 6), self.branches[:1])
         self.assertEqual(self.cutoff(), date(2026, 9, 5))
 
-    def official_report(self, day, branch, *, status=PointSyncJob.STATUS_SUCCESS, downloaded=1, started_day=None):
+    def official_report(self, day, branch, *, status=PointSyncJob.STATUS_SUCCESS, downloaded=1, started_day=None, rows_imported=0):
         start = timezone.make_aware(datetime.combine(started_day or day + timedelta(days=1), datetime.min.time()))
         job = PointSyncJob.objects.create(job_type=PointSyncJob.JOB_TYPE_SALES,
             status=status, started_at=start, finished_at=start + timedelta(minutes=1))
         PointExtractionLog.objects.create(sync_job=job, level=PointExtractionLog.LEVEL_INFO,
             message=f'Backfill oficial {branch.external_id} {day.isoformat()}', context={
                 'branch_external_id': branch.external_id, 'sale_date': day.isoformat(),
-                'rows_imported': 0, 'reports_downloaded': downloaded,
+                'rows_imported': rows_imported, 'reports_downloaded': downloaded,
             })
         return job
 
-    def test_official_report_without_indicator_can_accredit_sales_but_not_tickets(self):
+    def test_official_report_with_sales_without_indicator_keeps_tickets_pending(self):
         day = date(2026, 9, 6)
         self.close_day(day, self.branches[:1])
-        self.official_report(day, self.branches[1])
+        self.official_report(day, self.branches[1], rows_imported=1)
         self.assertEqual(self.cutoff(), day)
         snapshot = get_dashboard_sales_dataset(today=self.today, months=1)['daily_sales_snapshot']
         self.assertFalse(snapshot['tickets_available'])
@@ -115,19 +115,32 @@ class ClosedSalesTests(TestCase):
         self.assertEqual(snapshot['total_amount'], Decimal('250'))
         self.assertIsNone(snapshot['total_tickets'])
 
-    def test_official_evidence_alone_can_close_a_reported_day(self):
+    def test_empty_official_reports_close_the_day_as_zero_without_showing_nd(self):
         day = date(2026, 9, 6)
         for branch in self.branches:
             self.official_report(day, branch)
         self.assertEqual(self.cutoff(), day)
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertEqual(snapshot["total_amount"], Decimal("0.00"))
+        self.assertEqual(snapshot["total_tickets"], 0)
+        self.assertTrue(snapshot["zero_ticket_cut"])
+        self.assertIsNone(snapshot["avg_ticket"])
+        from django.template.loader import render_to_string
+        html = render_to_string("core/partials/dashboard_cut_tickets.html", {"daily_sales_snapshot": snapshot})
+        self.assertIn("Sin tickets", html)
+        self.assertNotIn("N/D", html)
 
-    def test_operational_confirmation_recovers_ticket_average_without_creating_point_rows(self):
+    def test_official_zero_recovers_ticket_average_before_operational_confirmation(self):
         day = self.today - timedelta(days=1)
         branch = self.branches[1]
         self.close_day(day, self.branches[:1])
         PointDailyBranchIndicator.objects.update(total_amount=Decimal("136185.00"), total_tickets=429)
         self.official_report(day, branch)
-        self.assertIsNone(get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]["avg_ticket"])
+        snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
+        self.assertEqual(snapshot["avg_ticket"], Decimal("317.45"))
+        self.assertEqual(snapshot["total_tickets"], 429)
+        self.assertEqual(snapshot["missing_ticket_branches"], [])
+        self.assertFalse(ConfirmacionOperacionSucursal.objects.exists())
 
         user = get_user_model().objects.create_superuser(username="direccion", password=None)
         self.client.force_login(user)
@@ -185,7 +198,7 @@ class ClosedSalesTests(TestCase):
         self.assertNotIn('value="sin_ventas"', html)
         self.assertNotIn("MATRIZ", html)
 
-    def test_scheduled_closure_and_official_empty_report_restore_ticket_average(self):
+    def test_scheduled_closure_is_shown_for_operational_confirmation(self):
         from horarios_especiales.models import HorarioEspecialDetalle, SolicitudHorarioEspecial
 
         day = self.today - timedelta(days=1)
@@ -201,6 +214,11 @@ class ClosedSalesTests(TestCase):
         snapshot = get_dashboard_sales_dataset(today=self.today, daily_only=True)["daily_sales_snapshot"]
         self.assertEqual(snapshot["avg_ticket"], Decimal("100.00"))
         self.assertFalse(snapshot["month_tickets_available"])
+
+        from reportes.branch_operation_confirmation import branch_operation_questions
+        rows = branch_operation_questions(today=self.today, visible_cutoff=day)
+        self.assertEqual([(row["branch_id"], row["scheduled_closed"]) for row in rows],
+                         [(branch.erp_branch_id, True)])
 
     def test_failed_undownloaded_or_intraday_official_report_cannot_close_day(self):
         day = date(2026, 9, 6)

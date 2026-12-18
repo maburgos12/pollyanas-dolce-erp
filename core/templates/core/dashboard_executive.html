@@ -22,7 +22,7 @@
     <div class="home-exec-hero-side">
       <div class="home-exec-pills">
         <span class="home-exec-pill">Corte {{ daily_sales_snapshot.date_label|default:"Sin corte" }}</span>
-        <span class="home-exec-pill">Ticket {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% else %}N/D{% endif %}</span>
+        <span class="home-exec-pill">Ticket {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% elif daily_sales_snapshot.zero_ticket_cut %}sin ventas{% else %}N/D{% endif %}</span>
         <span class="home-exec-pill">{{ forecast_panel.target_week_label }}</span>
       </div>
       <div class="home-exec-actions">

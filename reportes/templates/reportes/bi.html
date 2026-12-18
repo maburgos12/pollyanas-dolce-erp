@@ -135,13 +135,15 @@
       <div class="bi-kpi-note">{{ daily_sales_snapshot.total_units|floatformat:0|intcomma }} piezas · {{ daily_sales_snapshot.present_required_branch_count|intcomma }}/{{ daily_sales_snapshot.required_branch_count|intcomma }} sucursales obligatorias · {{ daily_sales_snapshot.source_label }}</div>
     </article>
     <article class="bi-kpi-card">
-      <div class="bi-kpi-value {% if not daily_sales_snapshot.tickets_available %}warning{% endif %}">
-        {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% else %}N/D{% endif %}
+      <div class="bi-kpi-value {% if not daily_sales_snapshot.tickets_available and not daily_sales_snapshot.zero_ticket_cut %}warning{% endif %}">
+        {% if daily_sales_snapshot.tickets_available %}${{ daily_sales_snapshot.avg_ticket|floatformat:2|intcomma }}{% elif daily_sales_snapshot.zero_ticket_cut %}Sin tickets{% else %}N/D{% endif %}
       </div>
       <div class="bi-kpi-label">Ticket promedio</div>
       <div class="bi-kpi-note">
         {% if daily_sales_snapshot.tickets_available %}
           {{ daily_sales_snapshot.total_tickets|default_if_none:"N/D"|intcomma }} tickets confirmados
+        {% elif daily_sales_snapshot.zero_ticket_cut %}
+          El corte se cerró con 0 tickets
         {% else %}
           Point no trajo tickets válidos en este corte
         {% endif %}

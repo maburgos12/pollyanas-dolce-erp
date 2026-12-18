@@ -87,6 +87,7 @@ from reportes.dashboard_full_dataset import (
     get_materialized_dashboard_full_payload,
     normalize_dashboard_months_window,
 )
+from reportes.closed_sales import CLOSED_SALES_VERSION
 from reportes.dashboard_sales_dataset import get_dashboard_sales_dataset
 from reportes.executive_panels import build_executive_bi_panels, _partial_month_amount_quantity
 from reportes.views import _sales_refresh_status
@@ -2842,7 +2843,7 @@ def _post_dashboard_branch_operation(request):
                 )
                 message = {
                     "si": "Cierre de sucursal confirmado.",
-                    "no": "Operación confirmada. Ticket de Point pendiente.",
+                    "no": "Apertura de sucursal confirmada.",
                     "sin_ventas": "Operación sin ventas confirmada.",
                 }[answer]
             except ValidationError as error:
@@ -3307,7 +3308,7 @@ def dashboard(request: HttpRequest) -> HttpResponse:
             runtime_cache=dashboard_runtime_cache,
             section="daily-sales-snapshot",
             builder=_build_dashboard_daily_sales_snapshot,
-            parts=(today_key,),
+            parts=(today_key, CLOSED_SALES_VERSION),
         )
         visible_cut_date = (ctx.get("daily_sales_snapshot") or {}).get("date")
         ctx["sales_refresh_status"] = _dashboard_cached_value(
