@@ -549,6 +549,39 @@ class PublicApiTests(APITestCase):
         self.assertEqual(response.data["point_product_code"], "POINT-SOURCE-CODE")
         self.assertEqual(response.data["point_product_name"], "Point source product")
 
+    def test_maya_can_read_only_the_verified_pay_ingredients(self):
+        url = reverse("api_public_pickup_availability")
+        query = {"ingredient_code": "017", "branch_code": "MATRIZ"}
+        response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.public_client.capabilities = [PublicApiClient.CAPABILITY_SALES_READ_ONLY]
+        self.public_client.save(update_fields=["capabilities"])
+        response = self.client.get(url, {**query, "ingredient_code": "999"}, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        result = PointLiveInventoryResult(
+            product_code="017", product_name="Fresa Fresca", point_product_id="17",
+            point_branch_id="", point_branch_name="", stock_qty=Decimal("1285.09"),
+            captured_at=timezone.now(), raw_payload={"Unidad": "KG", "Costo": 152.64},
+        )
+        path = "pos_bridge.services.live_inventory_lookup_service.PointLiveInventoryLookupService.get_stock"
+        with patch(path, return_value=result) as lookup:
+            response = self.client.get(url, query, **self._auth_headers())
+        lookup.assert_called_once_with(
+            product_codes=["017"], sucursal=self.sucursal, point_branch=self.point_branch, maya_ingredient=True,
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["point_ingredient_code"], "017")
+        self.assertEqual(response.data["quantity"], "1285.09")
+        self.assertEqual(response.data["unit"], "KG")
+        self.assertNotIn("Costo", response.data)
+
+        with patch(path, side_effect=PointLiveInventoryLookupError("Point timeout")):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn("quantity", response.data)
+
     @override_settings(
         SECURE_SSL_REDIRECT=False,
         PICKUP_AVAILABILITY_FRESHNESS_MINUTES=1,

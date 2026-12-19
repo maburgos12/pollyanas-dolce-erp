@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from decimal import Decimal
 
 from django.conf import settings
@@ -396,6 +397,53 @@ class PublicPedidosCreateView(APIView):
 class PublicPickupAvailabilityView(APIView):
     permission_classes = [AllowAny]
 
+    def _ingredient_stock(self, request, client, *, code, branch_code):
+        from pos_bridge.services.catalog_recipe_execution import DEADLINE
+        from pos_bridge.services.live_inventory_lookup_service import (
+            PointLiveInventoryLookupError,
+            PointLiveInventoryLookupService,
+        )
+
+        def reply(payload, status_code):
+            _log_access(client, request, status_code)
+            return Response(payload, status=status_code)
+
+        if not client.has_capability(PublicApiClient.CAPABILITY_SALES_READ_ONLY):
+            return reply({"code": "forbidden"}, status.HTTP_403_FORBIDDEN)
+        if code not in {"017", "026"} or not branch_code or len(branch_code) > 120:
+            return reply({"code": "invalid_ingredient_lookup"}, status.HTTP_400_BAD_REQUEST)
+
+        timeout = {"code": "point_ingredient_unconfirmed"}
+        token = DEADLINE.set(time.monotonic() + 6)
+        try:
+            location = resolve_sucursal(branch_code)
+            if location.point_branch is None:
+                return reply(timeout, status.HTTP_503_SERVICE_UNAVAILABLE)
+            result = PointLiveInventoryLookupService(maya_account=True).get_stock(
+                product_codes=[code], sucursal=location.sucursal,
+                point_branch=location.point_branch, maya_ingredient=True,
+            )
+        except SucursalResolutionError as exc:
+            return reply({"code": exc.code}, status.HTTP_400_BAD_REQUEST)
+        except (DatabaseError, PointLiveInventoryLookupError, OSError, TimeoutError):
+            return reply(timeout, status.HTTP_503_SERVICE_UNAVAILABLE)
+        finally:
+            DEADLINE.reset(token)
+
+        unit = str(result.raw_payload.get("Unidad") or "").strip().upper() if result else ""
+        if not result or result.product_code != code or not result.stock_qty.is_finite() or unit != "KG":
+            return reply(timeout, status.HTTP_503_SERVICE_UNAVAILABLE)
+        return reply({
+            "point_ingredient_code": result.product_code,
+            "ingredient_name": result.product_name,
+            "branch_code": location.sucursal.codigo,
+            "branch_name": location.sucursal.nombre,
+            "quantity": str(result.stock_qty),
+            "unit": unit,
+            "source": "ERP_POS_BRIDGE_LIVE_POINT",
+            "checked_at": result.captured_at.isoformat(),
+        }, status.HTTP_200_OK)
+
     def get(self, request):
         client, error = _auth_public_client(request)
         if error:
@@ -403,6 +451,10 @@ class PublicPickupAvailabilityView(APIView):
 
         product_code = (request.query_params.get("product_code") or "").strip()
         branch_code = (request.query_params.get("branch_code") or "").strip()
+        if "ingredient_code" in request.query_params:
+            return self._ingredient_stock(
+                request, client, code=request.query_params["ingredient_code"].strip(), branch_code=branch_code,
+            )
         quantity = request.query_params.get("quantity") or "1"
         maya_account = client.has_capability(PublicApiClient.CAPABILITY_SALES_READ_ONLY)
         response_cache_seconds = max(int(getattr(settings, "PICKUP_AVAILABILITY_RESPONSE_CACHE_SECONDS", 3)), 0)
