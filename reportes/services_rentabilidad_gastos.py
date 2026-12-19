@@ -48,8 +48,8 @@ def _empaque_point_documentado(gasto, periodo):
             or gasto.external_key != f"POINT-EMPAQUE-2026-10-SUC-{destino}"):
         return None
     eventos = list(AuditLog.objects.filter(
-        action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
-        payload__tipo="TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA",
+        action__in=("CREATE", "UPDATE"), model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
+        payload__tipo="TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", payload__recibo=gasto.archivo_soporte,
     ).values_list("payload", flat=True)[:2])
     if len(eventos) != 1:
         return None

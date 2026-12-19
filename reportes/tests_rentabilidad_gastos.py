@@ -95,6 +95,7 @@ class LectorGastosMensualesTests(TestCase):
             action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
             payload={"tipo": "TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", "point": [100],
                      "periodo": "2026-10-01", "importe": "25.00", "sha256": huella,
+                     "recibo": gasto.archivo_soporte,
                      "regla": regla.pk, "rubro": rubro.pk},
         )
         with (
