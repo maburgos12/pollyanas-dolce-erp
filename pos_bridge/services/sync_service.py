@@ -29,6 +29,7 @@ from pos_bridge.services.inventory_payload_store import store_exact_inventory_pa
 from pos_bridge.services.alert_service import PointAlertService
 from pos_bridge.services.inventory_extractor import PointInventoryExtractor
 from pos_bridge.services.point_account_session_lock import point_account_session_lock
+from pos_bridge.services.point_http_client import PointHttpSessionClient
 from pos_bridge.services.point_inventory_cost_capture_service import PointInventoryCostCaptureService
 from pos_bridge.services.product_recipe_sync_service import PointProductRecipeSyncService
 from pos_bridge.services.product_month_source_mutex import lock_product_month_sources, snapshot_affected_months
@@ -460,7 +461,7 @@ class PointSyncService:
         )
         return sync_job
 
-    def _validate_inventory_cut(self, branch_results, *, full_scope: bool) -> None:
+    def _validate_inventory_cut(self, branch_results, *, full_scope: bool) -> list[dict]:
         observed = {
             branch_result.branch["external_id"]: {
                 (row["external_id"], row["sku"]) for row in branch_result.inventory_rows
@@ -511,6 +512,7 @@ class PointSyncService:
             })
             missing_branch["products"].append({"product_external_id": product_id, "sku": sku, "name": name})
 
+        transitions = self._confirm_inventory_catalog_changes(observed, missing_by_branch)
         if missing_by_branch:
             missing_count = sum(len(branch["products"]) for branch in missing_by_branch.values())
             raise ExtractionError(
@@ -518,6 +520,68 @@ class PointSyncService:
                 "Se conserva el último corte publicado.",
                 context={"missing_inventory_products": list(missing_by_branch.values()), "retryable": True},
             )
+
+        return transitions
+
+    def _confirm_inventory_catalog_changes(self, observed, missing_by_branch) -> list[dict]:
+        # The caller holds the Point account lock. A missing warehouse still fails
+        # validation, even when the missing product happens to be discontinued.
+        candidates = {
+            product["product_external_id"]
+            for branch_id, branch in missing_by_branch.items()
+            if branch_id in observed
+            for product in branch["products"]
+            if product["product_external_id"].isascii() and product["product_external_id"].isdigit()
+        }
+        if not candidates:
+            return []
+
+        codes_by_id = {}
+        for items in observed.values():
+            for product_id, sku in items:
+                if product_id in candidates:
+                    codes_by_id.setdefault(product_id, set()).add(sku)
+
+        with PointHttpSessionClient(self.settings) as client:
+            client.login()
+            details = {product_id: client.get_product_detail(product_id) for product_id in sorted(candidates)}
+
+        transitions = []
+        for branch_id, branch in list(missing_by_branch.items()):
+            if branch_id not in observed:
+                continue
+            pending = []
+            for product in branch["products"]:
+                product_id = product["product_external_id"]
+                previous_sku = product["sku"]
+                detail = details.get(product_id, {})
+                official_sku = str(detail.get("Codigo") or "").strip()
+                same_identity = str(detail.get("PK_Producto") or "") == product_id and bool(official_sku)
+                observed_codes = codes_by_id.get(product_id, set())
+                retired = (
+                    detail.get("Activo") is False and bool(detail.get("Fecha_baja"))
+                    and official_sku == previous_sku and not observed_codes
+                )
+                renamed = (
+                    detail.get("Activo") is True and official_sku != previous_sku
+                    and observed_codes == {official_sku} and (product_id, official_sku) in observed[branch_id]
+                )
+                if not same_identity or not (retired or renamed):
+                    pending.append(product)
+                    continue
+                transitions.append({
+                    "branch_external_id": branch_id,
+                    "product_external_id": product_id,
+                    "previous_sku": previous_sku,
+                    "catalog_sku": official_sku,
+                    "state": "DISCONTINUED" if retired else "SKU_UPDATED",
+                    "discontinued_at": detail.get("Fecha_baja") if retired else None,
+                })
+            if pending:
+                branch["products"] = pending
+            else:
+                del missing_by_branch[branch_id]
+        return transitions
 
     def _validate_requested_inventory_branches(self, branch_results, branch_filter: str, limit_branches: int | None) -> None:
         catalog = [
@@ -561,7 +625,9 @@ class PointSyncService:
         branch_filter = sync_job.parameters["branch_filter"]
         if branch_filter:
             self._validate_requested_inventory_branches(branch_results, branch_filter, sync_job.parameters["limit_branches"])
-        self._validate_inventory_cut(branch_results, full_scope=full_scope)
+        transitions = self._validate_inventory_cut(branch_results, full_scope=full_scope)
+        if transitions:
+            summary["inventory_catalog_changes"] = transitions
         for branch_result in branch_results:
             branch_summary = self.persist_branch_inventory(sync_job, branch_result)
             summary["branches_processed"] += 1
