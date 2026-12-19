@@ -3,7 +3,11 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from reportes.models import GastoRecurrenteVersion, ReglaFuenteRubro
+from dateutil.relativedelta import relativedelta
+from django.db.models import Q
+
+from logistica.models import LavadoUnidad, ReparacionUnidad, ReporteUnidad, ServicioRealizadoUnidad, Unidad
+from reportes.models import GastoOperativoMensual, GastoRecurrenteVersion, ReglaFuenteRubro
 from reportes.services_rentabilidad_gastos import FAMILIA_CONCEPTO, leer_gastos_mensuales
 from reportes.services_rentabilidad_mensual import REQUERIDAS
 
@@ -169,6 +173,81 @@ def acreditar_evidencia_gastos(periodo, filas, fondos):
         fila['estado_real'] = 'NO_APLICA'
         fila['evidencia_integral'] = {'tipo': ausencia['origen'], **ausencia}
         fondos[fila['clave']]['reales_pendientes'] -= 1
+
+
+def acreditar_unidades_sin_movimiento(periodo, filas, fondos):
+    """Acredita el cero de una unidad identificada después de cotejar su bitácora."""
+    candidatas = [
+        fila for fila in filas
+        if fila["area"] == "logistica" and fila["estado_real"] == "SIN_DATOS_FUENTE"
+        and fila["real_observado"] is None and fila["real_documentado"] is None
+        and not fila["fuente_real"] and not fila["enlaces_reales"] and not fila["pendientes_fuentes"]
+        and not fila.get("evidencia_integral") and len(fila["reglas"]) == 1
+    ]
+    reglas = ReglaFuenteRubro.objects.in_bulk({fila["reglas"][0]["id"] for fila in candidatas})
+    destinos = []
+    for fila in candidatas:
+        regla = reglas.get(fila["reglas"][0]["id"])
+        if (not regla or not regla.activa or regla.rubro_id != fila["rubro_id"]
+                or regla.tipo_fuente != ReglaFuenteRubro.FUENTE_MANTENIMIENTO_UNIDAD
+                or regla.modo_asignacion != ReglaFuenteRubro.MODO_CANONICA):
+            continue
+        codigo = str((regla.filtros or {}).get("unidad_codigo") or "").strip()
+        if codigo:
+            destinos.append((fila, codigo))
+    if not destinos:
+        return
+
+    usos = Counter(codigo for _, codigo in destinos)
+    unidades = dict(Unidad.objects.filter(codigo__in=usos).values_list("codigo", "pk"))
+    limite = periodo + relativedelta(months=1)
+    # Un aviso histórico abierto sin trabajo ni costo del periodo no genera gasto mensual.
+    reportes = ReporteUnidad.objects.filter(unidad_id__in=unidades.values(), duplicado_de__isnull=True).filter(
+        Q(fecha_reporte__date__gte=periodo, fecha_reporte__date__lt=limite)
+        | Q(fecha_reporte__date__lt=periodo, fecha_cierre__isnull=True, costo_servicio__gt=0,
+            actualizado_en__date__gte=periodo, actualizado_en__date__lt=limite)
+        | Q(fecha_cierre__date__gte=periodo, fecha_cierre__date__lt=limite)
+        | Q(fecha_servicio_programado__date__gte=periodo, fecha_servicio_programado__date__lt=limite)
+    )
+    servicios = ServicioRealizadoUnidad.objects.vigentes().filter(
+        unidad_id__in=unidades.values(), fecha_servicio__gte=periodo, fecha_servicio__lt=limite,
+    )
+    reparaciones = ReparacionUnidad.objects.filter(
+        unidad_id__in=unidades.values(), fecha_ingreso__lt=limite,
+    ).filter(
+        Q(fecha_ingreso__gte=periodo) | Q(fecha_entrega__gte=periodo)
+        | Q(fecha_entrega__isnull=True, reporte_origen__isnull=False, reporte_origen__fecha_cierre__isnull=True)
+    )
+    lavados = LavadoUnidad.objects.filter(
+        unidad_id__in=unidades.values(), fecha__gte=periodo, fecha__lt=limite,
+    )
+    unidades_con_movimiento = {
+        unidad_id for registros in (reportes, servicios, reparaciones, lavados)
+        for unidad_id in registros.values_list("unidad_id", flat=True)
+    }
+    rubros_con_gasto = set(GastoOperativoMensual.objects.filter(
+        Q(periodo=periodo) | Q(cobertura_mes_inicio__lte=periodo, cobertura_mes_fin__gte=periodo),
+        tipo_dato=GastoOperativoMensual.TIPO_DATO_REAL,
+        obligacion_gasto__rubro_id__in=[fila["rubro_id"] for fila, _ in destinos],
+    ).exclude(obligacion_gasto__estado="CANCELADO").values_list("obligacion_gasto__rubro_id", flat=True))
+    for fila, codigo in destinos:
+        unidad_id = unidades.get(codigo)
+        fondo = fondos[fila["clave"]]
+        if (unidad_id is None or unidad_id in unidades_con_movimiento or usos[codigo] != 1
+                or fila["rubro_id"] in rubros_con_gasto or fondo["reales_pendientes"] <= 0):
+            continue
+        fila["estado_real"] = "NO_APLICA"
+        fila["real_documentado"] = Decimal("0.00")
+        fila["evidencia_integral"] = {
+            "tipo": "UNIDAD_SIN_MOVIMIENTO", "unidad_id": unidad_id, "codigo": codigo,
+            "regla_id": fila["reglas"][0]["id"],
+        }
+        fondo["reales_pendientes"] -= 1
+        fondo["reales_documentados"] += 1
+        if fondo["real_documentado"] is None:
+            fondo["real_documentado"] = Decimal("0.00")
+        if fondo["real_erp"] is not None:
+            fondo["diferencia_real_erp"] = fondo["real_documentado"] - fondo["real_erp"]
 
 
 def _destino(fila):

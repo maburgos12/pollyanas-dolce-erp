@@ -62,16 +62,17 @@ def leer_costos_mensuales(periodo):
     la base, así que necesita este catálogo ya resuelto en `resultado`.
     """
     from rentabilidad.services_resultado import leer_resultado_mensual
-    from rentabilidad.services_transferencias_gastos import leer_limpieza_recibida
+    from rentabilidad.services_transferencias_gastos import leer_empaque_matriz_recibido, leer_limpieza_recibida
     gastos = leer_gastos_mensuales(periodo, usar_reparto_consolidado=(periodo.year == 2026 and periodo.month <= 9))
     personal = leer_personal_mensual(periodo)
     centrales = _sucursales_centrales()
     transferencias = leer_limpieza_recibida(periodo, centrales)
+    empaques = leer_empaque_matriz_recibido(periodo, centrales)
     return {
         "periodo": periodo.replace(day=1),
         "resultado": leer_resultado_mensual(periodo),
-        "filas": gastos["filas"] + personal["filas"] + transferencias["filas"],
-        "pendientes": gastos["pendientes"] + personal["pendientes"] + transferencias["pendientes"],
+        "filas": gastos["filas"] + personal["filas"] + transferencias["filas"] + empaques["filas"],
+        "pendientes": gastos["pendientes"] + personal["pendientes"] + transferencias["pendientes"] + empaques["pendientes"],
         "previstos": gastos.get("previstos", []),
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
         "ausencias_documentadas": gastos.get("ausencias_documentadas", []),

@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase
@@ -17,7 +18,10 @@ from logistica.models import (
 from maestros.models import Insumo
 from pos_bridge.models import PointBranch, PointTransferLine
 
-from .services_transferencias_gastos import _valorar_limpieza, acreditar_limpieza_en_cierre, leer_limpieza_recibida
+from .services_transferencias_gastos import (
+    CONCEPTO_EMPAQUE_MATRIZ, _valorar_limpieza, acreditar_limpieza_en_cierre,
+    leer_empaque_matriz_recibido, leer_limpieza_recibida,
+)
 
 
 class LimpiezaRecibidaTests(SimpleTestCase):
@@ -90,6 +94,40 @@ class LimpiezaRecibidaTests(SimpleTestCase):
         self.assertEqual(fila["evidencia_integral"]["monto"], Decimal("6.20"))
         self.assertIsNone(fila["real_documentado"])
         self.assertEqual(fondo["reales_pendientes"], 1)
+
+    def test_empaque_usa_identidad_verificada_y_evita_costos_repetidos(self):
+        modulo = "rentabilidad.services_transferencias_gastos."
+        linea = self.linea(3, destino=1, insumo=173)
+        with (
+            patch(modulo + "_recepciones", return_value=[linea]) as recepciones,
+            patch(modulo + "LineaReceta.objects.filter") as recetas,
+            patch(modulo + "ConsumoInsumoMensual.objects.filter") as consumos,
+            patch(modulo + "GastoOperativoMensual.objects.filter") as gastos,
+            patch(modulo + "LineaPresupuestoMensual.objects.filter") as rubros,
+        ):
+            fuentes = (recetas, consumos, gastos, rubros)
+            for fuente in fuentes:
+                fuente.return_value.exists.return_value = False
+            resultado = leer_empaque_matriz_recibido(self.periodo, {99})
+            recepciones.assert_called_once_with(
+                self.periodo, {99}, insumo_id=173, insumo__codigo_point="8058",
+                insumo__tipo_item="EMPAQUE", erp_destination_branch__codigo="MATRIZ",
+            )
+            fila, = resultado["filas"]
+            self.assertEqual((fila["concepto"], fila["monto_mensual"], fila["soporte"]),
+                             (CONCEPTO_EMPAQUE_MATRIZ, Decimal("6.20"), {"lineas_point": [3]}))
+            for fuente in fuentes:
+                with self.subTest(fuente=fuente):
+                    fuente.return_value.exists.return_value = True
+                    bloqueo = leer_empaque_matriz_recibido(self.periodo, {99})
+                    self.assertFalse(bloqueo["filas"])
+                    self.assertEqual(bloqueo["pendientes"][0]["soporte"],
+                                     {"incidencias_point": [(3, "POSIBLE_COSTO_YA_RECONOCIDO")]})
+                    fuente.return_value.exists.return_value = False
+
+    def test_empaque_queda_acotado_a_los_meses_revisados(self):
+        self.assertEqual(leer_empaque_matriz_recibido(date(2026, 9, 1), set()),
+                         {"filas": [], "pendientes": []})
 
 
 class LimpiezaRecepcionConciliadaTests(TestCase):

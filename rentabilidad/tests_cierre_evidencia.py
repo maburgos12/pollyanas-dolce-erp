@@ -1,13 +1,17 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from django.utils.timezone import make_aware
+
+from core.models import Sucursal
+from logistica.models import ReparacionUnidad, ReporteUnidad, Unidad
 
 from .services_cierre_evidencia import (
     acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo,
-    revisar_cobertura_gastos,
+    acreditar_unidades_sin_movimiento, revisar_cobertura_gastos,
 )
 
 
@@ -220,3 +224,60 @@ class PrevisionesSinCargoTests(SimpleTestCase):
                            return_value={6: regla}):
                     distinguir_previsiones_sin_cargo([fila], {'gastos-venta': gastos})
                 self.assertEqual(gastos['reales_pendientes'], 0 if excluye else 1)
+
+
+
+class CierreUnidadSinMovimientoTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        sucursal = Sucursal.objects.create(codigo="FLOTA", nombre="Flota")
+        cls.unidad = Unidad.objects.create(codigo="U01", sucursal=sucursal, descripcion="Unidad de prueba")
+
+    def test_el_presupuesto_no_exige_gasto_y_una_reparacion_sin_importe_aun_requiere_revision(self):
+        periodo = date(2026, 11, 1)
+        regla = SimpleNamespace(rubro_id=8, tipo_fuente="MANTENIMIENTO_UNIDAD",
+                                modo_asignacion="CANONICA", activa=True, filtros={"unidad_codigo": "U01"})
+
+        def corte():
+            fila = dict(rubro_id=8, area="logistica", clave="logistica", estado_real="SIN_DATOS_FUENTE",
+                        presupuesto=Decimal("2000"), real_observado=None, real_documentado=None, fuente_real="",
+                        enlaces_reales=[], pendientes_fuentes=[], reglas=[{"id": 10}])
+            fondo = dict(reales_pendientes=1, reales_documentados=0, real_documentado=None, real_erp=None)
+            return fila, {"logistica": fondo}
+
+        with patch("rentabilidad.services_cierre_evidencia.ReglaFuenteRubro.objects.in_bulk",
+                   return_value={10: regla}):
+            reporte = ReporteUnidad.objects.create(
+                unidad=self.unidad, tipo=ReporteUnidad.TIPO_FALLA, descripcion="Aviso histórico sin servicio",
+            )
+            ReporteUnidad.objects.filter(pk=reporte.pk).update(fecha_reporte=make_aware(datetime(2026, 10, 20)))
+            ReparacionUnidad.objects.create(unidad=self.unidad, fecha_ingreso=date(2026, 8, 12),
+                                            descripcion_falla="Referencia de un costo histórico sin fecha de entrega")
+            fila, fondos = corte()
+            acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
+            acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
+            self.assertEqual(fila["estado_real"], "NO_APLICA")
+            self.assertEqual(fila["real_documentado"], Decimal("0.00"))
+            self.assertEqual(fondos["logistica"]["reales_pendientes"], 0)
+            self.assertEqual(fondos["logistica"]["reales_documentados"], 1)
+
+            ReporteUnidad.objects.filter(pk=reporte.pk).update(
+                costo_servicio=Decimal("250"), actualizado_en=make_aware(datetime(2026, 11, 12)),
+            )
+            fila, fondos = corte()
+            acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
+            self.assertIsNone(fila["real_documentado"])
+
+            ReporteUnidad.objects.filter(pk=reporte.pk).update(costo_servicio=None)
+            ReparacionUnidad.objects.create(unidad=self.unidad, fecha_ingreso=date(2026, 11, 2),
+                                            descripcion_falla="Pendiente de diagnóstico")
+            fila, fondos = corte()
+            acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
+            self.assertEqual(fila["estado_real"], "SIN_DATOS_FUENTE")
+            self.assertIsNone(fila["real_documentado"])
+            self.assertEqual(fondos["logistica"]["reales_pendientes"], 1)
+
+            regla.filtros["unidad_codigo"] = "NO-EXISTE"
+            fila, fondos = corte()
+            acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
+            self.assertIsNone(fila["real_documentado"])
