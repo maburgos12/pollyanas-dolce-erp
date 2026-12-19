@@ -424,3 +424,9 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Tarea**: `point-cierre-correo-20261219`, rama `codex/point-cierre-correo`.
 - **Archivos**: `pos_bridge/services/sync_service.py`, `pos_bridge/tests/test_sync_service.py`, `recetas/tasks/daily_inventory_close.py` y `recetas/tests_daily_inventory_close_task.py`.
 - **En curso**: cotejar bajas y códigos vigentes con el detalle oficial antes de publicar cortes, y detener el envío automático si falta una captura. Sin cambios de configuración ni de credenciales Point. La recuperación histórica se verifica con evidencia original por fecha.
+
+### 2026-12-19 12:51 MST — Historial personal y vacaciones de Mi equipo
+
+- **Tarea:** `rrhh-vacaciones-personales-equipo`, rama `codex/rrhh-vacaciones-personales-equipo`.
+- **Archivos:** `rrhh/api_views.py` (sólo filtro del historial personal), `rrhh/views_equipo.py`, `rrhh/templates/rrhh/mi_equipo.html` y `rrhh/tests_mi_equipo.py`.
+- **Coordinación:** alcance validado localmente. El ajuste de fechas de la rama `codex/rrhh-saldo-fechas-movil` toca la validación del saldo en otra parte de la vista API y puede publicarse de manera independiente.

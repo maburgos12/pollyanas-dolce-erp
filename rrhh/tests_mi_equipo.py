@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from core.models import AuditLog
 from core.navigation import build_nav_groups
-from .models import Empleado, HoraExtra, PermisoSalida, PermisoSalidaCambio
+from .models import Empleado, HoraExtra, PermisoSalida, PermisoSalidaCambio, SolicitudVacaciones
 
 
 class MiEquipoTests(TestCase):
@@ -40,6 +40,31 @@ class MiEquipoTests(TestCase):
         self.emp.save()
         self.assertEqual(self.client.get("/rrhh/mi-equipo/").status_code, 403)
         self.assertFalse(any(i["label"] == "Mi equipo" for g in build_nav_groups(self.user, "/") for i in g["items"]))
+
+    def test_vacaciones_personales_separadas_del_equipo_directo(self):
+        propia = SolicitudVacaciones.objects.create(
+            empleado=self.jefa, fecha_inicio=self.fecha, fecha_fin=self.fecha, dias_laborables=1,
+        )
+        del_equipo, ajena, inactiva = [
+            SolicitudVacaciones.objects.create(
+                empleado=empleado, jefe_directo=self.user, fecha_inicio=self.fecha,
+                fecha_fin=self.fecha, dias_laborables=1, estado=SolicitudVacaciones.ESTADO_RECHAZADA,
+            )
+            for empleado in (self.emp, self.ajeno, self.inactivo)
+        ]
+        personales = self.api.get("/rrhh/api/vacaciones/", {"mis": "true", "limit": 3})
+        self.assertEqual(personales.status_code, 200)
+        self.assertEqual([solicitud["folio"] for solicitud in personales.data], [propia.folio])
+
+        self.client.force_login(self.user)
+        respuesta = self.client.get("/rrhh/mi-equipo/")
+        self.assertContains(respuesta, "Vacaciones de mi equipo")
+        self.assertContains(respuesta, del_equipo.folio)
+        self.assertContains(respuesta, self.emp.nombre)
+        self.assertContains(respuesta, del_equipo.get_estado_display())
+        for solicitud in (propia, ajena, inactiva):
+            self.assertNotContains(respuesta, solicitud.folio)
+        self.assertIn("no-store", respuesta.headers["Cache-Control"])
 
     def test_crea_corrige_permiso_con_historial_y_resuelve(self):
         response = self.api.post(self.permisos, self.permiso(), format="json")
