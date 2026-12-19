@@ -69,8 +69,9 @@ def leer_costos_mensuales(periodo):
     personal = leer_personal_mensual(periodo)
     centrales = _sucursales_centrales()
     transferencias = leer_limpieza_recibida(periodo, centrales)
-    empaques = leer_empaque_matriz_recibido(periodo, centrales)
-    domos = leer_domo_recibido(periodo, centrales)
+    empaques_capturados = {pk for fila in gastos["filas"] for pk in fila["soporte"].get("lineas_point_empaque", ())}
+    empaques = leer_empaque_matriz_recibido(periodo, centrales, lineas_capturadas=empaques_capturados)
+    domos = leer_domo_recibido(periodo, centrales, lineas_capturadas=empaques_capturados)
     return {
         "periodo": periodo.replace(day=1),
         "resultado": leer_resultado_mensual(periodo),

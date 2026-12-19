@@ -39,6 +39,38 @@ def _archivo_disponible(nombre):
         return False
 
 
+def _empaque_point_documentado(gasto, periodo):
+    """Reconoce las asignaciones internas de octubre respaldadas por Point."""
+    from core.models import AuditLog
+
+    destino = gasto.centro_costo.sucursal_id
+    if (periodo != date(2026, 10, 1) or gasto.periodo != periodo or not destino
+            or gasto.external_key != f"POINT-EMPAQUE-2026-10-SUC-{destino}"):
+        return None
+    eventos = list(AuditLog.objects.filter(
+        action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
+        payload__tipo="TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA",
+    ).values_list("payload", flat=True)[:2])
+    if len(eventos) != 1:
+        return None
+    evidencia = eventos[0]
+    ids = evidencia.get("point")
+    huella = evidencia.get("sha256") or ""
+    if (not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids)
+            or len(set(ids)) != len(ids) or evidencia.get("periodo") != periodo.isoformat()
+            or evidencia.get("importe") != str(gasto.monto) or not re.fullmatch(r"[a-f0-9]{64}", huella)
+            or gasto.archivo_soporte != f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json"):
+        return None
+    try:
+        with default_storage.open(gasto.archivo_soporte, "rb") as recibo:
+            datos = recibo.read(200_001)
+            if len(datos) > 200_000 or hashlib.sha256(datos).hexdigest() != huella:
+                return None
+    except (OSError, SuspiciousFileOperation, ValueError):
+        return None
+    return evidencia
+
+
 def _familia(categoria=None, rubro=None):
     if categoria and (categoria.codigo in PERSONAL_CODIGOS or categoria.bucket == "MANO_OBRA_PROD"):
         return None
@@ -645,7 +677,10 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             _cobertura_mes_activa(r.filtros, periodo)
             and _vigente(r, periodo) and _coincide(r, centro, categoria.pk, obligacion)
             for r in reglas) if categoria.bucket == 'INDIRECTO_PROD' else False
-        if (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
+        es_empaque_point = bool(gasto and categoria.codigo == "EMPAQUE"
+                               and (gasto.external_key or "").startswith("POINT-EMPAQUE-2026-10-SUC-"))
+        empaque = _empaque_point_documentado(gasto, periodo) if es_empaque_point else None
+        if not es_empaque_point and (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
                 or categoria.bucket in {"MANO_OBRA_PROD", "EMPAQUE_PROD"}
                 or (categoria.capa_objetivo == "FABRICACION" and not (
                     (incluir_indirectos_produccion or cobertura_documentada) and categoria.bucket == "INDIRECTO_PROD"))):
@@ -658,6 +693,16 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         historicas = [r for r in reglas if _coincide(r, centro, categoria.pk, obligacion)]
         candidatas = _reglas_del_mes(historicas, periodo)
         familia = _familia(categoria, rubro)
+        if es_empaque_point and (not empaque or len(candidatas) != 1 or (
+                candidatas[0].pk, candidatas[0].rubro_id, candidatas[0].signo,
+        ) != (empaque.get("regla"), empaque.get("rubro"), 1)):
+            _pendiente(resultado, _fila(
+                "GASTO_OPERATIVO", gasto.pk, sucursal_id=centro.sucursal_id, area="gastos-venta",
+                familia="otros", concepto="Empaques recibidos de Point", monto=gasto.monto,
+            ), "El recibo de Point o su regla de destino requiere conciliación.")
+            continue
+        if empaque:
+            familia = "otros"
         if not familia:
             familias = {_familia(categoria, r.rubro) for r in candidatas}
             familias.discard(None)
@@ -678,6 +723,8 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             except ValidationError as exc:
                 error_cfdi = '; '.join(exc.messages)
         soporte = {"archivo": archivo, "gasto_operativo_id": gasto.pk if gasto else None}
+        if empaque:
+            soporte["lineas_point_empaque"] = empaque["point"]
         if obligacion:
             soporte.update(obligacion_id=obligacion.pk, monto_obligacion=obligacion.monto_reconocido,
                            fecha_vencimiento=obligacion.fecha_vencimiento, estado_pago=obligacion.estado,
@@ -877,15 +924,24 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         mismo_rubro = rubro.pk in rubros_con_fuente
         misma_familia = any(f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia
                            for f in resultado["filas"])
-        if linea.monto_real == 0 and linea.fuente_real.startswith("MANUAL:") and (mismo_rubro or misma_familia):
+        if linea.monto_real == 0 and linea.fuente_real.startswith("MANUAL:"):
             capturas = (linea.metadata or {}).get("capturas") or []
             if isinstance(capturas, list) and capturas and isinstance(capturas[-1], dict):
                 ultima = capturas[-1]
                 if (ultima.get("monto") == "0.00" and ultima.get("motivo")
                         and linea.fuente_real == f"MANUAL:{ultima.get('usuario')}"[:100]):
-                    # El cero documentado no es un segundo cargo. Se conserva
-                    # la lectura del gasto nativo y sus propias comprobaciones.
-                    continue
+                    if mismo_rubro or misma_familia:
+                        continue
+                    conciliacion = (linea.metadata or {}).get("conciliacion_mantenimiento_sin_cargo") or {}
+                    if (familia == "mantenimiento" and conciliacion.get("tipo") == "SIN_CARGO_DE_EQUIPO"
+                            and conciliacion.get("periodo") == periodo.isoformat()
+                            and conciliacion.get("sucursal") == rubro.sucursal_id and conciliacion.get("documento")):
+                        resultado.setdefault("ausencias_documentadas", []).append({
+                            "origen": "MANTENIMIENTO_SIN_CARGO", "registro_id": linea.pk, "rubro_id": rubro.pk,
+                            "sucursal_id": rubro.sucursal_id, "area": rubro.area.codigo, "familia": familia,
+                            "concepto": rubro.concepto, "soporte": conciliacion,
+                        })
+                        continue
         if mismo_rubro:
             espejo = (_espejo_refacciones_acreditado(linea, resultado["filas"], gastos)
                       if linea.fuente_real.startswith("MANUAL:") else None)

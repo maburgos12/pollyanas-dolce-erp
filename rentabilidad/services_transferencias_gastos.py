@@ -111,7 +111,7 @@ def leer_limpieza_recibida(periodo, sucursales_centrales):
     return _valorar_limpieza(lineas, periodo, en_receta | consumo_reconocido, centros_con_gasto)
 
 
-def leer_empaque_matriz_recibido(periodo, sucursales_centrales):
+def leer_empaque_matriz_recibido(periodo, sucursales_centrales, *, lineas_capturadas=()):
     """Reconoce sólo las cajas 8058 del corte conciliado de Matriz."""
     if periodo not in _PERIODOS_VERIFICADOS:
         return {"filas": [], "pendientes": []}
@@ -122,12 +122,13 @@ def leer_empaque_matriz_recibido(periodo, sucursales_centrales):
         erp_destination_branch__codigo="MATRIZ",
     )
     return _valorar_empaques(
-        lineas, periodo, sucursales_centrales, CONCEPTO_EMPAQUE_MATRIZ,
+        [linea for linea in lineas if linea.pk not in lineas_capturadas],
+        periodo, sucursales_centrales, CONCEPTO_EMPAQUE_MATRIZ,
         insumos_a_cotejar={_INSUMO_CAJA_MATRIZ}, filtro_rubro={"rubro_id": _RUBRO_EMPAQUE_MATRIZ},
     )
 
 
-def leer_domo_recibido(periodo, sucursales_centrales):
+def leer_domo_recibido(periodo, sucursales_centrales, *, lineas_capturadas=()):
     """Imputa los detalles Point M2416; el homónimo sólo participa en la guarda."""
     if periodo not in _PERIODOS_VERIFICADOS:
         return {"filas": [], "pendientes": []}
@@ -136,7 +137,8 @@ def leer_domo_recibido(periodo, sucursales_centrales):
         insumo__codigo_point="M2416", insumo__tipo_item="EMPAQUE",
     )
     return _valorar_empaques(
-        lineas, periodo, sucursales_centrales, CONCEPTO_DOMO,
+        [linea for linea in lineas if linea.pk not in lineas_capturadas],
+        periodo, sucursales_centrales, CONCEPTO_DOMO,
         insumos_a_cotejar=set(_DOMOS_PARA_COTEJO),
         filtro_rubro={"rubro__concepto__iexact": "Etiquetas, bolsas, cajas y empaques"},
         excluir_consumo_sin_datos=True,

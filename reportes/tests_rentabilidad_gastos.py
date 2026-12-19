@@ -1,13 +1,16 @@
 """Lectura económica de gastos: pruebas contra PostgreSQL, sin mocks de fuentes."""
 from datetime import date
 from decimal import Decimal
+import hashlib
 import importlib.util
+from io import BytesIO
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from core.models import Sucursal
+from core.models import AuditLog, Sucursal
 from .models import (AreaPresupuesto, CategoriaGasto, CentroCosto, GastoOperativoMensual,
                      GastoRecurrente, GastoRecurrenteVersion, LineaPresupuestoMensual,
                      ObligacionGasto, PagoObligacionGasto, ReglaFuenteRubro, RubroPresupuesto)
@@ -70,6 +73,39 @@ class LectorGastosMensualesTests(TestCase):
         self.assertEqual(fila["registro_id"], gasto.pk)
         self.assertEqual(fila["monto_mensual"], Decimal("13242.00"))
         self.assertEqual(fila["familia"], "renta")
+
+    def test_empaque_point_capturado_acredita_solo_el_recibo_integro(self):
+        periodo = date(2026, 10, 1)
+        categoria = CategoriaGasto.objects.create(
+            codigo="EMPAQUE", nombre="Empaques", capa_objetivo="FABRICACION", bucket="EMPAQUE_PROD",
+        )
+        rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto="Etiquetas, bolsas, cajas y empaques",
+            tipo="EGRESO", sucursal=self.sucursal,
+        )
+        regla = self.regla(rubro=rubro, categoria_gasto=categoria)
+        contenido = b'{"detalles":[{"pk":100}]}'
+        huella = hashlib.sha256(contenido).hexdigest()
+        gasto = self.gasto(
+            periodo=periodo, categoria_gasto=categoria, monto=Decimal("25.00"),
+            external_key=f"POINT-EMPAQUE-2026-10-SUC-{self.sucursal.pk}",
+            archivo_soporte=f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json",
+        )
+        AuditLog.objects.create(
+            action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
+            payload={"tipo": "TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", "point": [100],
+                     "periodo": "2026-10-01", "importe": "25.00", "sha256": huella,
+                     "regla": regla.pk, "rubro": rubro.pk},
+        )
+        with (
+            patch("reportes.services_rentabilidad_gastos.default_storage.open", side_effect=lambda *a: BytesIO(contenido)),
+            patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
+        ):
+            filas = self.leer(periodo)["filas"]
+        self.assertEqual([(f["monto_mensual"], f["estado"], f["soporte"]["lineas_point_empaque"])
+                          for f in filas], [(Decimal("25.00"), "COMPLETO", [100])])
+        with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
+            self.assertFalse(self.leer(periodo)["filas"])
 
     def test_recibo_compartido_20_80_conserva_centavos_y_area(self):
         self.gasto(centro_costo=self.compartido, monto=Decimal("66210.12"))
