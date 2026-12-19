@@ -105,7 +105,7 @@ class PublicBranchHoursView(APIView):
                     "source": effective.get("source"), "revision": effective.get("revision"),
                     "closed_all_day": effective.get("closed_all_day"), "windows": effective["windows"],
                     "schedule_type": effective.get("schedule_type", "TEMPORARY") if effective["status"] == "VERIFIED" else None,
-                    "weekly_rule": effective.get("weekly_rule")})
+                    "weekly_rule": effective.get("weekly_rule"), "temporary_range": effective.get("temporary_range")})
         except (ValueError, OverflowError):
             return Response({"detail": "Se requieren códigos exactos (máximo 10) y fecha ISO entre ayer y 366 días."}, status=400)
         return Response({"target_date": raw_date, "timezone": "America/Mazatlan", "branches": rows},

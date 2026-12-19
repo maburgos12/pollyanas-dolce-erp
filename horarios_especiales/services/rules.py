@@ -175,4 +175,6 @@ def resolve_approved_rule(branch, target_date, *, weekly_reference=None):
                       approved_at=request.approved_at.isoformat())
         if weekly_reference is not None:
             result["schedule_type"] = "WEEKLY" if rule["kind"] == "weekly" and not rule.get("end_date") else "TEMPORARY"
+            if rule["kind"] == "range":
+                result["temporary_range"] = {"start_date": rule["start_date"], "end_date": rule["end_date"]}
     return result or None
