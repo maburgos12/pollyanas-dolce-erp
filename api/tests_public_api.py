@@ -592,6 +592,39 @@ class PublicApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn("quantity", response.data)
 
+    def test_checkout_combines_flavor_ingredients_by_branch_without_exposing_balances(self):
+        url = reverse("api_public_pickup_availability")
+        query = {"branch_code": "MATRIZ", "pay_flavors": '[["0001","fresa",1],["0001","galleta-cajeta",2]]'}
+        path = "pos_bridge.services.live_inventory_lookup_service.PointLiveInventoryLookupService.get_stock"
+
+        def read(*, product_codes, sucursal, point_branch, maya_ingredient):
+            self.assertEqual(sucursal, self.sucursal)
+            self.assertEqual(point_branch, self.point_branch)
+            self.assertTrue(maya_ingredient)
+            code = product_codes[0]
+            return PointLiveInventoryResult(
+                code, code, "17", "4", "Matriz", Decimal(balances[code]),
+                timezone.now(), {"Unidad": "KG"},
+            )
+
+        balances = {"017": "0.4", "0317": "0.72", "01GP13": "0.09"}
+        with patch(path, side_effect=read) as lookup:
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (200, {"status": "AVAILABLE"}))
+        self.assertEqual(lookup.call_count, 3)
+
+        balances["01GP13"] = "0.089"
+        with patch(path, side_effect=read):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (200, {"status": "OUT_OF_STOCK"}))
+
+        with patch(path, side_effect=PointLiveInventoryLookupError("Point no disponible")):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (503, {"status": "UNKNOWN"}))
+
+        response = self.client.get(url, {**query, "pay_flavors": '[[[], "fresa", 1]]'}, **self._auth_headers())
+        self.assertEqual(response.status_code, 400)
+
     @override_settings(
         SECURE_SSL_REDIRECT=False,
         PICKUP_AVAILABILITY_FRESHNESS_MINUTES=1,

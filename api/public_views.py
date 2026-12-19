@@ -397,6 +397,50 @@ class PublicPedidosCreateView(APIView):
 class PublicPickupAvailabilityView(APIView):
     permission_classes = [AllowAny]
 
+    def _pay_flavor_stock(self, request, client, *, branch_code, raw):
+        from crm.services.pay_flavor_stock import required_pay_flavor_kilograms
+        from pos_bridge.services.catalog_recipe_execution import DEADLINE
+        from pos_bridge.services.live_inventory_lookup_service import (
+            PointLiveInventoryLookupError,
+            PointLiveInventoryLookupService,
+        )
+
+        try:
+            required = required_pay_flavor_kilograms(raw)
+            if not branch_code or len(branch_code) > 120:
+                raise ValueError("Sucursal inválida.")
+            location = resolve_sucursal(branch_code)
+        except (ValueError, SucursalResolutionError):
+            _log_access(client, request, status.HTTP_400_BAD_REQUEST)
+            return Response({"status": "INVALID_SELECTION"}, status=status.HTTP_400_BAD_REQUEST)
+
+        result_status = "UNKNOWN"
+        if location.point_branch is not None:
+            token = DEADLINE.set(time.monotonic() + 5)
+            try:
+                reader = PointLiveInventoryLookupService(maya_account=True)
+                for code, kilograms in required.items():
+                    stock = reader.get_stock(
+                        product_codes=[code], sucursal=location.sucursal,
+                        point_branch=location.point_branch, maya_ingredient=True,
+                    )
+                    if (stock is None or stock.product_code != code or not stock.stock_qty.is_finite()
+                            or str(stock.raw_payload.get("Unidad") or "").strip().upper() != "KG"):
+                        break
+                    if stock.stock_qty < kilograms:
+                        result_status = "OUT_OF_STOCK"
+                        break
+                else:
+                    result_status = "AVAILABLE"
+            except (DatabaseError, PointLiveInventoryLookupError, OSError, TimeoutError):
+                pass
+            finally:
+                DEADLINE.reset(token)
+
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE if result_status == "UNKNOWN" else status.HTTP_200_OK
+        _log_access(client, request, status_code)
+        return Response({"status": result_status}, status=status_code)
+
     def _ingredient_stock(self, request, client, *, code, branch_code):
         from pos_bridge.services.catalog_recipe_execution import DEADLINE
         from pos_bridge.services.live_inventory_lookup_service import (
@@ -451,6 +495,10 @@ class PublicPickupAvailabilityView(APIView):
 
         product_code = (request.query_params.get("product_code") or "").strip()
         branch_code = (request.query_params.get("branch_code") or "").strip()
+        if "pay_flavors" in request.query_params:
+            return self._pay_flavor_stock(
+                request, client, branch_code=branch_code, raw=request.query_params["pay_flavors"],
+            )
         if "ingredient_code" in request.query_params:
             return self._ingredient_stock(
                 request, client, code=request.query_params["ingredient_code"].strip(), branch_code=branch_code,
