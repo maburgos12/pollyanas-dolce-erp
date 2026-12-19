@@ -10,7 +10,8 @@ from core.models import Sucursal
 from logistica.models import ReparacionUnidad, ReporteUnidad, Unidad
 
 from .services_cierre_evidencia import (
-    acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo,
+    acreditar_ausencias_operativas, acreditar_evidencia_gastos, acreditar_rcv_ya_devengado,
+    distinguir_previsiones_sin_cargo,
     acreditar_unidades_sin_movimiento, revisar_cobertura_gastos,
 )
 
@@ -281,3 +282,27 @@ class CierreUnidadSinMovimientoTests(TestCase):
             fila, fondos = corte()
             acreditar_unidades_sin_movimiento(periodo, [fila], fondos)
             self.assertIsNone(fila["real_documentado"])
+
+
+
+class CierreAusenciasOperativasTests(TestCase):
+    def test_mantenimiento_sin_trabajo_libera_presupuesto_pero_gasto_pendiente_conserva_revision(self):
+        sucursal = Sucursal.objects.create(codigo="EQUIPO", nombre="Sucursal prueba")
+        regla = SimpleNamespace(pk=10, rubro_id=8, tipo_fuente="MANTENIMIENTO_EQUIPO",
+                                modo_asignacion="CANONICA", activa=True, filtros={"por_sucursal": True})
+        periodo = date(2026, 11, 1)
+        base = dict(rubro_id=8, area="gastos-venta", clave="gastos-venta", sucursal_id=sucursal.pk,
+                    concepto="Mantenimiento equipo/maquinaria", presupuesto=Decimal("100"),
+                    estado_real="SIN_DATOS_FUENTE", real_observado=None, real_documentado=None, fuente_real="",
+                    enlaces_reales=[], pendientes_fuentes=[], reglas=[{"id": 10}])
+        gasto = dict(area="gastos-venta", familia="mantenimiento", sucursal_id=sucursal.pk)
+        with patch("rentabilidad.services_cierre_evidencia.ReglaFuenteRubro.objects.in_bulk", return_value={10: regla}):
+            for incidencias, estado, restantes in (([], "NO_APLICA", 0), ([gasto], "SIN_DATOS_FUENTE", 1)):
+                with self.subTest(estado=estado):
+                    fila = base.copy()
+                    fondo = dict(reales_pendientes=1, reales_documentados=0, real_documentado=None, real_erp=None)
+                    acreditar_ausencias_operativas(periodo, [fila], {"gastos-venta": fondo},
+                                                   {"filas": [], "pendientes": incidencias})
+                    self.assertEqual(fila["estado_real"], estado)
+                    self.assertEqual(fondo["reales_pendientes"], restantes)
+                    self.assertEqual(fila["real_documentado"], None if restantes else Decimal("0.00"))

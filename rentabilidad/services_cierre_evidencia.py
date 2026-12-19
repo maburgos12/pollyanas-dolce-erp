@@ -6,10 +6,13 @@ from decimal import Decimal
 from dateutil.relativedelta import relativedelta
 from django.db.models import Q
 
+from activos.models import OrdenMantenimiento
+from fallas.models import ReporteFalla
 from logistica.models import LavadoUnidad, ReparacionUnidad, ReporteUnidad, ServicioRealizadoUnidad, Unidad
 from reportes.models import GastoOperativoMensual, GastoRecurrenteVersion, ReglaFuenteRubro
-from reportes.services_rentabilidad_gastos import FAMILIA_CONCEPTO, leer_gastos_mensuales
+from reportes.services_rentabilidad_gastos import FAMILIA_CONCEPTO, _vigente, leer_gastos_mensuales
 from reportes.services_rentabilidad_mensual import REQUERIDAS
+from rrhh.models import NominaLinea, NominaPeriodo
 
 _RUBROS_RCV_NOVIEMBRE = {
     745: None, 811: None, 824: 6, 1737: 17, 932: 3, 966: 7,
@@ -248,6 +251,122 @@ def acreditar_unidades_sin_movimiento(periodo, filas, fondos):
             fondo["real_documentado"] = Decimal("0.00")
         if fondo["real_erp"] is not None:
             fondo["diferencia_real_erp"] = fondo["real_documentado"] - fondo["real_erp"]
+
+
+def acreditar_ausencias_operativas(periodo, filas, fondos, costos):
+    """Reconoce los ceros sólo dentro de fuentes y destinos activos y comprobables."""
+    candidatas = [
+        fila for fila in filas
+        if fila["area"] == "gastos-venta" and fila["sucursal_id"] is not None
+        and fila["estado_real"] == "SIN_DATOS_FUENTE"
+        and fila["real_observado"] is None and fila["real_documentado"] is None
+        and not fila["fuente_real"] and not fila["enlaces_reales"] and not fila["pendientes_fuentes"]
+        and not fila.get("evidencia_integral") and len(fila["reglas"]) == 1
+    ]
+    reglas = ReglaFuenteRubro.objects.in_bulk({fila["reglas"][0]["id"] for fila in candidatas})
+    pendientes = defaultdict(list)
+    for fila in candidatas:
+        regla = reglas.get(fila["reglas"][0]["id"])
+        if (not regla or not regla.activa or regla.rubro_id != fila["rubro_id"]
+                or regla.modo_asignacion != ReglaFuenteRubro.MODO_CANONICA or not _vigente(regla, periodo)):
+            continue
+        filtros = regla.filtros or {}
+        concepto = fila["concepto"].strip().casefold()
+        if (concepto == "mantenimiento equipo/maquinaria" and filtros.get("por_sucursal")
+                and regla.tipo_fuente == ReglaFuenteRubro.FUENTE_MANTENIMIENTO_EQUIPO):
+            pendientes["EQUIPO_SIN_MOVIMIENTO"].append((fila, regla))
+        elif (concepto == "despensa" and regla.tipo_fuente == ReglaFuenteRubro.FUENTE_NOMINA_CONCEPTO
+              and filtros == {"departamentos": ["VENTAS"], "tipo_concepto": "PERCEPCION",
+                               "codigos_concepto": ["32"]}):
+            pendientes["NOMINA_SIN_DESPENSA"].append((fila, regla))
+    evidencias = {
+        "EQUIPO_SIN_MOVIMIENTO": _centros_sin_mantenimiento(periodo, pendientes["EQUIPO_SIN_MOVIMIENTO"], costos),
+        "NOMINA_SIN_DESPENSA": _centros_sin_despensa(periodo, pendientes["NOMINA_SIN_DESPENSA"], costos),
+    }
+    for tipo, elementos in pendientes.items():
+        usos = Counter(fila["sucursal_id"] for fila, _ in elementos)
+        for fila, regla in elementos:
+            sucursal = fila["sucursal_id"]
+            fondo = fondos[fila["clave"]]
+            soporte = evidencias[tipo].get(sucursal)
+            if soporte is None or usos[sucursal] != 1 or fondo["reales_pendientes"] <= 0:
+                continue
+            fila["estado_real"] = "NO_APLICA"
+            fila["real_documentado"] = Decimal("0.00")
+            fila["evidencia_integral"] = {"tipo": tipo, "regla_id": regla.pk, **soporte}
+            fondo["reales_pendientes"] -= 1
+            fondo["reales_documentados"] += 1
+            if fondo["real_documentado"] is None:
+                fondo["real_documentado"] = Decimal("0.00")
+            if fondo["real_erp"] is not None:
+                fondo["diferencia_real_erp"] = fondo["real_documentado"] - fondo["real_erp"]
+
+
+def _centros_sin_mantenimiento(periodo, elementos, costos):
+    destinos = {fila["sucursal_id"] for fila, _ in elementos}
+    if not destinos:
+        return {}
+    limite = periodo + relativedelta(months=1)
+    fallas = ReporteFalla.objects.filter(sucursal_id__in=destinos, tipo_objetivo=ReporteFalla.OBJETIVO_EQUIPO).exclude(
+        estatus=ReporteFalla.ESTATUS_CANCELADO,
+    ).filter(
+        Q(fecha_reporte__date__gte=periodo, fecha_reporte__date__lt=limite)
+        | Q(fecha_resolucion__date__gte=periodo, fecha_resolucion__date__lt=limite)
+        | Q(fecha_cierre__date__gte=periodo, fecha_cierre__date__lt=limite)
+        | Q(fecha_trabajo_finalizado__gte=periodo, fecha_trabajo_finalizado__lt=limite)
+    )
+    ordenes = OrdenMantenimiento.objects.filter(activo_ref__sucursal_id__in=destinos).exclude(
+        estatus=OrdenMantenimiento.ESTATUS_CANCELADA,
+    ).filter(
+        Q(fecha_cierre__gte=periodo, fecha_cierre__lt=limite)
+        | Q(fecha_inicio__gte=periodo, fecha_inicio__lt=limite)
+        | Q(fecha_programada__gte=periodo, fecha_programada__lt=limite)
+    )
+    sin_actividad = destinos - set(fallas.values_list("sucursal_id", flat=True))
+    sin_actividad -= set(ordenes.values_list("activo_ref__sucursal_id", flat=True))
+    for gasto in [*costos["filas"], *costos["pendientes"]]:
+        if gasto["familia"] != "mantenimiento":
+            continue
+        if gasto["area"] == "gastos-venta" and gasto["sucursal_id"] is None:
+            return {}
+        sin_actividad.discard(gasto["sucursal_id"])
+    return {sucursal: {"sucursal_id": sucursal} for sucursal in sin_actividad}
+
+
+def _centros_sin_despensa(periodo, elementos, costos):
+    destinos = {fila["sucursal_id"] for fila, _ in elementos}
+    if not destinos:
+        return {}
+    from reportes.services_presupuesto_real import PresupuestoRealConsolidacionService
+
+    servicio = PresupuestoRealConsolidacionService()
+    indice = servicio._build_nomina_concepto_index(periodo)
+    limites = NominaLinea.objects.filter(
+        sucursal_snapshot_id__in=destinos, departamento_snapshot="VENTAS",
+        snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA,
+        periodo__fecha_fin__gte=periodo, periodo__fecha_fin__lt=periodo + relativedelta(months=1),
+        periodo__estatus__in=(NominaPeriodo.ESTATUS_CERRADA, NominaPeriodo.ESTATUS_PAGADA),
+    ).values_list("sucursal_snapshot_id", "periodo_id")
+    periodos_por_sucursal = defaultdict(set)
+    for sucursal, periodo_id in limites:
+        periodos_por_sucursal[sucursal].add(periodo_id)
+    nomina_completa = {
+        f["sucursal_id"] for f in costos["filas"]
+        if f["origen"] == "NOMINA" and f["familia"] == "nomina" and f["estado"] == "COMPLETO"
+    }
+    pendientes_nomina = [f for f in costos["pendientes"] if f["origen"] == "NOMINA" and f["familia"] == "nomina"]
+    if any(f["sucursal_id"] is None for f in pendientes_nomina):
+        return {}
+    nomina_completa -= {f["sucursal_id"] for f in pendientes_nomina}
+    resultado = {}
+    for fila, regla in elementos:
+        sucursal = fila["sucursal_id"]
+        periodos = periodos_por_sucursal[sucursal]
+        if (sucursal not in nomina_completa or len(periodos) < 2
+                or servicio._monto_nomina_concepto(regla, indice)[1]):
+            continue
+        resultado[sucursal] = {"sucursal_id": sucursal, "periodos_nomina": sorted(periodos), "concepto_nomina": "32"}
+    return resultado
 
 
 def _destino(fila):

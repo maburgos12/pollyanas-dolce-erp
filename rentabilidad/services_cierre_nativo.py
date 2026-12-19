@@ -48,9 +48,8 @@ def _capturar(periodo, referencia):
     revision_gastos = None
     if cierre_point:
         from .services_cierre_evidencia import (
-            acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, acreditar_unidades_sin_movimiento,
-            distinguir_previsiones_sin_cargo,
-            revisar_cobertura_gastos,
+            acreditar_ausencias_operativas, acreditar_evidencia_gastos, acreditar_rcv_ya_devengado,
+            acreditar_unidades_sin_movimiento, distinguir_previsiones_sin_cargo, revisar_cobertura_gastos,
         )
         from reportes.services_rentabilidad_mensual import leer_costos_mensuales
         from .services_resultado import resultado_operativo_documentado
@@ -59,6 +58,7 @@ def _capturar(periodo, referencia):
         costos = leer_costos_mensuales(periodo)
         resultado_point = resultado_operativo_documentado(periodo, costos=costos)
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
+        acreditar_ausencias_operativas(periodo, data['lineas'], fondos, costos)
         acreditar_unidades_sin_movimiento(periodo, data['lineas'], fondos)
         limpieza = acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
         acreditar_rcv_ya_devengado(periodo, data['lineas'], fondos, resultado_point.get('rcv_nomina'))
