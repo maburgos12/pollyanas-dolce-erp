@@ -58,7 +58,8 @@ def _empaque_point_documentado(gasto, periodo):
     huella = evidencia.get("sha256") or ""
     if (not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids)
             or len(set(ids)) != len(ids) or evidencia.get("periodo") != periodo.isoformat()
-            or evidencia.get("importe") != str(gasto.monto) or not re.fullmatch(r"[a-f0-9]{64}", huella)
+            or evidencia.get("importe") != str(gasto.monto)
+            or not isinstance(huella, str) or not re.fullmatch(r"[a-f0-9]{64}", huella)
             or gasto.archivo_soporte != f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json"):
         return None
     try:
@@ -693,9 +694,14 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         historicas = [r for r in reglas if _coincide(r, centro, categoria.pk, obligacion)]
         candidatas = _reglas_del_mes(historicas, periodo)
         familia = _familia(categoria, rubro)
-        if es_empaque_point and (not empaque or len(candidatas) != 1 or (
+        destino_empaque_valido = empaque and (
+            (len(candidatas) == 1 and (
                 candidatas[0].pk, candidatas[0].rubro_id, candidatas[0].signo,
-        ) != (empaque.get("regla"), empaque.get("rubro"), 1)):
+            ) == (empaque.get("regla"), empaque.get("rubro"), 1))
+            or (not candidatas and centro.tipo == "SUCURSAL_VENTA"
+                and empaque.get("destino_directo") == centro.sucursal_id)
+        )
+        if es_empaque_point and not destino_empaque_valido:
             _pendiente(resultado, _fila(
                 "GASTO_OPERATIVO", gasto.pk, sucursal_id=centro.sucursal_id, area="gastos-venta",
                 familia="otros", concepto="Empaques recibidos de Point", monto=gasto.monto,

@@ -91,7 +91,7 @@ class LectorGastosMensualesTests(TestCase):
             external_key=f"POINT-EMPAQUE-2026-10-SUC-{self.sucursal.pk}",
             archivo_soporte=f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json",
         )
-        AuditLog.objects.create(
+        bitacora = AuditLog.objects.create(
             action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
             payload={"tipo": "TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", "point": [100],
                      "periodo": "2026-10-01", "importe": "25.00", "sha256": huella,
@@ -104,6 +104,16 @@ class LectorGastosMensualesTests(TestCase):
             filas = self.leer(periodo)["filas"]
         self.assertEqual([(f["monto_mensual"], f["estado"], f["soporte"]["lineas_point_empaque"])
                           for f in filas], [(Decimal("25.00"), "COMPLETO", [100])])
+        regla.delete()
+        bitacora.payload.update(regla=None, rubro=None, destino_directo=self.sucursal.pk)
+        bitacora.save(update_fields=["payload"])
+        with (
+            patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)),
+            patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
+        ):
+            fila, = self.leer(periodo)["filas"]
+        self.assertEqual((fila["monto_mensual"], fila["estado"], fila["sucursal_id"]),
+                         (Decimal("25.00"), "COMPLETO", self.sucursal.pk))
         with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
             self.assertFalse(self.leer(periodo)["filas"])
 
