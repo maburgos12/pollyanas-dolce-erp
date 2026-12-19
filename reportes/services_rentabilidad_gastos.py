@@ -40,12 +40,12 @@ def _archivo_disponible(nombre):
 
 
 def _empaque_point_documentado(gasto, periodo):
-    """Reconoce las asignaciones internas de octubre respaldadas por Point."""
+    """Reconoce las asignaciones internas respaldadas por Point."""
     from core.models import AuditLog
 
     destino = gasto.centro_costo.sucursal_id
-    if (periodo != date(2026, 10, 1) or gasto.periodo != periodo or not destino
-            or gasto.external_key != f"POINT-EMPAQUE-2026-10-SUC-{destino}"):
+    if (gasto.periodo != periodo or not destino
+            or gasto.external_key != f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-{destino}"):
         return None
     eventos = list(AuditLog.objects.filter(
         action__in=("CREATE", "UPDATE"), model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
@@ -60,7 +60,7 @@ def _empaque_point_documentado(gasto, periodo):
             or len(set(ids)) != len(ids) or evidencia.get("periodo") != periodo.isoformat()
             or evidencia.get("importe") != str(gasto.monto)
             or not isinstance(huella, str) or not re.fullmatch(r"[a-f0-9]{64}", huella)
-            or gasto.archivo_soporte != f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json"):
+            or gasto.archivo_soporte != f"reportes/soportes/{periodo:%Y-%m}/point-empaque-{huella[:22]}.json"):
         return None
     try:
         with default_storage.open(gasto.archivo_soporte, "rb") as recibo:
@@ -679,7 +679,8 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             and _vigente(r, periodo) and _coincide(r, centro, categoria.pk, obligacion)
             for r in reglas) if categoria.bucket == 'INDIRECTO_PROD' else False
         es_empaque_point = bool(gasto and categoria.codigo == "EMPAQUE"
-                               and (gasto.external_key or "").startswith("POINT-EMPAQUE-2026-10-SUC-"))
+                               and periodo in (date(2026, 10, 1), date(2026, 11, 1))
+                               and (gasto.external_key or "").startswith(f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-"))
         empaque = _empaque_point_documentado(gasto, periodo) if es_empaque_point else None
         if not es_empaque_point and (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
                 or categoria.bucket in {"MANO_OBRA_PROD", "EMPAQUE_PROD"}

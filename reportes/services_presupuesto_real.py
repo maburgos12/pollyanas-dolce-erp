@@ -214,11 +214,10 @@ class PresupuestoRealConsolidacionService:
             metadata.pop("sin_datos_fuente", None)
             metadata.pop("fuente_sin_datos_en", None)
 
-            # "Sin cambio" solo si tampoco hay una advertencia de fuente sin
-            # datos pendiente de limpiar — si la fuente se recuperó con el
-            # mismo importe, hay que persistir la limpieza del badge.
-            tenia_advertencia = bool((linea.metadata or {}).get("sin_datos_fuente"))
-            if linea.monto_real == total and linea.fuente_real == fuente and not tenia_advertencia:
+            metadata_anterior = linea.metadata or {}
+            if (linea.monto_real == total and linea.fuente_real == fuente
+                    and not metadata_anterior.get("sin_datos_fuente")
+                    and metadata_anterior.get("real_breakdown") == breakdown):
                 summary.sin_cambio += 1
                 continue
 

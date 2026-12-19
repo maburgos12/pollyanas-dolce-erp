@@ -75,7 +75,12 @@ class LectorGastosMensualesTests(TestCase):
         self.assertEqual(fila["familia"], "renta")
 
     def test_empaque_point_capturado_acredita_solo_el_recibo_integro(self):
-        periodo = date(2026, 10, 1)
+        self._verificar_empaque_point_capturado(date(2026, 10, 1))
+
+    def test_empaque_point_noviembre_reutiliza_la_validacion_del_recibo(self):
+        self._verificar_empaque_point_capturado(date(2026, 11, 1))
+
+    def _verificar_empaque_point_capturado(self, periodo):
         categoria = CategoriaGasto.objects.create(
             codigo="EMPAQUE", nombre="Empaques", capa_objetivo="FABRICACION", bucket="EMPAQUE_PROD",
         )
@@ -88,13 +93,13 @@ class LectorGastosMensualesTests(TestCase):
         huella = hashlib.sha256(contenido).hexdigest()
         gasto = self.gasto(
             periodo=periodo, categoria_gasto=categoria, monto=Decimal("25.00"),
-            external_key=f"POINT-EMPAQUE-2026-10-SUC-{self.sucursal.pk}",
-            archivo_soporte=f"reportes/soportes/2026-10/point-empaque-{huella[:22]}.json",
+            external_key=f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-{self.sucursal.pk}",
+            archivo_soporte=f"reportes/soportes/{periodo:%Y-%m}/point-empaque-{huella[:22]}.json",
         )
         bitacora = AuditLog.objects.create(
             action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
             payload={"tipo": "TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", "point": [100],
-                     "periodo": "2026-10-01", "importe": "25.00", "sha256": huella,
+                     "periodo": periodo.isoformat(), "importe": "25.00", "sha256": huella,
                      "recibo": gasto.archivo_soporte,
                      "regla": regla.pk, "rubro": rubro.pk},
         )
@@ -117,6 +122,11 @@ class LectorGastosMensualesTests(TestCase):
                          (Decimal("25.00"), "COMPLETO", self.sucursal.pk))
         with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
             self.assertFalse(self.leer(periodo)["filas"])
+        if periodo.month == 11:
+            gasto.archivo_soporte = gasto.archivo_soporte.replace("2026-11", "2026-10")
+            gasto.save(update_fields=["archivo_soporte"])
+            with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
+                self.assertFalse(self.leer(periodo)["filas"])
 
     def test_recibo_compartido_20_80_conserva_centavos_y_area(self):
         self.gasto(centro_costo=self.compartido, monto=Decimal("66210.12"))
