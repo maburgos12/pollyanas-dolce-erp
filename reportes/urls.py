@@ -149,6 +149,11 @@ urlpatterns = [
         views.gastos_operativos_manual_delete,
         name="gastos_operativos_manual_delete",
     ),
+    path(
+        "gastos-operativos/<int:gasto_id>/sustituir-cfdi/",
+        views.gastos_operativos_sustituir_cfdi,
+        name="gastos_operativos_sustituir_cfdi",
+    ),
     path("gastos-operativos/importar/", views.gastos_operativos_importar, name="gastos_operativos_importar"),
     path("costo-receta/", views.costo_receta, name="costo_receta"),
     path("consumo/", views.consumo, name="consumo"),

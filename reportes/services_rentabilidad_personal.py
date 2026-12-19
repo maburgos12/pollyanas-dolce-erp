@@ -339,13 +339,16 @@ def leer_personal_mensual(periodo: date) -> dict:
         if not _rcv_respaldo_valido(sid):
             pendientes.extend(filas_pendientes_vacias)
 
-    for sid, codigo in Sucursal.objects.filter(activa=True).values_list("id", "codigo"):
+    activas = Sucursal.objects.filter(activa=True).only("codigo", "activa", "en_preparacion", "fecha_apertura")
+    for sucursal in activas:
+        sid = sucursal.pk
         # The documented CEDIS location is not a retail payroll obligation.
         # Unknown active locations retain their warnings; actual rows above
         # are never removed, including payroll or SUA assigned to this center.
-        if codigo == "CEDIS" and sid not in comerciales:
+        if sucursal.codigo == "CEDIS" and sid not in comerciales:
             continue
-        if sid not in importes:
+        abierta = sucursal.esta_operativa(fin)
+        if abierta and sid not in importes:
             pendientes.append(_fila(
                 periodo, origen="NOMINA", registro_id=None, sucursal_id=sid, familia="nomina",
                 concepto="Nómina ERP", detalle="No hay nómina cerrada o pagada de ventas asignada a esta sucursal en el mes.",
@@ -366,6 +369,8 @@ def leer_personal_mensual(periodo: date) -> dict:
                            "sucursal." if sid in reparto_rcv else "")
                     ),
                 ))
+                continue
+            if not abierta:
                 continue
             pendientes.append(_fila(
                 periodo, origen="SIPARE", registro_id=None, sucursal_id=sid,
