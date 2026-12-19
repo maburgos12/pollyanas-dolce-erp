@@ -3,7 +3,8 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase
+from django.test import Client, TestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from core.models import AuditLog, Sucursal
@@ -106,8 +107,21 @@ class CfdiSoporteTests(TestCase):
         self.cfdi.estatus = 'cancelado'
         self.cfdi.save(update_fields=['estatus'])
         self.assertEqual(leer_gastos_mensuales(octubre)['filas'][0]['estado'], 'PARCIAL')
-        self.sustituir(nuevo, sustituye_id=anterior_id)
-        self.sustituir(nuevo, sustituye_id=anterior_id)
+        url = reverse('reportes:gastos_operativos_sustituir_cfdi', args=[self.gasto.pk])
+        tabla = reverse('reportes:gastos_operativos_importar')
+        destino = f'{tabla}?manual_periodo=2026-10#gasto-{self.gasto.pk}'
+        self.client.force_login(self.user)
+        pantalla = self.client.get(tabla, {'manual_periodo': '2026-10'})
+        self.assertContains(pantalla, url)
+        self.assertContains(pantalla, self.cfdi.uuid)
+        datos = {'cfdi_uuid': nuevo.uuid, 'sustituye_id': anterior_id, 'motivo': 'Mismo servicio confirmado.'}
+        response = self.client.post(url, datos, HTTP_ACCEPT='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['ok'])
+        self.assertEqual(response.json()['redirect'], destino)
+        reintento = self.client.post(url, datos)
+        self.assertRedirects(reintento, destino, fetch_redirect_response=False)
+        self.assertNotContains(self.client.get(tabla, {'manual_periodo': '2026-10'}), url)
         self.gasto.refresh_from_db()
         self.assertEqual((self.gasto.cfdi_soporte_id, self.gasto.monto, self.gasto.periodo),
                          (nuevo.pk, Decimal('100'), octubre))
@@ -122,6 +136,36 @@ class CfdiSoporteTests(TestCase):
         payload = cambios.last().payload
         self.assertEqual(payload['antes'], {'cfdi_soporte_id': anterior_id, 'uuid': self.cfdi.uuid})
         self.assertEqual(payload['despues'], {'cfdi_soporte_id': nuevo.pk})
+
+    def test_captura_rechaza_usuario_sin_gestion_csrf_y_datos_invalidos(self):
+        self.vincular()
+        original = self.cfdi.pk
+        self.cfdi.estatus = 'cancelado'
+        self.cfdi.save(update_fields=['estatus'])
+        nuevo = self.reemplazo()
+        url = reverse('reportes:gastos_operativos_sustituir_cfdi', args=[self.gasto.pk])
+        datos = {'cfdi_uuid': nuevo.uuid, 'sustituye_id': original, 'motivo': 'Mismo servicio confirmado.'}
+        lector = get_user_model().objects.create_user('lector-cfdi')
+        self.client.force_login(lector)
+        self.assertEqual(self.client.post(url, datos).status_code, 403)
+
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.user)
+        sin_token = csrf.post(url, datos)
+        self.assertRedirects(sin_token, reverse("login"), fetch_redirect_response=False)
+        self.gasto.refresh_from_db()
+        self.assertEqual(self.gasto.cfdi_soporte_id, original)
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        for fallo in ({'cfdi_uuid': 'invalido'}, {'sustituye_id': nuevo.pk}, {'motivo': ' '}):
+            with self.subTest(fallo=fallo):
+                respuesta = self.client.post(url, {**datos, **fallo}, HTTP_ACCEPT='application/json')
+                self.assertIn(respuesta.status_code, (400, 409))
+                self.assertFalse(respuesta.json()['ok'])
+        self.gasto.refresh_from_db()
+        self.assertEqual(self.gasto.cfdi_soporte_id, original)
+        self.assertEqual(GastoOperativoMensual.objects.count(), 1)
+        self.assertEqual(AuditLog.objects.filter(model='reportes.GastoOperativoMensual').count(), 1)
 
     def test_sustitucion_exige_conciliacion_explicita_y_cancelacion(self):
         self.vincular()

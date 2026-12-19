@@ -1,5 +1,9 @@
 # Cobertura de acciones sin perder contexto
 
+### Reportes · sustitución de CFDI en gastos operativos
+
+La acción de la tabla del periodo usa `data-async-action` y el toast global. Un error JSON conserva los campos y habilita el reintento. El éxito y el POST tradicional vuelven al periodo del gasto y a su fila. El servicio audita la identidad del CFDI anterior y del vigente y conserva el mismo gasto ante un reintento. Pruebas en `reportes.tests_cfdi_soporte`.
+
 ### Rentabilidad · referencia presupuestaria (6 de diciembre de 2026)
 
 Previsualizar XLSX y conservar sólo sus agregados usa `data-async-action`, toast global y bloqueo exclusivo del botón enviado. Preview no escribe; confirmación firmada por autor y ámbito, con vencimiento, preserva el intento y devuelve el mismo recibo al reintentar. Los errores async conservan archivo y confirmación, sin reemplazar formularios. Cambiar el archivo invalida la confirmación anterior, incluso si su respuesta de preview llega después del cambio. POST tradicional vuelve a `#referencia-resultado`; el navegador requiere volver a seleccionar el archivo tras error tradicional. GET no escribe ni elige otra revisión/año/versión. Pruebas: `rentabilidad.tests_referencia_presupuesto`; QA local en Chrome y WebKit móvil emulado verificó recuperación entre sesiones, reintento sin duplicación, invalidación de vista previa y desplazamiento de tablas. Evidencia externa en la tarea `rentabilidad-conciliacion-fuentes-2027`. Producción e iPhone físico pendientes.
