@@ -877,6 +877,15 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         mismo_rubro = rubro.pk in rubros_con_fuente
         misma_familia = any(f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia
                            for f in resultado["filas"])
+        if linea.monto_real == 0 and linea.fuente_real.startswith("MANUAL:") and (mismo_rubro or misma_familia):
+            capturas = (linea.metadata or {}).get("capturas") or []
+            if isinstance(capturas, list) and capturas and isinstance(capturas[-1], dict):
+                ultima = capturas[-1]
+                if (ultima.get("monto") == "0.00" and ultima.get("motivo")
+                        and linea.fuente_real == f"MANUAL:{ultima.get('usuario')}"[:100]):
+                    # El cero documentado no es un segundo cargo. Se conserva
+                    # la lectura del gasto nativo y sus propias comprobaciones.
+                    continue
         if mismo_rubro:
             espejo = (_espejo_refacciones_acreditado(linea, resultado["filas"], gastos)
                       if linea.fuente_real.startswith("MANUAL:") else None)

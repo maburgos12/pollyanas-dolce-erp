@@ -19,8 +19,8 @@ from maestros.models import Insumo
 from pos_bridge.models import PointBranch, PointTransferLine
 
 from .services_transferencias_gastos import (
-    CONCEPTO_EMPAQUE_MATRIZ, _valorar_limpieza, acreditar_limpieza_en_cierre,
-    leer_empaque_matriz_recibido, leer_limpieza_recibida,
+    CONCEPTO_DOMO, CONCEPTO_EMPAQUE_MATRIZ, _valorar_limpieza, acreditar_limpieza_en_cierre,
+    leer_domo_recibido, leer_empaque_matriz_recibido, leer_limpieza_recibida,
 )
 
 
@@ -128,6 +128,36 @@ class LimpiezaRecibidaTests(SimpleTestCase):
     def test_empaque_queda_acotado_a_los_meses_revisados(self):
         self.assertEqual(leer_empaque_matriz_recibido(date(2026, 9, 1), set()),
                          {"filas": [], "pendientes": []})
+
+
+    def test_domo_solo_imputa_el_movimiento_point_y_coteja_ambas_claves_de_catalogo(self):
+        modulo = "rentabilidad.services_transferencias_gastos."
+        linea = self.linea(3, destino=1, insumo=426)
+        with (
+            patch(modulo + "_recepciones", return_value=[linea]) as recepciones,
+            patch(modulo + "LineaReceta.objects.filter") as recetas,
+            patch(modulo + "ConsumoInsumoMensual.objects.filter") as consumos,
+            patch(modulo + "GastoOperativoMensual.objects.filter") as gastos,
+            patch(modulo + "LineaPresupuestoMensual.objects.filter") as rubros,
+        ):
+            recetas.return_value.exists.return_value = False
+            consumos.return_value.exclude.return_value.exists.return_value = False
+            gastos.return_value.exists.return_value = False
+            rubros.return_value.exists.return_value = False
+            filas = leer_domo_recibido(self.periodo, {99})["filas"]
+            recepciones.assert_called_once_with(
+                self.periodo, {99}, insumo_id=426, insumo__codigo_point="M2416", insumo__tipo_item="EMPAQUE",
+            )
+            recetas.assert_called_once_with(cantidad__gt=0, insumo_id__in={192, 426})
+            consumos.return_value.exclude.assert_called_once_with(alerta="SIN_DATOS")
+            self.assertEqual([(f["concepto"], f["monto_mensual"]) for f in filas],
+                             [(CONCEPTO_DOMO, Decimal("6.20"))])
+
+            consumos.return_value.exclude.return_value.exists.return_value = True
+            lectura = leer_domo_recibido(self.periodo, {99})
+            self.assertEqual(lectura["filas"], [])
+            self.assertEqual(lectura["pendientes"][0]["soporte"]["incidencias_point"],
+                             [(3, "POSIBLE_COSTO_YA_RECONOCIDO")])
 
 
 class LimpiezaRecepcionConciliadaTests(TestCase):

@@ -185,6 +185,21 @@ class LectorGastosMensualesTests(TestCase):
         self.assertEqual(manual["motivo_revision"], "MISMA_FAMILIA")
         self.assertEqual(manual["monto_original"], Decimal("111.00"))
 
+    def test_cero_manual_con_motivo_no_duplica_el_gasto_nativo(self):
+        self.regla()
+        self.gasto()
+        for rubro in (self.rubro, RubroPresupuesto.objects.create(
+            area=self.area, sucursal=self.rubro.sucursal, concepto="Renta equipo",
+            tipo="EGRESO", metadata={"familia": "renta"},
+        )):
+            LineaPresupuestoMensual.objects.create(
+                rubro=rubro, periodo=self.mes, monto_real=Decimal("0.00"), fuente_real="MANUAL:responsable",
+                metadata={"capturas": [{"usuario": "responsable", "monto": "0.00", "motivo": "Sin cargo adicional"}]},
+            )
+        resultado = self.leer()
+        self.assertEqual(len(resultado["filas"]), 1)
+        self.assertFalse([f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"])
+
     def test_bimestral_conocido_sin_cobertura_queda_pendiente(self):
         recurrente = GastoRecurrente.objects.create(area=self.area, rubro=self.rubro, centro_costo=self.centro,
                                                    categoria_gasto=self.categoria, concepto="Servicio bimestral")

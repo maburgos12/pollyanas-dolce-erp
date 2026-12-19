@@ -15,8 +15,11 @@ from reportes.services_rentabilidad_gastos import _fila
 CONCEPTO = "Artículos para aseo y limpieza"
 CATEGORIAS_LIMPIEZA = ("LIMPIEZA", "HIGIENE Y LIMPIEZA")
 CONCEPTO_EMPAQUE_MATRIZ = "Caja Cheesecake Grande recibida en Matriz"
+CONCEPTO_DOMO = "Domo 6 Bollos M2416 recibido en sucursal"
 _INSUMO_CAJA_MATRIZ = 173
 _RUBRO_EMPAQUE_MATRIZ = 1080
+_INSUMO_DOMO_POINT = 426
+_DOMOS_PARA_COTEJO = (192, _INSUMO_DOMO_POINT)
 _PERIODOS_VERIFICADOS = {date(2026, 10, 1), date(2026, 11, 1)}
 _CENTAVO = Decimal("0.01")
 
@@ -118,16 +121,41 @@ def leer_empaque_matriz_recibido(periodo, sucursales_centrales):
         insumo__codigo_point="8058", insumo__tipo_item="EMPAQUE",
         erp_destination_branch__codigo="MATRIZ",
     )
+    return _valorar_empaques(
+        lineas, periodo, sucursales_centrales, CONCEPTO_EMPAQUE_MATRIZ,
+        insumos_a_cotejar={_INSUMO_CAJA_MATRIZ}, filtro_rubro={"rubro_id": _RUBRO_EMPAQUE_MATRIZ},
+    )
+
+
+def leer_domo_recibido(periodo, sucursales_centrales):
+    """Imputa los detalles Point M2416; el homónimo sólo participa en la guarda."""
+    if periodo not in _PERIODOS_VERIFICADOS:
+        return {"filas": [], "pendientes": []}
+    lineas = _recepciones(
+        periodo, sucursales_centrales, insumo_id=_INSUMO_DOMO_POINT,
+        insumo__codigo_point="M2416", insumo__tipo_item="EMPAQUE",
+    )
+    return _valorar_empaques(
+        lineas, periodo, sucursales_centrales, CONCEPTO_DOMO,
+        insumos_a_cotejar=set(_DOMOS_PARA_COTEJO),
+        filtro_rubro={"rubro__concepto__iexact": "Etiquetas, bolsas, cajas y empaques"},
+        excluir_consumo_sin_datos=True,
+    )
+
+
+def _valorar_empaques(
+    lineas, periodo, sucursales_centrales, concepto, *, insumos_a_cotejar, filtro_rubro,
+    excluir_consumo_sin_datos=False,
+):
     if not lineas:
         return {"filas": [], "pendientes": []}
-
-    destinos = {l.erp_destination_branch_id for l in lineas}
-    costo_en_producto = (
-        LineaReceta.objects.filter(insumo_id=_INSUMO_CAJA_MATRIZ, cantidad__gt=0).exists()
-        or ConsumoInsumoMensual.objects.filter(
-            periodo=periodo, insumo_id=_INSUMO_CAJA_MATRIZ, costo_real__gt=0,
-        ).exists()
+    destinos = {linea.erp_destination_branch_id for linea in lineas}
+    consumo = ConsumoInsumoMensual.objects.filter(
+        periodo=periodo, costo_real__gt=0, insumo_id__in=insumos_a_cotejar,
     )
+    if excluir_consumo_sin_datos:
+        consumo = consumo.exclude(alerta=ConsumoInsumoMensual.ALERTA_SIN_DATOS)
+    costo_en_producto = LineaReceta.objects.filter(cantidad__gt=0, insumo_id__in=insumos_a_cotejar).exists() or consumo.exists()
     otro_gasto = GastoOperativoMensual.objects.filter(
         Q(periodo=periodo) | Q(cobertura_mes_inicio__lte=periodo, cobertura_mes_fin__gte=periodo),
         Q(centro_costo__sucursal_id__in=destinos | sucursales_centrales)
@@ -136,12 +164,12 @@ def leer_empaque_matriz_recibido(periodo, sucursales_centrales):
         tipo_dato=GastoOperativoMensual.TIPO_DATO_REAL,
         monto__gt=0,
     ).exists() or LineaPresupuestoMensual.objects.filter(
-        periodo=periodo, version="ORIGINAL", rubro_id=_RUBRO_EMPAQUE_MATRIZ,
-        rubro__sucursal_id__in=destinos, rubro__activo=True, monto_real__gt=0,
+        periodo=periodo, version="ORIGINAL", rubro__sucursal_id__in=destinos,
+        rubro__activo=True, monto_real__gt=0, **filtro_rubro,
     ).exists()
     return _valorar_limpieza(
-        lineas, periodo, {_INSUMO_CAJA_MATRIZ} if costo_en_producto else set(),
-        destinos if otro_gasto else set(), concepto=CONCEPTO_EMPAQUE_MATRIZ,
+        lineas, periodo, insumos_a_cotejar if costo_en_producto else set(),
+        destinos if otro_gasto else set(), concepto=concepto,
     )
 
 
