@@ -5091,8 +5091,8 @@ if (operation === "refresh-during-capture") {
     const results = {
       conflict: await run(409, {detail: "Point aún no confirma Enviado"}),
       unavailable: await run(503, {detail: "Point no disponible"}),
-      authorized: await run(200, {estado_sync: "AUTORIZADO"}),
-      updated: await run(200, {estado_sync: "ACTUALIZADO"})
+      authorized: await run(200, {estado_sync: "AUTORIZADO", parada: {id: 4}}),
+      updated: await run(200, {estado_sync: "ACTUALIZADO", parada: {id: 4}})
     };
     process.stdout.write(JSON.stringify(results));
   })().catch((error) => { console.error(error); process.exitCode = 1; });
@@ -5238,11 +5238,11 @@ if (operation === "refresh-during-capture") {
         self.assertEqual(result["authorized"]["rendered"]["screen"], "carga")
         self.assertIn("autorizada", result["authorized"]["rendered"]["message"])
         self.assertIsNone(result["authorized"]["rendered"]["rutaActiva"])
-        self.assertEqual(result["authorized"]["drafts"], {"sucursal": 0, "encoladas": 0})
+        self.assertEqual(result["authorized"]["drafts"], {"sucursal": 1, "encoladas": 1})
         self.assertEqual(result["updated"]["rendered"]["screen"], "carga")
         self.assertIn("sincronizado", result["updated"]["rendered"]["message"])
         self.assertIsNone(result["updated"]["rendered"]["rutaActiva"])
-        self.assertEqual(result["updated"]["drafts"], {"sucursal": 0, "encoladas": 0})
+        self.assertEqual(result["updated"]["drafts"], {"sucursal": 1, "encoladas": 1})
 
     def test_pwa_recarga_cedis_sin_red_no_se_encola_pero_otras_mutaciones_si(self):
         result = json.loads(self.run_pwa_contract("recarga-offline"))

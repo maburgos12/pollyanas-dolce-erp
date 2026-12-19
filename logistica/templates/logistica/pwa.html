@@ -4065,7 +4065,7 @@
           }
           return renderRutaCarga("✅ Point sincronizado. Revisa la carga del siguiente tramo.");
         } catch (error) {
-          return renderRutaActiva(error?.message === "Sesión expirada" ? "Tu sesión expiró. Vuelve a iniciar sesión." : "Recupera la señal y vuelve a consultar la recarga en Mi ruta.");
+          return renderRutaActiva(error?.message === "Sesión expirada" ? "Tu sesión expiró. Vuelve a iniciar sesión." : "Consultar la recarga requiere conexión. Recupera la señal y vuelve a Mi ruta.");
         }
       }
 
