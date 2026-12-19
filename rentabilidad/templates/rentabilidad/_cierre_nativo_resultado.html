@@ -17,6 +17,24 @@
 </details>
 <p>Resultado operativo presupuestado: {% if revision.contenido.resultado_operativo_presupuesto is not None %}${{ revision.contenido.resultado_operativo_presupuesto|floatformat:2|intcomma }}{% else %}No calculable{% endif %}.</p>
 <p>Resultado operativo real{% if not revision.contenido.completo %} · Parcial · subtotal documentado{% endif %}: {% if revision.contenido.resultado_operativo_real is not None %}${{ revision.contenido.resultado_operativo_real|floatformat:2|intcomma }}{% else %}Faltan fuentes para calcularlo{% endif %}.</p>
+{% with gastos=revision.contenido.revision_gastos %}
+{% if gastos %}
+<details><summary>Revisar gastos y partidas por conciliar</summary>
+{% if gastos.sin_enlace %}<p>Partidas presupuestarias sin vínculo al real</p>
+<ul>{% for area, cantidad in gastos.sin_enlace.items %}<li>{{ area }} · {{ cantidad }}</li>{% endfor %}</ul>{% endif %}
+{% if gastos.fuentes_sin_datos %}<p>Partidas cuya fuente no devolvió datos</p>
+<ul>{% for area, cantidad in gastos.fuentes_sin_datos.items %}<li>{{ area }} · {{ cantidad }}</li>{% endfor %}</ul>{% endif %}
+{% if gastos.desgloses %}<p>Partidas con fuente o desglose por revisar</p>
+<ul>{% for area, cantidad in gastos.desgloses.items %}<li>{{ area }} · {{ cantidad }}</li>{% endfor %}</ul>{% endif %}
+{% if gastos.fuentes %}<p>Fuentes operativas por revisar. Los importes corresponden a los registros de origen.</p>
+<ul>{% for fuente in gastos.fuentes %}
+<li>{{ fuente.concepto }} · {{ fuente.origen }}{% if fuente.registro_id %} #{{ fuente.registro_id }}{% endif %}
+{% if fuente.importe_origen is not None %} · ${{ fuente.importe_origen|floatformat:2|intcomma }}{% endif %}.
+{{ fuente.detalle }}{% for id, motivo in fuente.incidencias %} Detalle Point #{{ id }}.{% endfor %}</li>
+{% endfor %}</ul>{% endif %}
+</details>
+{% endif %}
+{% endwith %}
 {% if revision.contenido.limpieza_acreditada or revision.contenido.rcv_acreditado %}
 <details><summary>Ver evidencia de limpieza y RCV</summary>
 {% if revision.contenido.limpieza_acreditada %}<ul>

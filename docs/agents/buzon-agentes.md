@@ -425,3 +425,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Quién**: Codex Rentabilidad, tarea `limpieza-rcv-fase-uno`, con Opus y Sonnet. Continúa la parte de RCV de #1957 en alcance separado para conservar los resultados del ERP.
 - **Archivos**: `rentabilidad/services_transferencias_gastos.py`, `rentabilidad/services_cierre_evidencia.py`, `rentabilidad/services_resultado.py`, `rentabilidad/services_cierre_nativo.py`, `rentabilidad/templates/rentabilidad/_cierre_nativo_resultado.html` y las pruebas del cierre y de las transferencias.
 - **Coordinación**: #1957 sigue en borrador y conserva los empaques. Antes de cualquier integración posterior, combinar una sola implementación de evidencia RCV entre ambas ramas. Esta tarea queda local y no ordena despliegues.
+
+### 2026-12-18 · Revisión de pendientes por origen de gasto
+
+- **Quién**: Codex Rentabilidad. Continuación local de `limpieza-rcv-fase-uno`; se conserva el commit de la fase inicial como corte comparativo.
+- **Archivos**: lectores de gasto `reportes/services_rentabilidad_gastos.py`, cierre `rentabilidad/services_cierre_nativo.py` y `rentabilidad/services_cierre_evidencia.py`, detalle de cierre y regresiones correspondientes.
+- **Resultado esperado**: distinguir cargos, coincidencias débiles de gasto e incidencias de Point de los vínculos presupuestarios pendientes. Verificación local sin orden de publicación.
+- **Cobertura de sucursal**: `reportes/services_rentabilidad_personal.py` y `reportes/tests_rentabilidad_personal.py`. Usar el estado operativo histórico en las alertas por ausencia. Toda nómina o carga registrada conserva su tratamiento.

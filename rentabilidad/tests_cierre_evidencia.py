@@ -5,7 +5,10 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .services_cierre_evidencia import acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo
+from .services_cierre_evidencia import (
+    acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo,
+    revisar_cobertura_gastos,
+)
 
 
 class CierreEvidenciaTests(SimpleTestCase):
@@ -131,6 +134,35 @@ class CierreEvidenciaTests(SimpleTestCase):
                 self.assertEqual(fondos["gastos-venta"]["real_documentado"], Decimal("200"))
                 self.assertEqual(fondos["gastos-venta"]["reales_documentados"], 3)
                 self.assertEqual(fondos["gastos-venta"]["reales_pendientes"], 0 if acredita else 1)
+
+
+class RevisionCoberturaGastosTests(SimpleTestCase):
+    def test_separa_partidas_sin_vinculo_desgloses_y_fuentes_operativas(self):
+        base = dict(clave="gastos-venta", real_observado=None, real_documentado=None,
+                    pendientes_fuentes=0, estado_real="SIN_FUENTE")
+        filas = [
+            base, dict(base, estado_real="REFERENCIA_PRESUPUESTARIA_SIN_REAL"),
+            dict(base, estado_real="SIN_DATOS_FUENTE"),
+            dict(base, real_observado=Decimal("90"), estado_real="DESGLOSE_NO_CONCILIA"),
+            dict(base, real_documentado=Decimal("25"), pendientes_fuentes=1),
+            dict(base, evidencia_integral={"tipo": "POINT_TRANSFERENCIA"}),
+            dict(base, clave="costos"),
+        ]
+        costos = {"pendientes": [
+            dict(origen="GASTO_OPERATIVO", concepto="Renta", registro_id=80, sucursal_id=2,
+                 monto_original=Decimal("110"), detalle="Falta soporte"),
+            dict(origen="POINT_TRANSFERENCIA", concepto="Limpieza", registro_id=99, sucursal_id=3,
+                 monto_original=None, detalle="Recepción inconsistente",
+                 soporte={"incidencias_point": [(99, "RECEPCION_SIN_VALOR_UNICO")]}),
+        ]}
+
+        revision = revisar_cobertura_gastos(filas, costos, {"gastos-venta"})
+
+        self.assertEqual(revision["sin_enlace"], {"gastos-venta": 1})
+        self.assertEqual(revision["fuentes_sin_datos"], {"gastos-venta": 1})
+        self.assertEqual(revision["desgloses"], {"gastos-venta": 2})
+        self.assertEqual(revision["fuentes"][0]["importe_origen"], Decimal("110"))
+        self.assertEqual(revision["fuentes"][1]["incidencias"], [(99, "RECEPCION_SIN_VALOR_UNICO")])
 
 
 class PrevisionesSinCargoTests(SimpleTestCase):

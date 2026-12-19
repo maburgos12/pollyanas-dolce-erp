@@ -820,10 +820,15 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             if rubro.pk not in rubros_con_fuente:
                 _pendiente(resultado, fila, "Espejo automático sin fuente económica comprobada; no se suma.")
             continue
-        posible_espejo = rubro.pk in rubros_con_fuente or any(
-            f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia for f in resultado["filas"])
-        if posible_espejo:
-            _pendiente(resultado, fila, "Captura manual posiblemente reflejada en otra fuente; requiere conciliación.")
+        mismo_rubro = rubro.pk in rubros_con_fuente
+        misma_familia = any(f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia
+                           for f in resultado["filas"])
+        if mismo_rubro:
+            _pendiente(resultado, {**fila, "motivo_revision": "MISMO_RUBRO"},
+                       "El mismo rubro tiene otra fuente. Coteja los registros para identificar el gasto.")
+        elif misma_familia:
+            _pendiente(resultado, {**fila, "motivo_revision": "MISMA_FAMILIA"},
+                       "Hay otro gasto de la misma familia en la sucursal. Confirma si corresponde a esta captura.")
         elif not linea.fuente_real.startswith("MANUAL:"):
             _pendiente(resultado, fila, "Fuente consolidada no inequívoca.")
         elif rubro.area.codigo == "gastos-venta" and not rubro.sucursal_id:

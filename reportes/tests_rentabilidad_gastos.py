@@ -164,7 +164,26 @@ class LectorGastosMensualesTests(TestCase):
         LineaPresupuestoMensual.objects.create(rubro=self.rubro, periodo=self.mes, monto_real=Decimal("13242.00"), fuente_real="MANUAL:responsable")
         resultado = self.leer()
         self.assertEqual(len(resultado["filas"]), 1)
-        self.assertTrue(any(f["origen"] == "LINEA_PRESUPUESTO" for f in resultado["pendientes"]))
+        manual, = [f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"]
+        self.assertEqual(manual["motivo_revision"], "MISMO_RUBRO")
+
+    def test_coincidencia_por_familia_queda_para_confirmar_el_origen(self):
+        self.regla()
+        self.gasto()
+        otro = RubroPresupuesto.objects.create(
+            area=self.area, sucursal=self.rubro.sucursal, concepto="Renta equipo",
+            tipo="EGRESO", metadata={"familia": "renta"},
+        )
+        LineaPresupuestoMensual.objects.create(
+            rubro=otro, periodo=self.mes, monto_real=Decimal("111.00"), fuente_real="MANUAL:responsable",
+        )
+
+        resultado = self.leer()
+
+        self.assertEqual(len(resultado["filas"]), 1)
+        manual, = [f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"]
+        self.assertEqual(manual["motivo_revision"], "MISMA_FAMILIA")
+        self.assertEqual(manual["monto_original"], Decimal("111.00"))
 
     def test_bimestral_conocido_sin_cobertura_queda_pendiente(self):
         recurrente = GastoRecurrente.objects.create(area=self.area, rubro=self.rubro, centro_costo=self.centro,

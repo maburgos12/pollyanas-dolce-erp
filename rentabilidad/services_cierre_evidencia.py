@@ -181,3 +181,41 @@ def acreditar_evidencia_gastos(periodo, filas, fondos):
 
 def _destino(fila):
     return fila['rubro_id'], fila['area'], fila['sucursal_id']
+
+
+def revisar_cobertura_gastos(filas, costos, claves):
+    """Explica el trabajo del mes sin inferir que un faltante presupuestario es un cargo."""
+    sin_enlace = Counter()
+    fuentes_sin_datos = Counter()
+    desgloses = Counter()
+    for fila in filas:
+        clave = fila["clave"]
+        if clave not in claves:
+            continue
+        if (fila["real_observado"] is None and fila["real_documentado"] is None
+                and not fila.get("evidencia_integral")):
+            if fila["estado_real"] == "SIN_FUENTE":
+                sin_enlace[clave] += 1
+                continue
+            if fila["estado_real"] == "SIN_DATOS_FUENTE":
+                fuentes_sin_datos[clave] += 1
+                continue
+        if fila["pendientes_fuentes"] or (fila["real_documentado"] is None
+                and fila["estado_real"] not in {
+                    "NO_APLICA", "INCLUIDO_EN_REAL", "REFERENCIA_PRESUPUESTARIA_SIN_REAL",
+                    "CICLO_SIN_FACTURA_DEL_MES",
+                } and not fila.get("evidencia_integral")):
+            desgloses[clave] += 1
+
+    fuentes = []
+    for f in costos["pendientes"]:
+        incidencias = (f.get("soporte") or {}).get("incidencias_point", []) if f["origen"] == "POINT_TRANSFERENCIA" else []
+        fuentes.append({
+            "origen": f["origen"], "registro_id": f["registro_id"], "regla_id": f.get("regla_id"),
+            "concepto": f["concepto"], "sucursal_id": f["sucursal_id"], "importe_origen": f["monto_original"] or None,
+            "motivo": f.get("motivo_revision", ""), "detalle": f["detalle"], "incidencias": incidencias,
+        })
+    return {
+        "sin_enlace": dict(sin_enlace), "fuentes_sin_datos": dict(fuentes_sin_datos),
+        "desgloses": dict(desgloses), "fuentes": fuentes,
+    }
