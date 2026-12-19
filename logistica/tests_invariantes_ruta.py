@@ -2933,7 +2933,120 @@ class RecargaCedisInvariantTests(LogisticaInvariantFixtures):
             secure=True,
         )
 
+    @patch("logistica.tasks.procesar_recarga_cedis_automatica.delay")
+    def test_llegue_cedis_con_point_ocupado_conserva_solicitud(self, delay):
+        from django.db import connections
+        from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID
+
+        other_connection = connections["default"].copy()
+        try:
+            with other_connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
+                with self.captureOnCommitCallbacks(execute=True):
+                    first = self._post(protocolo_recarga=1)
+                    repeated = self._post(protocolo_recarga=1)
+        finally:
+            other_connection.close()
+
+        self.assertEqual(first.status_code, 202, first.content)
+        self.assertEqual(repeated.status_code, 202, repeated.content)
+        self.assertEqual(first.json()["estado_sync"], "EN_PROCESO")
+        self.assertEqual(first.json()["solicitud_id"], repeated.json()["solicitud_id"])
+        delay.assert_called_once()
+        self.assertFalse(EventoRuta.objects.filter(
+            ruta=self.ruta, parada=self.cedis, tipo=EventoRuta.TIPO_RECARGA_CEDIS,
+        ).exists())
+
     def test_llegue_cedis_recupera_sesion_y_toma_enviado_sin_recepcion_solo_del_tramo(self):
+        self._comprobar_recarga_con_point_sintetico(encolada=False)
+
+    def test_llegue_cedis_retoma_lock_y_confirma_una_recarga_sin_alterar_captura_previa(self):
+        self._comprobar_recarga_con_point_sintetico(encolada=True)
+
+    @patch("logistica.tasks.procesar_recarga_cedis_automatica.delay")
+    def test_llegue_cedis_descarta_solicitud_si_cambia_tramo_con_el_mismo_cedis(self, delay):
+        from .tasks import procesar_recarga_cedis_automatica
+
+        with self.captureOnCommitCallbacks(execute=True):
+            recibo = self._post(protocolo_recarga=1)
+        self.assertEqual(recibo.status_code, 202, recibo.content)
+
+        ParadaRuta.objects.filter(pk=self.parada.pk).update(orden=self.parada.orden + 2)
+        with patch("pos_bridge.services.transfer_extractor.PointHttpSessionService.create") as abrir:
+            resultado = procesar_recarga_cedis_automatica(**delay.call_args.kwargs)
+        self.assertEqual(resultado["estado_sync"], "OBSOLETA")
+        abrir.assert_not_called()
+        estado = self.client.get(
+            self.url, {"solicitud_id": recibo.json()["solicitud_id"]}, secure=True,
+        )
+        self.assertEqual(estado.status_code, 409)
+        self.assertEqual(estado.json()["estado_sync"], "OBSOLETA")
+        self.assertFalse(EventoRuta.objects.filter(
+            ruta=self.ruta, parada=self.cedis, tipo=EventoRuta.TIPO_RECARGA_CEDIS,
+        ).exists())
+
+    @patch("logistica.tasks.procesar_recarga_cedis_automatica.delay")
+    def test_llegue_cedis_agota_espera_y_una_solicitud_nueva_no_reemplaza_su_recibo(self, delay):
+        from django.db import connections
+        from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID
+        from .tasks import procesar_recarga_cedis_automatica
+
+        with self.captureOnCommitCallbacks(execute=True):
+            recibo = self._post(protocolo_recarga=1)
+        consulta = {"solicitud_id": recibo.json()["solicitud_id"]}
+        postulante = get_user_model().objects.create_user(username="actor-ajeno-cedis")
+        self.client.force_login(postulante)
+        self.assertEqual(self.client.get(self.url, consulta, secure=True).status_code, 403)
+        self.client.force_login(self.user)
+
+        other_connection = connections["default"].copy()
+        try:
+            with other_connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
+                resultado = procesar_recarga_cedis_automatica.apply(
+                    kwargs=delay.call_args.kwargs, retries=procesar_recarga_cedis_automatica.max_retries,
+                ).get()
+        finally:
+            other_connection.close()
+        self.assertEqual(resultado["estado_sync"], "POINT_OCUPADO")
+
+        vencida = self.client.get(self.url, consulta, secure=True)
+        self.assertEqual(vencida.status_code, 503)
+        self.assertEqual(vencida.json()["estado_sync"], "POINT_OCUPADO")
+        with self.captureOnCommitCallbacks(execute=True):
+            nueva = self._post(protocolo_recarga=1)
+        self.assertEqual(nueva.status_code, 202)
+        self.assertNotEqual(nueva.json()["solicitud_id"], consulta["solicitud_id"])
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(self.client.get(self.url, consulta, secure=True).status_code, 409)
+
+    def test_llegue_cedis_revalida_tramo_al_confirmar_el_evento(self):
+        from .services_carga_ruta import (
+            RecargaCedisSnapshotObsoleto,
+            _confirmar_recarga_cedis_atomica,
+            _snapshot_siguiente_tramo,
+            contexto_recarga_cedis,
+        )
+
+        contexto = contexto_recarga_cedis(self.ruta, self.cedis)
+        snapshot = _snapshot_siguiente_tramo(self.ruta, self.cedis, actor=self.user)
+        ParadaRuta.objects.filter(pk=self.parada.pk).update(orden=self.parada.orden + 2)
+        with self.assertRaises(RecargaCedisSnapshotObsoleto):
+            _confirmar_recarga_cedis_atomica(
+                ruta=self.ruta, user=self.user, notas="", parada=self.cedis,
+                snapshot=snapshot, estado_sync="ACTUALIZADO", motivo_autorizacion="",
+                contexto_recarga=contexto,
+            )
+        self.assertFalse(EventoRuta.objects.filter(
+            ruta=self.ruta, parada=self.cedis, tipo=EventoRuta.TIPO_RECARGA_CEDIS,
+        ).exists())
+
+    def _comprobar_recarga_con_point_sintetico(self, *, encolada):
+        from celery.exceptions import Retry
+        from django.db import connections
+        from pos_bridge.services.point_account_session_lock import POINT_ACCOUNT_SESSION_LOCK_ID
+        from .tasks import procesar_recarga_cedis_automatica
+
         checklist = RutaCargaChecklist.objects.create(ruta=self.ruta)
         capturada = RutaCargaChecklistLinea.objects.create(
             checklist=checklist, parada=self.parada_previa, source_hash="previa-inmutable",
@@ -2978,7 +3091,37 @@ class RecargaCedisInvariantTests(LogisticaInvariantFixtures):
             "pos_bridge.services.transfer_extractor.PointTransferExtractor._raw_export_path",
             return_value=Path(directory) / "transfers.json",
         ):
-            response = self._post()
+            if not encolada:
+                response = self._post()
+            else:
+                with patch.object(procesar_recarga_cedis_automatica, "delay") as lanzar:
+                    with self.captureOnCommitCallbacks(execute=True):
+                        recibo = self._post(protocolo_recarga=1)
+                    lanzar.assert_called_once()
+                self.assertEqual(recibo.status_code, 202, recibo.content)
+                parametros = lanzar.call_args.kwargs
+                consulta = {"solicitud_id": recibo.json()["solicitud_id"]}
+                other_connection = connections["default"].copy()
+                try:
+                    with other_connection.cursor() as cursor:
+                        cursor.execute("SELECT pg_advisory_lock(%s)", [POINT_ACCOUNT_SESSION_LOCK_ID])
+                        with patch.object(procesar_recarga_cedis_automatica, "retry", side_effect=Retry()) as retry:
+                            with self.assertRaises(Retry):
+                                procesar_recarga_cedis_automatica(**parametros)
+                        retry.assert_called_once_with(countdown=15)
+                        self.assertEqual(abrir.call_count, 0)
+                        self.assertEqual(self.client.get(self.url, consulta, secure=True).status_code, 202)
+                finally:
+                    other_connection.close()
+
+                resultado = procesar_recarga_cedis_automatica(**parametros)
+                self.assertEqual(resultado["estado_sync"], "ACTUALIZADO")
+                response = self.client.get(self.url, consulta, secure=True)
+                self.assertEqual(self.client.get(self.url, consulta, secure=True).json(), response.json())
+                self.assertEqual(EventoRuta.objects.filter(
+                    ruta=self.ruta, parada=self.cedis, tipo=EventoRuta.TIPO_RECARGA_CEDIS,
+                ).count(), 1)
+
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["estado_sync"], "ACTUALIZADO")
@@ -4948,8 +5091,8 @@ if (operation === "refresh-during-capture") {
     const results = {
       conflict: await run(409, {detail: "Point aún no confirma Enviado"}),
       unavailable: await run(503, {detail: "Point no disponible"}),
-      authorized: await run(200, {estado_sync: "AUTORIZADO"}),
-      updated: await run(200, {estado_sync: "ACTUALIZADO"})
+      authorized: await run(200, {estado_sync: "AUTORIZADO", parada: {id: 4}}),
+      updated: await run(200, {estado_sync: "ACTUALIZADO", parada: {id: 4}})
     };
     process.stdout.write(JSON.stringify(results));
   })().catch((error) => { console.error(error); process.exitCode = 1; });
@@ -5095,11 +5238,11 @@ if (operation === "refresh-during-capture") {
         self.assertEqual(result["authorized"]["rendered"]["screen"], "carga")
         self.assertIn("autorizada", result["authorized"]["rendered"]["message"])
         self.assertIsNone(result["authorized"]["rendered"]["rutaActiva"])
-        self.assertEqual(result["authorized"]["drafts"], {"sucursal": 0, "encoladas": 0})
+        self.assertEqual(result["authorized"]["drafts"], {"sucursal": 1, "encoladas": 1})
         self.assertEqual(result["updated"]["rendered"]["screen"], "carga")
         self.assertIn("sincronizado", result["updated"]["rendered"]["message"])
         self.assertIsNone(result["updated"]["rendered"]["rutaActiva"])
-        self.assertEqual(result["updated"]["drafts"], {"sucursal": 0, "encoladas": 0})
+        self.assertEqual(result["updated"]["drafts"], {"sucursal": 1, "encoladas": 1})
 
     def test_pwa_recarga_cedis_sin_red_no_se_encola_pero_otras_mutaciones_si(self):
         result = json.loads(self.run_pwa_contract("recarga-offline"))
@@ -5381,8 +5524,8 @@ if (operation === "refresh-during-capture") {
         html = Path("logistica/templates/logistica/pwa.html").read_text(encoding="utf-8")
         cache_match = re.search(r'const CACHE_NAME = "([^"]+)";', sw)
         self.assertIsNotNone(cache_match)
-        self.assertEqual(cache_match.group(1), "pollyanas-logistica-pwa-v112-regreso-contexto")
-        self.assertIn("?v=route-control-v112-regreso-contexto", html)
+        self.assertEqual(cache_match.group(1), "pollyanas-logistica-pwa-v113-recarga-cedis-pendiente")
+        self.assertIn("?v=route-control-v113-recarga-cedis-pendiente", html)
 
     def test_pwa_carga_por_sucursal_usa_un_solo_guardado_atomico(self):
         html = Path("logistica/templates/logistica/pwa.html").read_text(encoding="utf-8")

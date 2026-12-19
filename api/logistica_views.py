@@ -58,7 +58,10 @@ from logistica.services_carga_ruta import (
     ERROR_SYNC_CARGA_VENCIDA,
     MODO_SYNC_CARGA_REPARTIDOR,
     VIGENCIA_SYNC_CARGA_REPARTIDOR,
+    _evento_recarga_existente,
+    _validar_parada_recarga_pre_sync,
     checklist_bloquea_salida,
+    contexto_recarga_cedis,
     obtener_checklist_carga_detallado,
     registrar_recarga_cedis,
     registrar_evento_checklist_confirmado,
@@ -80,6 +83,9 @@ from logistica.services_contexto_operativo import (
 )
 from logistica.services_rutas_control import (
     LiberacionRutaError,
+    _agendar_recarga_cedis_si_pendiente,
+    lease_recarga_cedis,
+    lease_recarga_cedis_pendiente,
     liberar_ruta_con_turno,
     registrar_ubicacion_ruta,
     repartidor_participa_en_ruta,
@@ -1643,6 +1649,12 @@ class LogisticaRutaParadaEntregaView(_LogisticaBaseView):
 
 class LogisticaRutaParadaRecargaCedisView(_LogisticaBaseView):
     def post(self, request, ruta_id: int, parada_id: int):
+        return self._recarga(request, ruta_id, parada_id)
+
+    def get(self, request, ruta_id: int, parada_id: int):
+        return self._recarga(request, ruta_id, parada_id, consultar=True)
+
+    def _recarga(self, request, ruta_id, parada_id, *, consultar=False):
         if not _can_operate_pwa(request.user) and not can_manage_submodule(request.user, "logistica", "rutas"):
             return Response({"detail": "No tienes permisos para registrar recargas CEDIS."}, status=status.HTTP_403_FORBIDDEN)
 
@@ -1657,6 +1669,12 @@ class LogisticaRutaParadaRecargaCedisView(_LogisticaBaseView):
         parada = get_object_or_404(ParadaRuta.objects.select_related("punto"), pk=parada_id, ruta=ruta)
         if parada.punto.tipo != PuntoLogistico.TIPO_CEDIS:
             return Response({"detail": "Esta acción solo aplica a paradas CEDIS."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if consultar or (
+            request.data.get("protocolo_recarga") == 1
+            and request.data.get("autorizar_sin_sync") is not True
+        ):
+            return self._solicitud_recarga(request, ruta, parada, consultar=consultar)
 
         try:
             evento = registrar_recarga_cedis(
@@ -1696,6 +1714,55 @@ class LogisticaRutaParadaRecargaCedisView(_LogisticaBaseView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+    def _solicitud_recarga(self, request, ruta, parada, *, consultar):
+        lease = lease_recarga_cedis(ruta_id=ruta.pk, parada_id=parada.pk)
+        if consultar and (
+            lease is None or request.query_params.get("solicitud_id") != self._solicitud_id(lease)
+        ):
+            return Response({"detail": "La solicitud de recarga cambió. Vuelve a Mi ruta."}, status=409)
+
+        evento = _evento_recarga_existente(ruta_id=ruta.pk, parada_id=parada.pk)
+        if evento:
+            return Response({
+                "parada": ParadaRutaSerializer(parada).data,
+                "estado_sync": evento.metadata.get("estado_sync", "ACTUALIZADO"),
+            })
+
+        if not consultar and not (lease and lease_recarga_cedis_pendiente(lease)):
+            try:
+                with transaction.atomic():
+                    ruta = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
+                    ruta, parada = _validar_parada_recarga_pre_sync(ruta=ruta, parada=parada)
+                    _agendar_recarga_cedis_si_pendiente(
+                        ruta=ruta, parada=parada, user=request.user,
+                        contexto_manual=contexto_recarga_cedis(ruta, parada),
+                        notas_manual=(request.data.get("notas") or "Recarga CEDIS registrada por repartidor en PWA.").strip(),
+                    )
+            except ValidationError as exc:
+                return Response({"detail": "; ".join(exc.messages)}, status=409)
+            lease = lease_recarga_cedis(ruta_id=ruta.pk, parada_id=parada.pk)
+
+        if lease and lease_recarga_cedis_pendiente(lease):
+            return Response({
+                "estado_sync": "EN_PROCESO",
+                "solicitud_id": self._solicitud_id(lease),
+                "reintentar_en": 3,
+            }, status=202)
+
+        estado = lease.metadata.get("estado_sync") if lease else None
+        detail, http_status = {
+            "PENDIENTE_ENVIADO": ("Point aún no confirma el envío de la carga pendiente.", 409),
+            "SIN_LINEAS_POINT": ("Point aún no muestra carga enviada para este tramo.", 409),
+            "OBSOLETA": ("Cambió el tramo de la recarga. Abre Mi ruta y revisa la planeación actual.", 409),
+            "POINT_OCUPADO": ("Point siguió ocupado. Puedes solicitar otra actualización desde Mi ruta.", 503),
+        }.get(estado, ("No se pudo completar la recarga. Intenta nuevamente cuando Point esté disponible.", 503))
+        return Response({"estado_sync": estado or "ERROR_POINT", "detail": detail}, status=http_status)
+
+    @staticmethod
+    def _solicitud_id(lease):
+        return f"{lease.pk}:{lease.metadata.get('generacion', 0)}"
 
 
 class LogisticaRutaActivaView(_LogisticaBaseView):

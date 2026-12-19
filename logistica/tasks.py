@@ -10,7 +10,8 @@ from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from django.utils.html import strip_tags
 
-from core.access import can_view_module, group_name_variants
+from core.audit import log_event
+from core.access import can_manage_submodule, can_view_module, group_name_variants
 from core.email_rendering import render_email_to_string
 from core.models import AuditLog
 from pos_bridge.models import PointSyncJob
@@ -24,6 +25,7 @@ from .models import (
     EventoRuta,
     LavadoUnidad,
     ReporteUnidad,
+    Repartidor,
     RutaEntrega,
     ServicioRealizadoUnidad,
     Unidad,
@@ -40,7 +42,9 @@ from .services_carga_ruta import (
     RecargaCedisPendienteEnviado,
     RecargaCedisPointError,
     RecargaCedisSinLineasPoint,
+    RecargaCedisSnapshotObsoleto,
     registrar_recarga_cedis,
+    siguiente_parada_cedis_para_recarga,
 )
 from .services_rutas_control import (
     RECARGA_CEDIS_BACKOFF,
@@ -49,6 +53,9 @@ from .services_rutas_control import (
     _lease_token_recarga_es_actual,
     _reclamar_lease_recarga_para_procesar,
     detectar_gps_perdido,
+    lease_recarga_cedis,
+    lease_recarga_cedis_pendiente,
+    repartidor_participa_en_ruta,
 )
 
 logger = logging.getLogger(__name__)
@@ -234,12 +241,13 @@ def regularizar_turnos_de_rutas_completadas():
 
 @shared_task(
     name="logistica.tasks.procesar_recarga_cedis_automatica",
+    bind=True,
     autoretry_for=(OperationalError,),
     retry_backoff=True,
     max_retries=3,
 )
 def procesar_recarga_cedis_automatica(
-    *, ruta_id: int, parada_id: int, user_id: int | None = None, lease_token: str | None = None
+    self, *, ruta_id: int, parada_id: int, user_id: int | None = None, lease_token: str | None = None
 ):
     if not lease_token or not _lease_token_recarga_es_actual(
         ruta_id=ruta_id,
@@ -265,87 +273,136 @@ def procesar_recarga_cedis_automatica(
         }
 
     try:
-        reclamada, estado_lease = _reclamar_lease_recarga_para_procesar(
-            ruta_id=ruta_id,
-            parada_id=parada_id,
-            lease_token=lease_token,
-            user_id=user_id,
+        lease = lease_recarga_cedis(ruta_id=ruta_id, parada_id=parada_id)
+        contexto = lease.metadata.get("contexto_manual") if lease else None
+        if contexto is not None:
+            if not lease_recarga_cedis_pendiente(lease) or lease.metadata.get("lease_token") != lease_token:
+                return {"estado_sync": "OBSOLETA"}
+            # El candado externo se reclama fuera del lease EN_PROCESO para
+            # que las esperas de Point mantengan la misma solicitud encolada.
+            with point_account_session_lock(wait=False) as adquirido:
+                if adquirido:
+                    return _procesar_recarga_reclamada(
+                        ruta_id=ruta_id, parada_id=parada_id, user_id=user_id,
+                        lease_token=lease_token, contexto=contexto, notas=lease.metadata.get("notas_manual"),
+                    )
+            if self.request.retries < self.max_retries:
+                raise self.retry(countdown=15)
+            _actualizar_lease_recarga(
+                ruta_id=ruta_id, parada_id=parada_id, estado="FALLA_POINT_OCUPADO",
+                estado_sync="POINT_OCUPADO", lease_token=lease_token,
+            )
+            return {"estado_sync": "POINT_OCUPADO"}
+        return _procesar_recarga_reclamada(
+            ruta_id=ruta_id, parada_id=parada_id, user_id=user_id, lease_token=lease_token,
         )
-        if not reclamada:
-            return {
-                "estado_sync": estado_lease,
-                "ruta_id": ruta_id,
-                "parada_id": parada_id,
-            }
-
-        ruta = RutaEntrega.objects.get(pk=ruta_id)
-        parada = ruta.paradas.get(pk=parada_id)
-        user = get_user_model().objects.filter(pk=user_id).first() if user_id is not None else None
-        try:
-            evento = registrar_recarga_cedis(
-                ruta=ruta,
-                parada=parada,
-                user=user,
-                notas="Recarga CEDIS reconciliada automáticamente al confirmar permanencia.",
-            )
-        except (RecargaCedisPendienteEnviado, RecargaCedisSinLineasPoint, RecargaCedisPointError) as exc:
-            _actualizar_lease_recarga(
-                ruta_id=ruta_id,
-                parada_id=parada_id,
-                estado="BACKOFF",
-                estado_sync=exc.estado_sync,
-                proximo_intento_duracion=RECARGA_CEDIS_BACKOFF,
-                lease_token=lease_token,
-            )
-            return {
-                "estado_sync": exc.estado_sync,
-                "ruta_id": ruta_id,
-                "parada_id": parada_id,
-            }
-        except OperationalError:
-            _actualizar_lease_recarga(
-                ruta_id=ruta_id,
-                parada_id=parada_id,
-                estado="ENCOLADA",
-                lease_duracion=RECARGA_CEDIS_LEASE_ENCOLADA,
-                lease_token=lease_token,
-            )
-            raise
-        except Exception as exc:
-            _actualizar_lease_recarga(
-                ruta_id=ruta_id,
-                parada_id=parada_id,
-                estado="BACKOFF",
-                estado_sync=getattr(exc, "estado_sync", "ERROR_NO_CLASIFICADO"),
-                proximo_intento_duracion=RECARGA_CEDIS_BACKOFF,
-                error=exc,
-                lease_token=lease_token,
-            )
-            raise
-
-        estado_sync = (evento.metadata or {}).get("estado_sync", "ACTUALIZADO")
-        _actualizar_lease_recarga(
-            ruta_id=ruta_id,
-            parada_id=parada_id,
-            estado="SUPERADA",
-            estado_sync=estado_sync,
-            lease_token=lease_token,
-        )
-        return {
-            "estado_sync": estado_sync,
-            "evento_id": evento.id,
-        }
     finally:
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_unlock(%s, %s)", [ruta_id, parada_id])
         except Exception:
-            logger.exception(
-                "No se pudo liberar advisory lock de recarga para ruta=%s parada=%s.",
-                ruta_id,
-                parada_id,
-            )
+            logger.exception("No se pudo liberar el candado de recarga CEDIS para ruta=%s parada=%s.", ruta_id, parada_id)
             connection.close()
+
+
+def _procesar_recarga_reclamada(*, ruta_id, parada_id, user_id, lease_token, contexto=None, notas=None):
+    reclamada, estado_lease = _reclamar_lease_recarga_para_procesar(
+        ruta_id=ruta_id,
+        parada_id=parada_id,
+        lease_token=lease_token,
+        user_id=user_id,
+    )
+    if not reclamada:
+        return {
+            "estado_sync": estado_lease,
+            "ruta_id": ruta_id,
+            "parada_id": parada_id,
+        }
+
+    ruta = RutaEntrega.objects.get(pk=ruta_id)
+    parada = ruta.paradas.filter(pk=parada_id).first() if contexto is not None else ruta.paradas.get(pk=parada_id)
+    user = get_user_model().objects.filter(pk=user_id).first() if user_id is not None else None
+    opciones = {}
+    if contexto is not None:
+        repartidor = Repartidor.objects.filter(user_id=user_id).first() if user else None
+        autorizado = user and user.is_active and (
+            can_manage_submodule(user, "logistica", "rutas")
+            or repartidor_participa_en_ruta(ruta=ruta, repartidor=repartidor)
+        )
+        siguiente = siguiente_parada_cedis_para_recarga(ruta)
+        if parada is None or not autorizado or siguiente != parada or ruta.estatus != RutaEntrega.ESTATUS_EN_RUTA:
+            _actualizar_lease_recarga(
+                ruta_id=ruta_id, parada_id=parada_id, estado="OBSOLETA",
+                estado_sync="OBSOLETA", lease_token=lease_token,
+            )
+            return {"estado_sync": "OBSOLETA"}
+        opciones["contexto_recarga"] = contexto
+    try:
+        evento = registrar_recarga_cedis(
+            ruta=ruta,
+            parada=parada,
+            user=user,
+            notas=notas or "Recarga CEDIS reconciliada automáticamente al confirmar permanencia.",
+            **opciones,
+        )
+    except (RecargaCedisPendienteEnviado, RecargaCedisSinLineasPoint, RecargaCedisPointError) as exc:
+        _actualizar_lease_recarga(
+            ruta_id=ruta_id,
+            parada_id=parada_id,
+            estado="BACKOFF",
+            estado_sync=exc.estado_sync,
+            proximo_intento_duracion=RECARGA_CEDIS_BACKOFF,
+            lease_token=lease_token,
+        )
+        return {
+            "estado_sync": exc.estado_sync,
+            "ruta_id": ruta_id,
+            "parada_id": parada_id,
+        }
+    except OperationalError:
+        _actualizar_lease_recarga(
+            ruta_id=ruta_id,
+            parada_id=parada_id,
+            estado="ENCOLADA",
+            lease_duracion=RECARGA_CEDIS_LEASE_ENCOLADA,
+            lease_token=lease_token,
+        )
+        raise
+    except Exception as exc:
+        if contexto is not None and isinstance(exc, RecargaCedisSnapshotObsoleto):
+            _actualizar_lease_recarga(
+                ruta_id=ruta_id, parada_id=parada_id, estado="OBSOLETA",
+                estado_sync="OBSOLETA", lease_token=lease_token,
+            )
+            return {"estado_sync": "OBSOLETA"}
+        _actualizar_lease_recarga(
+            ruta_id=ruta_id,
+            parada_id=parada_id,
+            estado="BACKOFF",
+            estado_sync=getattr(exc, "estado_sync", "ERROR_NO_CLASIFICADO"),
+            proximo_intento_duracion=RECARGA_CEDIS_BACKOFF,
+            error=exc,
+            lease_token=lease_token,
+        )
+        raise
+
+    estado_sync = (evento.metadata or {}).get("estado_sync", "ACTUALIZADO")
+    _actualizar_lease_recarga(
+        ruta_id=ruta_id,
+        parada_id=parada_id,
+        estado="SUPERADA",
+        estado_sync=estado_sync,
+        lease_token=lease_token,
+    )
+    if contexto is not None:
+        log_event(
+            user, "CREATE", "logistica.EventoRuta", str(parada.id),
+            {"ruta": ruta.folio, "parada": parada.id, "tipo": EventoRuta.TIPO_RECARGA_CEDIS, "evento": evento.id},
+        )
+    return {
+        "estado_sync": estado_sync,
+        "evento_id": evento.id,
+    }
 
 
 @shared_task(

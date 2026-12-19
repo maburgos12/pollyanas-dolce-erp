@@ -419,3 +419,8 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Quién**: Codex, tarea `logistica-llegada-cedis-point`.
 - **Archivos reclamados**: `logistica/services_carga_ruta.py`, `logistica/tests_invariantes_ruta.py`, `pos_bridge/services/transfer_extractor.py` y `pos_bridge/services/movement_sync_service.py`.
 - **Coordinación**: sucesora del borrador #1958. Una sola integración de la recuperación y de la consulta de envíos para la recarga; no publicar el borrador anterior en paralelo.
+
+### 2026-12-18 · Piloto aislado de recarga CEDIS
+- **Quién**: Codex, tarea `logistica-piloto-cedis-ocupado`.
+- **Archivos reclamados**: `api/logistica_views.py`, `logistica/services_rutas_control.py`, `logistica/tasks.py`, `logistica/tests_invariantes_ruta.py` y consumidor PWA de recarga con su versión de caché.
+- **Coordinación**: solo worktree aislado y datos sintéticos. Sin integración ni publicación.

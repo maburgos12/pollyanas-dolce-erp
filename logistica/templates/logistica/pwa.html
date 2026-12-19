@@ -4023,33 +4023,49 @@
           button.textContent = "Registrando...";
         }
         try {
-          const response = await apiFetch(`/rutas/${rutaId}/paradas/${paradaId}/recarga-cedis/`, {
+          const path = `/rutas/${rutaId}/paradas/${paradaId}/recarga-cedis/`;
+          let response = await apiFetch(path, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ notas: "Recarga CEDIS registrada por repartidor en PWA." }),
+            body: JSON.stringify({ protocolo_recarga: 1, notas: "Recarga CEDIS registrada por repartidor en PWA." }),
             skipOfflineQueue: true,
           });
-          const data = await response.json().catch(() => ({}));
+          if (responseQueuedOffline(response)) {
+            return renderRutaActiva("La recarga CEDIS requiere conexión y no puede quedar pendiente en el dispositivo.");
+          }
+          let data = await response.json().catch(() => ({}));
+          const solicitud = data.solicitud_id;
+          for (let intento = 0; response.status === 202 && solicitud && intento < 20; intento += 1) {
+            if (button) button.textContent = "Esperando carga de Point…";
+            const segundos = Math.max(3, Number(data.reintentar_en) || 3);
+            await new Promise((resolve) => setTimeout(resolve, segundos * 1000));
+            response = await apiFetch(`${path}?solicitud_id=${encodeURIComponent(solicitud)}`, { cache: "no-store" });
+            data = await response.json().catch(() => ({}));
+          }
+          if (response.status === 202) {
+            return renderRutaActiva("La recarga sigue en proceso. Vuelve a consultar desde Mi ruta.", "Recarga en proceso");
+          }
           if (response.status === 409 || response.status === 503) {
-            const title = response.status === 503 ? "Point no está disponible" : "Point aún no confirma Enviado";
+            let title = "No se pudo registrar la recarga";
+            if (response.status === 503) title = "Point no está disponible";
+            if (data.estado_sync === "PENDIENTE_ENVIADO") title = "Point aún no confirma Enviado";
+            if (data.estado_sync === "OBSOLETA") title = "Cambió el tramo de la recarga";
             return renderRutaActiva(apiErrorMessage(data, "No se pudo abrir el siguiente tramo."), title);
           }
           if (!response.ok) {
             return renderRutaActiva(apiErrorMessage(data, "No se pudo registrar la recarga CEDIS."));
           }
-          if (responseQueuedOffline(response)) {
-            return renderRutaActiva("La recarga CEDIS requiere conexión y no puede quedar pendiente en el dispositivo.");
+          const estado_sync = data.estado_sync;
+          if (Number(data.parada?.id) !== Number(paradaId) || !["ACTUALIZADO", "AUTORIZADO"].includes(estado_sync)) {
+            return renderRutaActiva("No se confirmó la recarga. Vuelve a consultar desde Mi ruta.");
           }
-          descartarCapturasCargaEncoladas(rutaId);
-          state.cargaSucursal = { paradaId: null, busqueda: "", drafts: {}, guardando: false, modalAbierto: false };
           state.rutaActiva = null;
-          const estado_sync = data.estado_sync || "ACTUALIZADO";
           if (estado_sync === "AUTORIZADO") {
             return renderRutaCarga("✅ Continuación autorizada. Revisa la carga actualizada del tramo.");
           }
           return renderRutaCarga("✅ Point sincronizado. Revisa la carga del siguiente tramo.");
         } catch (error) {
-          return renderRutaActiva(error?.message === "Sesión expirada" ? "Tu sesión expiró. Vuelve a iniciar sesión." : "La recarga CEDIS requiere conexión. Recupera la señal y reintenta; la ruta no avanzó.");
+          return renderRutaActiva(error?.message === "Sesión expirada" ? "Tu sesión expiró. Vuelve a iniciar sesión." : "Consultar la recarga requiere conexión. Recupera la señal y vuelve a Mi ruta.");
         }
       }
 
@@ -5929,7 +5945,7 @@
 
       async function boot() {
         if ("serviceWorker" in navigator) {
-          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v112-regreso-contexto", { scope: "/logistica/" }).catch(() => {});
+          navigator.serviceWorker.register("{% url 'logistica:pwa_sw' %}?v=route-control-v113-recarga-cedis-pendiente", { scope: "/logistica/" }).catch(() => {});
         }
         window.addEventListener("online", () => {
           flushAllOfflineQueues();
