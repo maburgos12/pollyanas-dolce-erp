@@ -387,6 +387,60 @@ def _filas_mantenimiento_equipo(resultado, periodo):
     return rubros_con_real
 
 
+def _espejo_refacciones_acreditado(linea, filas, gastos):
+    """Reconcilia el consolidado auditado sólo contra sus dos fuentes activas."""
+    meta = linea.metadata or {}
+    soporte = meta.get("soporte_refacciones_batidora")
+    reclasificacion = meta.get("reclasificacion_real")
+    partes = meta.get("real_breakdown")
+    if (not isinstance(soporte, dict) or not isinstance(reclasificacion, dict)
+            or type(reclasificacion.get("orden_id")) is not int
+            or not isinstance(partes, list) or len(partes) != 2):
+        return None
+
+    gasto = next((g for g in gastos if g.pk == soporte.get("gasto_id")), None)
+    if not gasto or not gasto.cfdi_soporte_id or gasto.cfdi_soporte_id != soporte.get("cfdi_id"):
+        return None
+
+    try:
+        por_tipo = {p["tipo_fuente"]: (p["regla_id"], Decimal(str(p["monto"])), p["filtros"])
+                    for p in partes}
+    except (KeyError, TypeError, InvalidOperation, ValueError):
+        return None
+    if set(por_tipo) != {"GASTO_OPERATIVO", "MANTENIMIENTO_EQUIPO"}:
+        return None
+    if any(type(pk) is not int or not monto.is_finite() or monto <= 0
+           for pk, monto, _ in por_tipo.values()):
+        return None
+
+    reglas = {r.tipo_fuente: (r.pk, r.filtros) for r in ReglaFuenteRubro.objects.filter(
+        pk__in=[pk for pk, _, _ in por_tipo.values()], activa=True, rubro_id=linea.rubro_id,
+        modo_asignacion=ReglaFuenteRubro.MODO_CANONICA,
+    )}
+    if reglas != {tipo: (pk, filtros) for tipo, (pk, _, filtros) in por_tipo.items()}:
+        return None
+    if sum(monto for _, monto, _ in por_tipo.values()) != linea.monto_real:
+        return None
+
+    evidencias = []
+    for tipo, (pk, monto, _) in por_tipo.items():
+        candidatas = [f for f in filas if f["origen"] == tipo and f["regla_id"] == pk]
+        if len(candidatas) != 1:
+            return None
+        fila, = candidatas
+        if (fila["estado"] != "COMPLETO" or fila["monto_mensual"] != monto
+                or fila["area"] != "produccion" or fila["sucursal_id"] is not None):
+            return None
+        if tipo == "GASTO_OPERATIVO" and fila["registro_id"] != gasto.pk:
+            return None
+        if tipo == "MANTENIMIENTO_EQUIPO":
+            ordenes = (fila.get("soporte") or {}).get("fuentes") or []
+            if not ordenes or any(o["tipo"] == "orden" and o["id"] == reclasificacion["orden_id"] for o in ordenes):
+                return None
+        evidencias.append({"regla_id": pk, "origen": tipo, "registro_id": fila["registro_id"], "monto": monto})
+    return {"linea_id": linea.pk, "monto": linea.monto_real, "cfdi_id": gasto.cfdi_soporte_id, "fuentes": evidencias}
+
+
 def _alce_exclusion_documentada(rubro, periodo, factura_validada, cache):
     """Ausencia de servicio ALCE ya aprobada y acreditada contra ``core.AuditLog``.
 
@@ -824,6 +878,11 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         misma_familia = any(f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia
                            for f in resultado["filas"])
         if mismo_rubro:
+            espejo = (_espejo_refacciones_acreditado(linea, resultado["filas"], gastos)
+                      if linea.fuente_real.startswith("MANUAL:") else None)
+            if espejo:
+                resultado.setdefault("espejos_acreditados", []).append(espejo)
+                continue
             _pendiente(resultado, {**fila, "motivo_revision": "MISMO_RUBRO"},
                        "El mismo rubro tiene otra fuente. Coteja los registros para identificar el gasto.")
         elif misma_familia:

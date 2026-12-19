@@ -1,10 +1,23 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
-from django.test import SimpleTestCase
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TestCase
 
-from .services_transferencias_gastos import _valorar_limpieza, acreditar_limpieza_en_cierre
+from core.models import Sucursal
+from logistica.models import (
+    DiscrepanciaLogistica,
+    ParadaRuta,
+    PuntoLogistico,
+    RutaCargaChecklist,
+    RutaCargaChecklistLinea,
+    RutaEntrega,
+)
+from maestros.models import Insumo
+from pos_bridge.models import PointBranch, PointTransferLine
+
+from .services_transferencias_gastos import _valorar_limpieza, acreditar_limpieza_en_cierre, leer_limpieza_recibida
 
 
 class LimpiezaRecibidaTests(SimpleTestCase):
@@ -77,3 +90,80 @@ class LimpiezaRecibidaTests(SimpleTestCase):
         self.assertEqual(fila["evidencia_integral"]["monto"], Decimal("6.20"))
         self.assertIsNone(fila["real_documentado"])
         self.assertEqual(fondo["reales_pendientes"], 1)
+
+
+class LimpiezaRecepcionConciliadaTests(TestCase):
+    periodo = date(2026, 10, 1)
+
+    @classmethod
+    def setUpTestData(cls):
+        origen = Sucursal.objects.create(codigo="ALM-F40019", nombre="Almacén")
+        cls.destino = Sucursal.objects.create(codigo="NIO-F40019", nombre="Plaza Nío")
+        actor = get_user_model().objects.create_user(username="valida-40019")
+        branch_origen = PointBranch.objects.create(external_id="ORIGEN-40019", name="Almacén", erp_branch=origen)
+        branch_destino = PointBranch.objects.create(external_id="DESTINO-40019", name="Plaza Nío", erp_branch=cls.destino)
+        cls.insumo = Insumo.objects.create(nombre="Jabón para loza", categoria="LIMPIEZA")
+        fecha = datetime(2026, 10, 13, 2, tzinfo=timezone.utc)
+        cls.point = PointTransferLine.objects.create(
+            origin_branch=branch_origen, destination_branch=branch_destino, erp_origin_branch=origen,
+            erp_destination_branch=cls.destino, insumo=cls.insumo, transfer_external_id="40019",
+            detail_external_id="554514", source_hash="40019-554514", registered_at=fecha,
+            sent_at=fecha, received_at=fecha, item_name=cls.insumo.nombre, unit="GLI",
+            unit_cost=Decimal("127.110001"), sent_quantity=Decimal("1"), received_quantity=Decimal("2"),
+            is_insumo=True, is_received=True, is_finalized=True,
+        )
+        ruta = RutaEntrega.objects.create(
+            pk=225, folio="RUTA-40019", nombre="Ruta Plaza Nío", fecha_ruta=fecha.date(),
+            estatus=RutaEntrega.ESTATUS_COMPLETADA,
+        )
+        punto = PuntoLogistico.objects.create(
+            sucursal=cls.destino, nombre=cls.destino.nombre, tipo=PuntoLogistico.TIPO_SUCURSAL,
+            latitud=Decimal("25.570000"), longitud=Decimal("-108.470000"),
+        )
+        parada = ParadaRuta.objects.create(pk=1057, ruta=ruta, punto=punto)
+        checklist = RutaCargaChecklist.objects.create(pk=222, ruta=ruta)
+        cls.carga = RutaCargaChecklistLinea.objects.create(
+            pk=39996, checklist=checklist, parada=parada, point_transfer_line=cls.point,
+            transfer_external_id=cls.point.transfer_external_id, detail_external_id=cls.point.detail_external_id,
+            source_hash=cls.point.source_hash, item_name=cls.point.item_name, unit=cls.point.unit,
+            erp_origin_branch=origen, erp_destination_branch=cls.destino,
+            cantidad_enviada_esperada=Decimal("1"), cantidad_cargada=Decimal("1"),
+            estatus=RutaCargaChecklistLinea.ESTATUS_CARGADA, validado_por=actor, validado_en=fecha,
+        )
+
+    def test_reconoce_127_11_con_carga_validada_sin_modificar_point(self):
+        salida = leer_limpieza_recibida(self.periodo, [])
+
+        self.assertEqual(salida["pendientes"], [])
+        fila, = salida["filas"]
+        self.assertEqual(fila["sucursal_id"], self.destino.pk)
+        self.assertEqual(fila["monto_mensual"], Decimal("127.11"))
+        prueba, = fila["soporte"]["cargas_conciliadas"]
+        self.assertEqual(prueba["linea_checklist_id"], self.carga.pk)
+        self.assertEqual(Decimal(prueba["cantidad_valorada"]), Decimal("1"))
+        self.assertEqual(Decimal(prueba["cantidad_recibida_point"]), Decimal("2"))
+        self.point.refresh_from_db()
+        self.assertEqual(self.point.received_quantity, Decimal("2"))
+
+    def test_sin_validacion_individual_mantiene_incidencia(self):
+        for cambio in ({"validado_por": None}, {"client_event_id": "manual-carga-225-39996"}):
+            with self.subTest(cambio=cambio):
+                RutaCargaChecklistLinea.objects.filter(pk=self.carga.pk).update(
+                    **({"validado_por": self.carga.validado_por, "client_event_id": ""} | cambio),
+                )
+                self._assert_incidencia()
+
+    def test_discrepancia_logistica_impide_valorar_despacho(self):
+        DiscrepanciaLogistica.objects.create(
+            ruta=self.carga.checklist.ruta, parada=self.carga.parada, linea_carga=self.carga,
+            origen=DiscrepanciaLogistica.ORIGEN_RECEPCION, cantidad_enviada=Decimal("1"),
+            cantidad_cargada=Decimal("1"), cantidad_recibida=Decimal("2"),
+            motivo="diferencia", creado_por=self.carga.validado_por,
+        )
+        self._assert_incidencia()
+
+    def _assert_incidencia(self):
+        salida = leer_limpieza_recibida(self.periodo, [])
+        self.assertEqual(salida["filas"], [])
+        pendiente, = salida["pendientes"]
+        self.assertEqual(pendiente["soporte"]["incidencias_point"], [(self.point.pk, "RECEPCION_SIN_VALOR_UNICO")])

@@ -902,6 +902,94 @@ class MantenimientoEquipoRealTests(TestCase):
     la política de ``PresupuestoRealConsolidacionService`` — nunca el espejo
     ``AUTO:`` como prueba por sí mismo."""
 
+    def test_refacciones_manual_acredita_unicamente_las_dos_fuentes_canonicas(self):
+        from uuid import uuid4
+        from activos.models import Activo, OrdenMantenimiento
+        from sat_client.models import CfdiDescargado
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes = date(2026, 11, 1)
+        produccion = AreaPresupuesto.objects.create(codigo='produccion', nombre='Producción')
+        rubro = RubroPresupuesto.objects.create(
+            area=produccion, concepto='Mantenimiento equipo/maquinaria', tipo='EGRESO')
+        centro = CentroCosto.objects.create(codigo='PLANTA-REF', nombre='Planta', tipo='PRODUCCION')
+        categoria = CategoriaGasto.objects.create(
+            codigo='INDIRECTO_PROD', nombre='Indirecto planta',
+            capa_objetivo='FABRICACION', bucket='INDIRECTO_PROD')
+        regla_gasto = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='GASTO_OPERATIVO', centro_costo=centro,
+            categoria_gasto=categoria, filtros={'desde': '2026-11'})
+        regla_equipo = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='MANTENIMIENTO_EQUIPO',
+            filtros={'ubicaciones_produccion': True, 'desde': '2026-06'})
+        uuid = str(uuid4()).upper()
+        emisor, receptor = 'AAA010101AAA', 'BBB010101BBB'
+        monto_gasto, monto_equipo = Decimal('4292.00'), Decimal('2482.40')
+        xml = (
+            '<Comprobante xmlns="http://www.sat.gob.mx/cfd/4" Total="4292.00" '
+            'TipoDeComprobante="I" Moneda="MXN">'
+            f'<Emisor Rfc="{emisor}"/><Receptor Rfc="{receptor}"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{uuid}"/>'
+            '</Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=uuid, rfc_emisor=emisor, rfc_receptor=receptor, subtotal=monto_gasto,
+            total=monto_gasto, moneda='MXN', estatus='vigente', tipo_comprobante='I',
+            tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro, categoria_gasto=categoria, monto=monto_gasto,
+            cfdi_soporte=cfdi)
+        horno = Activo.objects.create(nombre='Horno planta', ubicacion='HORNOS')
+        orden = OrdenMantenimiento.objects.create(
+            activo_ref=horno, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=mes, descripcion='Trabajo de mantenimiento en planta',
+            costo_repuestos=monto_equipo)
+        soporte = {'gasto_id': gasto.pk, 'cfdi_id': cfdi.pk}
+        metadata = {
+            'soporte_refacciones_batidora': soporte,
+            'reclasificacion_real': {'orden_id': orden.pk + 1},
+            'real_breakdown': [
+                {'regla_id': regla.pk, 'tipo_fuente': regla.tipo_fuente,
+                 'monto': str(monto), 'filtros': regla.filtros}
+                for regla, monto in ((regla_gasto, monto_gasto), (regla_equipo, monto_equipo))
+            ],
+        }
+        monto_manual = monto_gasto + monto_equipo
+        linea = LineaPresupuestoMensual.objects.create(
+            rubro=rubro, periodo=mes, version='ORIGINAL', monto_real=monto_manual,
+            fuente_real='MANUAL:conciliado', metadata=metadata)
+        esperado = {
+            ('GASTO_OPERATIVO', regla_gasto.pk, gasto.pk, monto_gasto),
+            ('MANTENIMIENTO_EQUIPO', regla_equipo.pk, regla_equipo.pk, monto_equipo),
+        }
+
+        resultado = leer_gastos_mensuales(mes, incluir_indirectos_produccion=True)
+        self.assertCountEqual(
+            [(f['origen'], f['regla_id'], f['registro_id'], f['monto_mensual'])
+             for f in resultado['filas']], esperado)
+        self.assertFalse(resultado['pendientes'])
+        espejo, = resultado['espejos_acreditados']
+        self.assertEqual((espejo['linea_id'], espejo['cfdi_id'], espejo['monto']),
+                         (linea.pk, cfdi.pk, monto_manual))
+        self.assertCountEqual(
+            [(f['origen'], f['regla_id'], f['registro_id'], f['monto'])
+             for f in espejo['fuentes']], esperado)
+
+        for evidencia in ({}, {**metadata, 'soporte_refacciones_batidora': {
+                **soporte, 'cfdi_id': cfdi.pk + 1}},
+                {**metadata, 'reclasificacion_real': {'orden_id': orden.pk}}):
+            with self.subTest(evidencia=evidencia):
+                linea.metadata = evidencia
+                linea.save(update_fields=['metadata'])
+                resultado = leer_gastos_mensuales(mes, incluir_indirectos_produccion=True)
+                self.assertFalse(resultado.get('espejos_acreditados'))
+                self.assertCountEqual(
+                    [(f['origen'], f['regla_id'], f['registro_id'], f['monto_mensual'])
+                     for f in resultado['filas']], esperado)
+                pendiente, = [f for f in resultado['pendientes']
+                              if f['origen'] == 'LINEA_PRESUPUESTO']
+                self.assertEqual((pendiente['registro_id'], pendiente['motivo_revision']),
+                                 (linea.pk, 'MISMO_RUBRO'))
+
     def _fixture(self, *, sucursal_codigo='MANT-SUC'):
         from activos.models import Activo
 

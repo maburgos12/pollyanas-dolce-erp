@@ -45,6 +45,7 @@ def _capturar(periodo, referencia):
     )
     resultado_point = None
     limpieza = []
+    revision_gastos = None
     if cierre_point:
         from .services_cierre_evidencia import (
             acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo,
@@ -57,9 +58,12 @@ def _capturar(periodo, referencia):
         costos = leer_costos_mensuales(periodo)
         resultado_point = resultado_operativo_documentado(periodo, costos=costos)
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
-        distinguir_previsiones_sin_cargo(data['lineas'], fondos)
         limpieza = acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
         acreditar_rcv_ya_devengado(periodo, data['lineas'], fondos, resultado_point.get('rcv_nomina'))
+        distinguir_previsiones_sin_cargo(data['lineas'], fondos)
+        revision_gastos = revisar_cobertura_gastos(data['lineas'], costos, gastos_operativos[1:])
+        if revision_gastos['fuentes']:
+            pendientes.append(f"{len(revision_gastos['fuentes'])} registros o fuentes operativas por conciliar")
         if limpieza:
             from core.models import Sucursal
 
@@ -181,8 +185,7 @@ def _capturar(periodo, referencia):
         evidencia_point = documento(resultado_point)
         contenido['resultado_operativo_documentado'] = evidencia_point
         manifiesto['resultado_operativo_documentado'] = evidencia_point
-        contenido['revision_gastos'] = documento(
-            revisar_cobertura_gastos(data['lineas'], costos, gastos_operativos[1:]))
+        contenido['revision_gastos'] = documento(revision_gastos)
         if limpieza:
             contenido['limpieza_acreditada'] = documento(limpieza)
         rcv = resultado_point.get('rcv_nomina')

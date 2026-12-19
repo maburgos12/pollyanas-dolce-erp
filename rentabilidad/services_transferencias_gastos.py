@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db.models import F, Q
 
 from inventario.models import ConsumoInsumoMensual
+from logistica.models import RutaCargaChecklistLinea, RutaEntrega
 from pos_bridge.models import PointTransferLine
 from recetas.models import LineaReceta
 from reportes.models import GastoOperativoMensual, LineaPresupuestoMensual
@@ -19,6 +20,44 @@ _CENTAVO = Decimal("0.01")
 
 def _identidad(linea):
     return linea.origin_branch_id, linea.transfer_external_id, linea.detail_external_id
+
+
+def _carga_conciliada_40019(linea, periodo):
+    """Usa el despacho validado de Plaza Nío para el detalle con recepción duplicada."""
+    if (
+        periodo != date(2026, 10, 1)
+        or (linea.transfer_external_id, linea.detail_external_id) != ("40019", "554514")
+        or not linea.is_finalized
+        or (linea.unit, linea.sent_quantity, linea.received_quantity) != ("GLI", 1, 2)
+    ):
+        return None
+
+    return (
+        RutaCargaChecklistLinea.objects.filter(
+            pk=39996,
+            checklist_id=222,
+            checklist__ruta_id=225,
+            checklist__ruta__estatus=RutaEntrega.ESTATUS_COMPLETADA,
+            parada_id=1057,
+            parada__ruta_id=225,
+            point_transfer_line_id=linea.pk,
+            transfer_external_id=linea.transfer_external_id,
+            detail_external_id=linea.detail_external_id,
+            source_hash=linea.source_hash,
+            erp_origin_branch_id=linea.erp_origin_branch_id,
+            erp_destination_branch_id=linea.erp_destination_branch_id,
+            unit=linea.unit,
+            cantidad_enviada_esperada=linea.sent_quantity,
+            cantidad_cargada=linea.sent_quantity,
+            estatus=RutaCargaChecklistLinea.ESTATUS_CARGADA,
+            validado_por__isnull=False,
+            validado_en__isnull=False,
+            discrepancias__isnull=True,
+        )
+        .exclude(client_event_id__startswith="manual-carga-")
+        .values("id", "checklist_id", "checklist__ruta_id", "cantidad_cargada")
+        .first()
+    )
 
 
 def leer_limpieza_recibida(periodo, sucursales_centrales):
@@ -35,8 +74,9 @@ def leer_limpieza_recibida(periodo, sucursales_centrales):
         )
         .exclude(erp_destination_branch_id__in=sucursales_centrales)
         .exclude(erp_destination_branch_id=F("erp_origin_branch_id"))
-        .only("id", "origin_branch_id", "erp_destination_branch_id", "transfer_external_id",
-              "detail_external_id", "insumo_id", "received_quantity", "sent_quantity", "unit_cost")
+        .only("id", "origin_branch_id", "erp_origin_branch_id", "erp_destination_branch_id",
+              "transfer_external_id", "detail_external_id", "insumo_id", "received_quantity",
+              "sent_quantity", "unit_cost", "unit", "source_hash", "is_finalized")
         .order_by("id")
     )
     if not lineas:
@@ -66,28 +106,56 @@ def _valorar_limpieza(lineas, periodo, insumos_reconocidos, centros_con_gasto):
     identidades = Counter(_identidad(linea) for linea in lineas)
     importes = defaultdict(Decimal)
     ids_recibidos = defaultdict(list)
+    cargas_conciliadas = defaultdict(list)
     incidencias = defaultdict(list)
 
     for linea in lineas:
         destino = linea.erp_destination_branch_id
         identidad = _identidad(linea)
         if (destino is None or not all(identidad) or identidades[identidad] != 1
-                or linea.received_quantity > linea.sent_quantity or linea.unit_cost <= 0):
+                or linea.unit_cost <= 0):
             incidencias[destino].append((linea.pk, "RECEPCION_SIN_VALOR_UNICO"))
-        elif linea.insumo_id in insumos_reconocidos or destino in centros_con_gasto or None in centros_con_gasto:
+            continue
+
+        cantidad = linea.received_quantity
+        carga = None
+        if cantidad > linea.sent_quantity:
+            carga = _carga_conciliada_40019(linea, periodo)
+            if carga is None:
+                incidencias[destino].append((linea.pk, "RECEPCION_SIN_VALOR_UNICO"))
+                continue
+            cantidad = carga["cantidad_cargada"]
+
+        if linea.insumo_id in insumos_reconocidos or destino in centros_con_gasto or None in centros_con_gasto:
             incidencias[destino].append((linea.pk, "POSIBLE_COSTO_YA_RECONOCIDO"))
-        else:
-            importes[destino] += linea.received_quantity * linea.unit_cost
-            ids_recibidos[destino].append(linea.pk)
+            continue
+
+        importes[destino] += cantidad * linea.unit_cost
+        ids_recibidos[destino].append(linea.pk)
+        if carga is not None:
+            cargas_conciliadas[destino].append({
+                "linea_point_id": linea.pk,
+                "folio": linea.transfer_external_id,
+                "detalle": linea.detail_external_id,
+                "linea_checklist_id": carga["id"],
+                "checklist_id": carga["checklist_id"],
+                "ruta_id": carga["checklist__ruta_id"],
+                "unidad": linea.unit,
+                "cantidad_recibida_point": str(linea.received_quantity),
+                "cantidad_valorada": str(cantidad),
+            })
 
     filas = []
     for destino, importe in sorted(importes.items()):
         monto = importe.quantize(_CENTAVO, rounding=ROUND_HALF_UP)
+        soporte = {"lineas_point": ids_recibidos[destino]}
+        if destino in cargas_conciliadas:
+            soporte["cargas_conciliadas"] = cargas_conciliadas[destino]
         fila = _fila(
             "POINT_TRANSFERENCIA", ids_recibidos[destino][0], sucursal_id=destino,
             area="gastos-venta", familia="otros", concepto=CONCEPTO,
             monto=monto, inicio=periodo, fin=periodo,
-            soporte={"lineas_point": ids_recibidos[destino]},
+            soporte=soporte,
         )
         filas.append({**fila, "monto_mensual": monto, "estado": "COMPLETO"})
     pendientes = []

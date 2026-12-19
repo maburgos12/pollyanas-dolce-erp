@@ -4,16 +4,8 @@ from datetime import date
 from decimal import Decimal
 
 from reportes.models import GastoRecurrenteVersion, ReglaFuenteRubro
-from reportes.services_rentabilidad_gastos import leer_gastos_mensuales
-
-# Previsiones de compras o entregas puntuales. Servicios, personal e insumos
-# recurrentes conservan su comprobación aunque su presupuesto sea cero.
-_COMPRAS_PUNTUALES = frozenset({
-    'computadora', 'decoración', 'gorra', 'herramientas de trabajo', 'mandil',
-    'mesa fria', 'mesa fría', 'minisplit', 'playera', 'refrigerador 1',
-    'refrigerador 2', 'uniformes', 'vitrina',
-})
-
+from reportes.services_rentabilidad_gastos import FAMILIA_CONCEPTO, leer_gastos_mensuales
+from reportes.services_rentabilidad_mensual import REQUERIDAS
 
 _RUBROS_RCV_NOVIEMBRE = {
     745: None, 811: None, 824: 6, 1737: 17, 932: 3, 966: 7,
@@ -54,11 +46,11 @@ def distinguir_previsiones_sin_cargo(filas, fondos):
     candidatas = [
         f for f in filas
         if f['clave'] in ('gastos-venta', 'administracion', 'produccion', 'logistica')
-        and f['concepto'].strip().casefold() in _COMPRAS_PUNTUALES
-        and f['presupuesto'] == Decimal('0')
         and f['estado_real'] == 'SIN_FUENTE'
         and f['real_observado'] is None and f['real_documentado'] is None
         and not f['fuente_real'] and not f['enlaces_reales'] and not f['pendientes_fuentes']
+        and not f.get('evidencia_integral')
+        and FAMILIA_CONCEPTO.get(f['concepto'].strip().lower()) not in REQUERIDAS
     ]
     ids = {r['id'] for f in candidatas for r in f['reglas']}
     reglas = ReglaFuenteRubro.objects.in_bulk(ids) if ids else {}
@@ -72,7 +64,7 @@ def distinguir_previsiones_sin_cargo(filas, fondos):
         ):
             continue
         fila['estado_real'] = 'REFERENCIA_PRESUPUESTARIA_SIN_REAL'
-        fila['evidencia_integral'] = {'tipo': 'PREVISION_PUNTUAL_SIN_CARGO_VINCULADO'}
+        fila['evidencia_integral'] = {'tipo': 'REFERENCIA_SIN_FUENTE_DE_GASTO'}
         fondos[fila['clave']]['reales_pendientes'] -= 1
 
 
@@ -218,4 +210,5 @@ def revisar_cobertura_gastos(filas, costos, claves):
     return {
         "sin_enlace": dict(sin_enlace), "fuentes_sin_datos": dict(fuentes_sin_datos),
         "desgloses": dict(desgloses), "fuentes": fuentes,
+        "espejos_acreditados": costos.get("espejos_acreditados", []),
     }

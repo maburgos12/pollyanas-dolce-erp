@@ -75,6 +75,7 @@ def leer_costos_mensuales(periodo):
         "previstos": gastos.get("previstos", []),
         "ciclos_facturacion": gastos.get("ciclos_facturacion", []),
         "ausencias_documentadas": gastos.get("ausencias_documentadas", []),
+        "espejos_acreditados": gastos.get("espejos_acreditados", []),
         "sucursales_centrales": centrales,
         "transferencias_gastos": transferencias,
     }

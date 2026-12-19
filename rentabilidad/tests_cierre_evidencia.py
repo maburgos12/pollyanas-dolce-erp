@@ -175,22 +175,29 @@ class PrevisionesSinCargoTests(SimpleTestCase):
         } | cambios
 
     def test_conserva_la_referencia_con_real_nulo_sin_exigir_captura(self):
-        fila = self.fila()
-        gastos = {'reales_pendientes': 1, 'real_documentado': Decimal('80')}
-        distinguir_previsiones_sin_cargo([fila], {'gastos-venta': gastos})
-        self.assertEqual(fila['estado_real'], 'REFERENCIA_PRESUPUESTARIA_SIN_REAL')
-        self.assertIsNone(fila['real_documentado'])
+        filas = [
+            self.fila(),
+            self.fila(concepto='Artículos para aseo y limpieza', presupuesto=Decimal('100')),
+            self.fila(concepto='Decoración', presupuesto=Decimal('200')),
+        ]
+        gastos = {'reales_pendientes': len(filas), 'real_documentado': Decimal('80')}
+        for _ in range(2):
+            distinguir_previsiones_sin_cargo(filas, {'gastos-venta': gastos})
+        for fila in filas:
+            self.assertEqual(fila['estado_real'], 'REFERENCIA_PRESUPUESTARIA_SIN_REAL')
+            self.assertIsNone(fila['real_documentado'])
         self.assertEqual(gastos, {'reales_pendientes': 0, 'real_documentado': Decimal('80')})
 
     def test_conserva_cargos_y_fuentes_pendientes(self):
         cambios = (
-            {'presupuesto': Decimal('100')},
             {'real_observado': Decimal('30')},
             {'estado_real': 'SIN_DATOS_FUENTE'},
             {'fuente_real': 'AUTO:NATIVO'},
             {'enlaces_reales': [3]},
-            {'concepto': 'Artículos para aseo y limpieza'},
-            {'concepto': 'Teléfono e internet'},
+            {'pendientes_fuentes': 1},
+            {'evidencia_integral': {'incidencia_pendiente': True}},
+            {'concepto': 'Arrendamiento local', 'presupuesto': Decimal('5000')},
+            {'concepto': 'Teléfono e internet', 'presupuesto': Decimal('200')},
         )
         filas = [self.fila(**cambio) for cambio in cambios]
         antes = [f.copy() for f in filas]
