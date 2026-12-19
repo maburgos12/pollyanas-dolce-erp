@@ -94,6 +94,56 @@ class CoberturaGastosTests(TestCase):
         self.assertEqual(marzo.gasto_operativo.cobertura_mes_fin, date(2026, 4, 1))
         self.assertEqual(ObligacionGasto.objects.count(), 2)
 
+    def test_vigencia_de_diciembre_conserva_octubre_y_noviembre(self):
+        from reportes.services_rentabilidad_gastos import leer_gastos_mensuales
+
+        octubre, noviembre, diciembre = (date(2026, mes, 1) for mes in (10, 11, 12))
+        recurrente = self.recurrente(vigencia_inicio=octubre)
+
+        def previsto(mes):
+            filas = leer_gastos_mensuales(mes)["previstos"]
+            return [(f["version_recurrente_id"], f["monto_previsto"]) for f in filas]
+
+        version_anterior = recurrente.versiones.get()
+        antes = {mes: previsto(mes) for mes in (octubre, noviembre)}
+        self.assertEqual(antes, {mes: [(version_anterior.pk, Decimal("100.01"))]
+                                 for mes in (octubre, noviembre)})
+        nueva = editar_gasto_recurrente(
+            usuario=self.usuario, recurrente=recurrente, vigencia_inicio=diciembre, monto=125,
+            dia_vencimiento=5, condicion_pago="CONTADO", motivo="Nueva tarifa de diciembre",
+        )
+        self.assertEqual(previsto(diciembre), [(nueva.pk, Decimal("125.00"))])
+        self.assertFalse(GastoOperativoMensual.objects.exists())
+        obligacion, creada = generar_obligacion_recurrente(
+            usuario=self.usuario, recurrente=recurrente, periodo=diciembre,
+        )
+        repetida, segunda = generar_obligacion_recurrente(
+            usuario=self.usuario, recurrente=recurrente, periodo=diciembre,
+        )
+        self.assertTrue(creada)
+        self.assertFalse(segunda)
+        self.assertEqual((repetida.pk, obligacion.version_recurrente_id, obligacion.monto_reconocido),
+                         (obligacion.pk, nueva.pk, Decimal("125.00")))
+        self.assertEqual(GastoOperativoMensual.objects.count(), 1)
+        self.assertEqual({mes: previsto(mes) for mes in antes}, antes)
+
+    def test_diciembre_no_genera_un_segundo_cargo_del_bimestre_noviembre_diciembre(self):
+        noviembre, diciembre = date(2026, 11, 1), date(2026, 12, 1)
+        recurrente = self.recurrente(vigencia_inicio=noviembre, periodicidad_meses=2)
+        obligacion, _ = generar_obligacion_recurrente(
+            usuario=self.usuario, recurrente=recurrente, periodo=noviembre,
+        )
+        with self.assertRaisesMessage(ValidationError, "no genera otro cargo"):
+            generar_obligacion_recurrente(usuario=self.usuario, recurrente=recurrente, periodo=diciembre)
+        with self.assertRaisesMessage(ValidationError, "no puede cortar un ciclo"):
+            editar_gasto_recurrente(
+                usuario=self.usuario, recurrente=recurrente, vigencia_inicio=diciembre, monto=130,
+                dia_vencimiento=5, condicion_pago="CONTADO", motivo="No interrumpir cobertura",
+            )
+        self.assertEqual(obligacion.gasto_operativo.cobertura_mes_fin, diciembre)
+        self.assertEqual(ObligacionGasto.objects.count(), 1)
+        self.assertEqual(GastoOperativoMensual.objects.count(), 1)
+
     def test_periodicidad_invalida_no_crea_contrato(self):
         with self.assertRaises(ValidationError):
             self.recurrente(periodicidad_meses=5)

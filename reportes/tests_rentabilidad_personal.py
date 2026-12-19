@@ -36,6 +36,19 @@ class PersonalMensualTests(TestCase):
                          ["nomina", "cargas_patronales", "cargas_patronales"])
         self.assertFalse([f for f in avisos_julio if f["sucursal_id"] == preparada.pk])
 
+    def test_apertura_del_18_de_diciembre_activa_alertas_desde_diciembre(self):
+        sucursal = Sucursal.objects.create(
+            codigo="APERTURA_DIC", nombre="Sucursal de prueba", fecha_apertura=date(2026, 12, 18),
+        )
+
+        def avisos(mes):
+            return [f["concepto"] for f in self.leer(date(2026, mes, 1))["pendientes"]
+                    if f["sucursal_id"] == sucursal.pk and f["registro_id"] is None]
+
+        self.assertEqual(avisos(10), [])
+        self.assertEqual(avisos(11), [])
+        self.assertCountEqual(avisos(12), ["Nómina ERP", "IMSS patronal", "RCV patronal"])
+
     def test_conserva_nomina_real_de_una_sucursal_en_preparacion(self):
         self.sucursal.en_preparacion = True
         self.sucursal.save(update_fields=["en_preparacion"])
