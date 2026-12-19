@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from datetime import timedelta
@@ -276,6 +277,65 @@ class PointSyncServiceTests(TestCase):
         self.assertEqual(branch["products"][0]["sku"], row["sku"])
         self.assertFalse(PointInventorySnapshot.objects.filter(sync_job=job).exists())
         self.assertEqual(PointProduct.objects.get(external_id=row["external_id"]).sku, row["sku"])
+
+    @patch("pos_bridge.services.sync_service.PointHttpSessionClient")
+    def test_inventory_accepts_only_catalog_confirmed_retirement_and_sku_change(self, client_class):
+        client = client_class.return_value.__enter__.return_value
+        [branch] = FakeExtractor().extract()
+        template = branch.inventory_rows[0]
+        retired = {**template, "external_id": "336", "sku": "0623"}
+        recoded = {**template, "external_id": "131", "sku": "0131"}
+        branch.inventory_rows = [retired, recoded]
+        extractor = Mock()
+        extractor.extract.return_value = [branch]
+        service = PointSyncService(extractor=extractor)
+        previous = service.run_inventory_sync(capture_costs=False)
+        self.assertEqual(previous.status, PointSyncJob.STATUS_SUCCESS)
+
+        branch.inventory_rows = [{**recoded, "sku": "01GAL01"}]
+        details = {
+            "131": {"PK_Producto": 131, "Codigo": "01GAL01", "Activo": True},
+            "336": {"PK_Producto": 336, "Codigo": "0623", "Activo": False, "Fecha_baja": "2026-12-14T19:13:14"},
+        }
+        test_transaction_savepoints = list(connection.savepoint_ids)
+
+        def get_detail(product_id):
+            self.assertEqual(connection.savepoint_ids, test_transaction_savepoints)
+            return details[product_id]
+
+        client.get_product_detail.side_effect = get_detail
+        invalid_details = (
+            ("131", {"PK_Producto": 132}),
+            ("131", {"Codigo": "otro"}),
+            ("336", {"Activo": True}),
+            ("336", {"Fecha_baja": None}),
+        )
+        for product_id, override in invalid_details:
+            with self.subTest(product_id=product_id, override=override):
+                original = details[product_id]
+                details[product_id] = {**original, **override}
+                failed = service.run_inventory_sync(capture_costs=False)
+                details[product_id] = original
+                self.assertEqual(failed.status, PointSyncJob.STATUS_FAILED)
+                self.assertFalse(PointInventorySnapshot.objects.filter(sync_job=failed).exists())
+
+        client.get_product_detail.side_effect = ExtractionError("Point no respondió", context={"retryable": True})
+        unavailable = service.run_inventory_sync(capture_costs=False)
+        self.assertEqual(unavailable.status, PointSyncJob.STATUS_FAILED)
+        self.assertTrue(unavailable.result_summary["retryable"])
+        self.assertFalse(PointInventorySnapshot.objects.filter(sync_job=unavailable).exists())
+
+        client.get_product_detail.side_effect = get_detail
+        published = service.run_inventory_sync(capture_costs=False)
+        self.assertEqual(published.status, PointSyncJob.STATUS_SUCCESS, published.error_message)
+        self.assertEqual(
+            {change["state"] for change in published.result_summary["inventory_catalog_changes"]},
+            {"DISCONTINUED", "SKU_UPDATED"},
+        )
+        self.assertEqual(
+            PointInventorySnapshot.objects.get(sync_job=published).product.sku, "01GAL01",
+        )
+        self.assertTrue(PointInventorySnapshot.objects.filter(sync_job=previous, product__external_id="336").exists())
 
     def test_filtered_inventory_rejects_wrong_branch_id_even_with_the_requested_name(self):
         [result] = FakeExtractor().extract()

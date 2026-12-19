@@ -419,3 +419,8 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Quién**: Codex, tarea `logistica-llegada-cedis-point`.
 - **Archivos reclamados**: `logistica/services_carga_ruta.py`, `logistica/tests_invariantes_ruta.py`, `pos_bridge/services/transfer_extractor.py` y `pos_bridge/services/movement_sync_service.py`.
 - **Coordinación**: sucesora del borrador #1958. Una sola integración de la recuperación y de la consulta de envíos para la recarga; no publicar el borrador anterior en paralelo.
+
+### 2026-12-19 · Cortes diarios Point y correo de inventario
+- **Tarea**: `point-cierre-correo-20261219`, rama `codex/point-cierre-correo`.
+- **Archivos**: `pos_bridge/services/sync_service.py`, `pos_bridge/tests/test_sync_service.py`, `recetas/tasks/daily_inventory_close.py` y `recetas/tests_daily_inventory_close_task.py`.
+- **En curso**: cotejar bajas y códigos vigentes con el detalle oficial antes de publicar cortes, y detener el envío automático si falta una captura. Sin cambios de configuración ni de credenciales Point. La recuperación histórica se verifica con evidencia original por fecha.
