@@ -88,8 +88,6 @@ class _CapitalHumanoAccessMixin:
                 filtro |= prestamos_por_autorizar_q(self.request.user) | Q(creado_por=self.request.user)
             elif model == HoraExtra:
                 filtro |= Q(pk__isnull=False) if self.request.user.is_superuser else Q(jefe_directo=self.request.user)
-            elif model == SolicitudVacaciones:
-                filtro |= vacaciones_jefe_q(self.request.user)
             qs = qs.filter(filtro) if filtro else qs.none()
         limit = self.request.query_params.get("limit")
         if limit:
