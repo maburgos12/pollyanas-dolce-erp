@@ -410,7 +410,7 @@ class PublicPickupAvailabilityView(APIView):
 
         if not client.has_capability(PublicApiClient.CAPABILITY_SALES_READ_ONLY):
             return reply({"code": "forbidden"}, status.HTTP_403_FORBIDDEN)
-        if code not in {"017", "026"} or not branch_code or len(branch_code) > 120:
+        if code not in {"017", "026", "0317", "01GP13"} or not branch_code or len(branch_code) > 120:
             return reply({"code": "invalid_ingredient_lookup"}, status.HTTP_400_BAD_REQUEST)
 
         timeout = {"code": "point_ingredient_unconfirmed"}

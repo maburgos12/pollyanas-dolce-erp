@@ -577,6 +577,16 @@ class PublicApiTests(APITestCase):
         self.assertEqual(response.data["unit"], "KG")
         self.assertNotIn("Costo", response.data)
 
+        for ingredient_code in ("0317", "01GP13"):
+            with self.subTest(ingredient_code=ingredient_code):
+                with patch(path, return_value=None) as lookup:
+                    response = self.client.get(url, {**query, "ingredient_code": ingredient_code}, **self._auth_headers())
+                self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+                lookup.assert_called_once_with(
+                    product_codes=[ingredient_code], sucursal=self.sucursal, point_branch=self.point_branch,
+                    maya_ingredient=True,
+                )
+
         with patch(path, side_effect=PointLiveInventoryLookupError("Point timeout")):
             response = self.client.get(url, query, **self._auth_headers())
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
