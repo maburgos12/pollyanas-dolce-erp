@@ -43,7 +43,8 @@ NODES = [queue + '@host' for queue in p.QUEUES]
 
 
 class Control:
-    def __init__(self, missing=False): self.calls = []; self.missing = missing
+    def __init__(self, missing=False, extra=False):
+        self.calls = []; self.missing = missing; self.extra = extra
     def inspect(self, **kwargs):
         owner = self
         class Inspector:
@@ -51,7 +52,28 @@ class Control:
                 def invoke():
                     owner.calls.append((phase, kwargs))
                     selected = NODES[:-1] if owner.missing else NODES
+                    if owner.extra: selected = selected + ['unexpected@host']
                     return {n: {'ok': 'pong'} if phase == 'ping' else [] for n in selected}
+                return invoke
+        return Inspector()
+
+
+class DelayedControl(Control):
+    def __init__(self, clock, delay, **kwargs):
+        super().__init__(**kwargs)
+        self.clock, self.delay = clock, delay
+
+    def inspect(self, **kwargs):
+        original = super().inspect(**kwargs)
+        owner = self
+        class Inspector:
+            def __getattr__(self, phase):
+                def invoke():
+                    reply = getattr(original, phase)()
+                    owner.clock[0] += min(owner.delay, kwargs['timeout'])
+                    if owner.delay > kwargs['timeout']:
+                        reply.pop(NODES[0], None)
+                    return reply
                 return invoke
         return Inspector()
 
@@ -114,7 +136,7 @@ class SnapshotTests(unittest.TestCase):
         result = s.collect_snapshot(Redis(), None, NODES, app=types.SimpleNamespace(control=control),
                                     deadline=time.monotonic() + 20, versions={'celery': 'test', 'kombu': 'test'})
         self.assertEqual([phase for phase, _ in control.calls], list(s.PHASES))
-        self.assertTrue(all(options['destination'] == NODES and 0 < options['timeout'] <= 2 for _, options in control.calls))
+        self.assertTrue(all(options['destination'] == NODES and 0 < options['timeout'] <= 20 for _, options in control.calls))
         self.assertEqual(set(result['replies']), set(s.PHASES))
         self.assertEqual(result['versions']['celery'], 'test')
 
@@ -125,6 +147,35 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(control.calls), 1)
         for nodes in [NODES[:-1], NODES[:-1] + [NODES[0]], ['other@host'] + NODES[1:]]:
             with self.subTest(nodes=nodes), self.assertRaises(p.NeedsReview): s.validate_nodes(nodes)
+
+    def test_delayed_full_replies_share_the_snapshot_deadline(self):
+        clock = [100.0]
+        control = DelayedControl(clock, 3.5)
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            result = s.collect_snapshot(Redis(), None, NODES,
+                                        app=types.SimpleNamespace(control=control), deadline=120.0)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(clock[0], 114.0)
+        self.assertEqual([options['timeout'] for _, options in control.calls], [20.0, 16.5, 13.0, 9.5])
+        self.assertTrue(all(set(reply) == set(NODES) for reply in result['replies'].values()))
+
+    def test_rpc_phases_cannot_each_spend_a_new_twenty_seconds(self):
+        clock = [100.0]
+        control = DelayedControl(clock, 6.0)
+        with patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(p.NeedsReview, 'Snapshot deadline exceeded'):
+                s.inspect_nodes(types.SimpleNamespace(control=control), NODES, deadline=120.0)
+        self.assertEqual(clock[0], 120.0)
+        self.assertEqual([options['timeout'] for _, options in control.calls], [20.0, 14.0, 8.0, 2.0])
+
+    def test_delayed_missing_or_extra_replies_still_fail(self):
+        for kwargs in ({'missing': True}, {'extra': True}):
+            clock = [100.0]
+            control = DelayedControl(clock, 3.5, **kwargs)
+            with self.subTest(kwargs=kwargs), patch.object(s.time, 'monotonic', side_effect=lambda: clock[0]):
+                with self.assertRaisesRegex(p.NeedsReview, 'Missing or extra addressed worker response'):
+                    s.inspect_nodes(types.SimpleNamespace(control=control), NODES, deadline=120.0)
+            self.assertEqual(len(control.calls), 1)
 
     def test_no_rpc_without_nodes(self):
         result = s.collect_snapshot(Redis(), None, [], deadline=time.monotonic() + 20)
