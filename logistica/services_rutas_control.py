@@ -539,8 +539,24 @@ def _guardar_metadata_lease(lease: EventoRuta, metadata: dict) -> None:
     lease.save(update_fields=["metadata"])
 
 
+def lease_recarga_cedis(*, ruta_id: int, parada_id: int) -> EventoRuta | None:
+    return EventoRuta.objects.filter(
+        clave_auditoria=_clave_lease_recarga_cedis(ruta_id=ruta_id, parada_id=parada_id),
+    ).first()
+
+
+def lease_recarga_cedis_pendiente(lease: EventoRuta) -> bool:
+    metadata = lease.metadata
+    if metadata.get("estado") not in {"ENCOLADA", "EN_PROCESO"}:
+        return False
+    vence = _datetime_lease(metadata.get("lease_hasta"))
+    return bool(vence and vence > timezone.now())
+
+
 @transaction.atomic
-def _reclamar_lease_recarga_para_encolar(*, ruta: RutaEntrega, parada: ParadaRuta, user) -> str | None:
+def _reclamar_lease_recarga_para_encolar(
+    *, ruta: RutaEntrega, parada: ParadaRuta, user, contexto_manual=None, notas_manual=None,
+) -> str | None:
     from .services_carga_ruta import _evento_recarga_existente
 
     if _evento_recarga_existente(ruta_id=ruta.id, parada_id=parada.id):
@@ -578,6 +594,8 @@ def _reclamar_lease_recarga_para_encolar(*, ruta: RutaEntrega, parada: ParadaRut
             "actualizado_en": now.isoformat(),
         }
     )
+    metadata["contexto_manual"] = contexto_manual
+    metadata["notas_manual"] = notas_manual
     _guardar_metadata_lease(lease, metadata)
     return lease_token
 
@@ -677,14 +695,18 @@ def _reclamar_lease_recarga_para_procesar(
     return True, "EN_PROCESO"
 
 
-def _agendar_recarga_cedis_si_pendiente(*, ruta: RutaEntrega, parada: ParadaRuta, user) -> bool:
+def _agendar_recarga_cedis_si_pendiente(
+    *, ruta: RutaEntrega, parada: ParadaRuta, user, contexto_manual=None, notas_manual=None,
+) -> bool:
     if (
         parada.punto.tipo != PuntoLogistico.TIPO_CEDIS
         or parada.orden == 1
-        or parada.estado != ParadaRuta.ESTADO_VISITADA
+        or (contexto_manual is None and parada.estado != ParadaRuta.ESTADO_VISITADA)
     ):
         return False
-    lease_token = _reclamar_lease_recarga_para_encolar(ruta=ruta, parada=parada, user=user)
+    lease_token = _reclamar_lease_recarga_para_encolar(
+        ruta=ruta, parada=parada, user=user, contexto_manual=contexto_manual, notas_manual=notas_manual,
+    )
     if not lease_token:
         return False
 

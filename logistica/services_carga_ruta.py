@@ -932,7 +932,7 @@ def sincronizar_checklist_carga_desde_point(
 
 
 def sincronizar_checklist_recarga_desde_point(
-    *, ruta: RutaEntrega, user=None, parada: ParadaRuta | None = None,
+    *, ruta: RutaEntrega, user=None, parada: ParadaRuta | None = None, contexto_recarga=None,
 ) -> ChecklistCargaResumen:
     ruta = RutaEntrega.objects.get(pk=ruta.pk)
     if ruta.estatus not in {RutaEntrega.ESTATUS_PLANEADA, RutaEntrega.ESTATUS_EN_RUTA}:
@@ -966,6 +966,7 @@ def sincronizar_checklist_recarga_desde_point(
         sync_job=sync_job,
         solo_abiertas=False,
         parada_recarga=parada,
+        contexto_recarga=contexto_recarga,
     )
 
 
@@ -981,6 +982,7 @@ def _actualizar_checklist_carga_desde_point(
     solo_tramo_vigente: bool = False,
     contexto_erp=None,
     parada_recarga: ParadaRuta | None = None,
+    contexto_recarga=None,
 ) -> ChecklistCargaResumen:
     ruta = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
     if contexto_erp is not None:
@@ -1000,6 +1002,7 @@ def _actualizar_checklist_carga_desde_point(
         _, parada_actual = _validar_parada_recarga_pre_sync(ruta=ruta, parada=parada_recarga)
         if ruta.estatus != RutaEntrega.ESTATUS_EN_RUTA or parada_actual is None:
             raise ValidationError("La ruta dejó de estar en operación durante la recarga.")
+        validar_contexto_recarga_cedis(ruta, parada_actual, contexto_recarga)
         ordenes = set(_paradas_siguiente_tramo(ruta, parada_actual).values_list("orden", flat=True))
         paradas_tramo = _paradas_por_sucursal(ruta, ordenes_abiertas=ordenes)
         creadas, actualizadas, omitidas = _sincronizar_lineas_point_para_ruta(
@@ -1716,7 +1719,7 @@ def _registrar_alerta_recarga_sync(
 @transaction.atomic
 def registrar_recarga_cedis(
     *, ruta: RutaEntrega, user, notas: str, parada: ParadaRuta | None, snapshot: dict | None,
-    estado_sync: str, motivo_autorizacion: str, expected_snapshot_hash: str = "",
+    estado_sync: str, motivo_autorizacion: str, expected_snapshot_hash: str = "", contexto_recarga=None,
 ) -> EventoRuta:
     ruta = RutaEntrega.objects.select_for_update().get(pk=ruta.pk)
     if ruta.estatus not in {RutaEntrega.ESTATUS_PLANEADA, RutaEntrega.ESTATUS_EN_RUTA}:
@@ -1738,6 +1741,10 @@ def registrar_recarga_cedis(
         existente = _evento_recarga_existente(ruta_id=ruta.id, parada_id=parada.id)
         if existente:
             return existente
+        if contexto_recarga is not None:
+            if ruta.estatus != RutaEntrega.ESTATUS_EN_RUTA or siguiente_parada_cedis_para_recarga(ruta) != parada:
+                raise RecargaCedisSnapshotObsoleto("La ruta avanzó o perdió su parada de recarga.")
+            validar_contexto_recarga_cedis(ruta, parada, contexto_recarga)
         if ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA:
             snapshot_actual = _snapshot_siguiente_tramo(ruta, parada, actor=user)
             if not snapshot or snapshot_actual["snapshot_hash"] != snapshot.get("snapshot_hash"):
@@ -1892,10 +1899,29 @@ def _validar_parada_recarga_pre_sync(
     return ruta, parada
 
 
+def contexto_recarga_cedis(ruta: RutaEntrega, parada: ParadaRuta) -> dict:
+    return {
+        "fecha": ruta.fecha_ruta.isoformat(),
+        "cedis": [parada.pk, parada.orden, parada.punto_id],
+        "paradas": [
+            list(row) for row in _paradas_siguiente_tramo(ruta, parada).values_list(
+                "pk", "orden", "punto_id", "punto__sucursal_id",
+            )
+        ],
+    }
+
+
+def validar_contexto_recarga_cedis(ruta, parada, esperado):
+    if esperado is not None and contexto_recarga_cedis(ruta, parada) != esperado:
+        raise RecargaCedisSnapshotObsoleto(
+            "Cambió el tramo de la recarga. Abre Mi ruta y revisa la planeación actual."
+        )
+
+
 def _orquestar_recarga_cedis(
     *, ruta: RutaEntrega, user, notas: str = "", parada: ParadaRuta | None = None,
     autorizar_sin_sync: bool = False, motivo_autorizacion: str = "",
-    expected_snapshot_hash: str = "",
+    expected_snapshot_hash: str = "", contexto_recarga=None,
 ) -> EventoRuta:
     ruta = RutaEntrega.objects.get(pk=ruta.pk)
     parada_id = getattr(parada, "id", None)
@@ -1903,6 +1929,7 @@ def _orquestar_recarga_cedis(
     if existente:
         return existente
     ruta, parada = _validar_parada_recarga_pre_sync(ruta=ruta, parada=parada)
+    validar_contexto_recarga_cedis(ruta, parada, contexto_recarga)
 
     if autorizar_sin_sync:
         if not can_manage_submodule(user, "logistica", "rutas"):
@@ -1923,7 +1950,8 @@ def _orquestar_recarga_cedis(
     estado_sync = "ACTUALIZADO"
     if ruta.estatus == RutaEntrega.ESTATUS_EN_RUTA:
         try:
-            sincronizar_checklist_recarga_desde_point(ruta=ruta, user=user, parada=parada)
+            opciones = {"contexto_recarga": contexto_recarga} if contexto_recarga is not None else {}
+            sincronizar_checklist_recarga_desde_point(ruta=ruta, user=user, parada=parada, **opciones)
         except PointSyncUnavailableError as exc:
             snapshot = _snapshot_siguiente_tramo(ruta, parada, actor=user)
             detalle_error = "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc)
@@ -2026,6 +2054,7 @@ def _orquestar_recarga_cedis(
         estado_sync=estado_sync,
         motivo_autorizacion=motivo_autorizacion,
         expected_snapshot_hash=expected_snapshot_hash,
+        contexto_recarga=contexto_recarga,
     )
 
 
