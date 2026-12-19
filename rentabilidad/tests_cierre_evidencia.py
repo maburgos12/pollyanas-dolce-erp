@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
+from .services_cierre_evidencia import acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo
 
 
 class CierreEvidenciaTests(SimpleTestCase):
@@ -103,6 +103,34 @@ class CierreEvidenciaTests(SimpleTestCase):
         self.aplicar([fila], {'filas': [self.renta()], 'ausencias_documentadas': [ausencia]})
         self.assertEqual(fila['evidencia_integral']['tipo'], 'RENTA_RECONOCIDA')
         self.assertEqual(fila['real_documentado'], Decimal('80'))
+
+    def test_rcv_en_nomina_acredita_cobertura_sin_crear_un_control_fiscal(self):
+        base = dict(self.fila(rubro=1069, sucursal=1), concepto="Infonavit",
+                    reglas=[{"modo": "CANONICA", "clave_fuente": ""}],
+                    estado_real="SIN_FUENTE", fuente_real="", enlaces_reales=[], pendientes_fuentes=0)
+        evidencia = {
+            "por_sucursal": {1: Decimal("9380.40")}, "referencia": "Conceptos mensuales M202611",
+            "remanente_empresa": Decimal("58448.51"),
+        }
+        corporativo = {"rubro_id": 745, "sucursal_id": None, "concepto": "Infonavit-RCV"}
+        casos = [({}, self.periodo, evidencia, True),
+                 (corporativo, self.periodo, evidencia, True),
+                 (corporativo, self.periodo, evidencia | {"remanente_empresa": Decimal("0")}, False),
+                 ({"rubro_id": 1034}, self.periodo, evidencia, False),
+                 ({"fuente_real": "AUTO:SIPARE"}, self.periodo, evidencia, False),
+                 ({"reglas": [{"modo": "CANONICA", "clave_fuente": "SIPARE"}]}, self.periodo, evidencia, False),
+                 ({}, date(2026, 10, 1), evidencia, False),
+                 ({}, self.periodo, None, False)]
+        for cambios, periodo, soporte, acredita in casos:
+            with self.subTest(cambios=cambios, periodo=periodo, soporte=soporte):
+                fila = base | cambios
+                fondos = self.fondo()
+                acreditar_rcv_ya_devengado(periodo, [fila], fondos, soporte)
+                self.assertEqual(fila["estado_real"], "INCLUIDO_EN_REAL" if acredita else "SIN_FUENTE")
+                self.assertIsNone(fila["real_documentado"])
+                self.assertEqual(fondos["gastos-venta"]["real_documentado"], Decimal("200"))
+                self.assertEqual(fondos["gastos-venta"]["reales_documentados"], 3)
+                self.assertEqual(fondos["gastos-venta"]["reales_pendientes"], 0 if acredita else 1)
 
 
 class PrevisionesSinCargoTests(SimpleTestCase):

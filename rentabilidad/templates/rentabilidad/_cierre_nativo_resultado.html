@@ -17,6 +17,19 @@
 </details>
 <p>Resultado operativo presupuestado: {% if revision.contenido.resultado_operativo_presupuesto is not None %}${{ revision.contenido.resultado_operativo_presupuesto|floatformat:2|intcomma }}{% else %}No calculable{% endif %}.</p>
 <p>Resultado operativo real{% if not revision.contenido.completo %} · Parcial · subtotal documentado{% endif %}: {% if revision.contenido.resultado_operativo_real is not None %}${{ revision.contenido.resultado_operativo_real|floatformat:2|intcomma }}{% else %}Faltan fuentes para calcularlo{% endif %}.</p>
+{% if revision.contenido.limpieza_acreditada or revision.contenido.rcv_acreditado %}
+<details><summary>Ver evidencia de limpieza y RCV</summary>
+{% if revision.contenido.limpieza_acreditada %}<ul>
+{% for f in revision.contenido.limpieza_acreditada %}
+<li>{{ f.sucursal }} · ${{ f.monto|floatformat:2|intcomma }} de limpieza incluidos en el resultado · {{ f.lineas_point|length }} recepciones.
+{% if f.incidencia_pendiente %}Hay otra recepción por conciliar.{% elif not f.partida_id %}Sin vínculo a una partida de presupuesto.{% endif %}</li>
+{% endfor %}
+</ul>{% endif %}
+{% with rcv=revision.contenido.rcv_acreditado %}
+{% if rcv %}<p>RCV e Infonavit · ${{ rcv.devengo|floatformat:2|intcomma }} de devengo en nómina · {{ rcv.partidas }} partidas acreditadas. {{ rcv.referencia }}.</p>{% endif %}
+{% endwith %}
+</details>
+{% endif %}
 <p>{{ revision.contenido.ahorro_estado }}.</p>
 {% if can_manage and not es_planeacion %}<form method="post" action="{{ accion_url }}" data-async-action aria-label="Dictamen y publicación del cierre">
 {% csrf_token %}<input type="hidden" name="accion" value="acto">{{ acto_form.as_p }}

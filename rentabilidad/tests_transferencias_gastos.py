@@ -39,7 +39,7 @@ class LimpiezaRecibidaTests(SimpleTestCase):
         transferencias = _valorar_limpieza(
             [self.linea(1), self.linea(2, destino=8)], self.periodo, set(), set())
         fila = dict(
-            clave="gastos-venta", area="gastos-venta", concepto="Artículos para aseo y limpieza",
+            id=16, clave="gastos-venta", area="gastos-venta", concepto="Artículos para aseo y limpieza",
             sucursal_id=17, estado_real="SIN_FUENTE", real_observado=None,
             real_documentado=None, enlaces_reales=[], pendientes_fuentes=0,
         )
@@ -51,3 +51,29 @@ class LimpiezaRecibidaTests(SimpleTestCase):
         self.assertIsNone(filas[1]["real_documentado"])
         self.assertIsNone(filas[2]["real_documentado"])
         self.assertEqual(fondo["reales_pendientes"], 2)
+
+
+    def test_acredita_recepciones_validas_con_incidencia_o_sin_partida(self):
+        transferencias = _valorar_limpieza(
+            [self.linea(1), self.linea(2, recibido="4"), self.linea(3, destino=8)],
+            self.periodo, set(), set(),
+        )
+        fila = dict(
+            id=16, clave="gastos-venta", area="gastos-venta", concepto="Artículos para aseo y limpieza",
+            sucursal_id=17, estado_real="SIN_FUENTE", real_observado=None, real_documentado=None,
+            enlaces_reales=[], pendientes_fuentes=0,
+        )
+        fondo = dict(reales_pendientes=1, reales_documentados=0, real_documentado=None, real_erp=None)
+
+        resultado = acreditar_limpieza_en_cierre([fila], {"gastos-venta": fondo}, transferencias)
+
+        leyva, plaza = resultado
+        self.assertIsNone(leyva["partida_id"])
+        self.assertEqual(leyva["monto"], Decimal("6.20"))
+        self.assertEqual(leyva["lineas_point"], [3])
+        self.assertEqual(plaza["partida_id"], 16)
+        self.assertTrue(plaza["incidencia_pendiente"])
+        self.assertEqual(plaza["lineas_point"], [1])
+        self.assertEqual(fila["evidencia_integral"]["monto"], Decimal("6.20"))
+        self.assertIsNone(fila["real_documentado"])
+        self.assertEqual(fondo["reales_pendientes"], 1)

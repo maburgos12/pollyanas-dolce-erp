@@ -44,15 +44,26 @@ def _capturar(periodo, referencia):
         and referencia.version == 'ORIGINAL' and not nativo
     )
     resultado_point = None
+    limpieza = []
     if cierre_point:
-        from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
+        from .services_cierre_evidencia import (
+            acreditar_evidencia_gastos, acreditar_rcv_ya_devengado, distinguir_previsiones_sin_cargo,
+        )
         from .services_resultado import resultado_operativo_documentado
         from .services_transferencias_gastos import acreditar_limpieza_en_cierre
 
         resultado_point = resultado_operativo_documentado(periodo)
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
         distinguir_previsiones_sin_cargo(data['lineas'], fondos)
-        acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
+        limpieza = acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
+        acreditar_rcv_ya_devengado(periodo, data['lineas'], fondos, resultado_point.get('rcv_nomina'))
+        if limpieza:
+            from core.models import Sucursal
+
+            nombres = dict(Sucursal.objects.filter(
+                pk__in=[f['sucursal_id'] for f in limpieza]).values_list('pk', 'nombre'))
+            for f in limpieza:
+                f['sucursal'] = nombres.get(f['sucursal_id'], f"Sucursal {f['sucursal_id']}")
 
     filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
     excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
@@ -167,6 +178,16 @@ def _capturar(periodo, referencia):
         evidencia_point = documento(resultado_point)
         contenido['resultado_operativo_documentado'] = evidencia_point
         manifiesto['resultado_operativo_documentado'] = evidencia_point
+        if limpieza:
+            contenido['limpieza_acreditada'] = documento(limpieza)
+        rcv = resultado_point.get('rcv_nomina')
+        rcv_acreditadas = sum(
+            f.get('evidencia_integral', {}).get('tipo') == 'RCV_DEVENGADO_YA_RECONOCIDO' for f in filas)
+        if rcv and rcv_acreditadas:
+            contenido['rcv_acreditado'] = documento({
+                'partidas': rcv_acreditadas, 'referencia': rcv['referencia'],
+                'devengo': rcv['remanente_empresa'] + sum(rcv['por_sucursal'].values(), Decimal('0')),
+            })
     return manifiesto, contenido
 
 

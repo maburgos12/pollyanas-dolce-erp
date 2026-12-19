@@ -1,5 +1,6 @@
 """Acredita evidencia del lector de gastos en el corte formal, sin escribir gastos."""
 from collections import Counter, defaultdict
+from datetime import date
 from decimal import Decimal
 
 from reportes.models import GastoRecurrenteVersion, ReglaFuenteRubro
@@ -12,6 +13,41 @@ _COMPRAS_PUNTUALES = frozenset({
     'mesa fria', 'mesa fría', 'minisplit', 'playera', 'refrigerador 1',
     'refrigerador 2', 'uniformes', 'vitrina',
 })
+
+
+_RUBROS_RCV_NOVIEMBRE = {
+    745: None, 811: None, 824: 6, 1737: 17, 932: 3, 966: 7,
+    1000: 2, 1034: 8, 1069: 1, 1176: None, 1510: 5, 1546: 9,
+}
+
+
+def acreditar_rcv_ya_devengado(periodo, filas, fondos, evidencia):
+    """Acredita rubros sin cargo adicional sin activar un segundo control RCV."""
+    if periodo != date(2026, 11, 1) or not evidencia:
+        return
+    por_sucursal = evidencia["por_sucursal"]
+    usos = Counter(f["rubro_id"] for f in filas)
+    for fila in filas:
+        rubro, sucursal = fila["rubro_id"], fila["sucursal_id"]
+        if (rubro not in _RUBROS_RCV_NOVIEMBRE or sucursal != _RUBROS_RCV_NOVIEMBRE[rubro]
+                or usos[rubro] != 1 or fila["concepto"] not in ("Infonavit", "Infonavit-RCV")
+                or fila["estado_real"] != "SIN_FUENTE" or fila["real_observado"] is not None
+                or fila["real_documentado"] is not None or fila["fuente_real"]
+                or any(regla["modo"] != ReglaFuenteRubro.MODO_CANONICA or regla["clave_fuente"]
+                       for regla in fila["reglas"])
+                or fila["enlaces_reales"] or fila["pendientes_fuentes"]):
+            continue
+        if sucursal is None and evidencia["remanente_empresa"] <= 0:
+            continue
+        if sucursal is not None and por_sucursal.get(sucursal, Decimal("0")) <= 0:
+            continue
+        fila["estado_real"] = "INCLUIDO_EN_REAL"
+        fila["evidencia_integral"] = {
+            "tipo": "RCV_DEVENGADO_YA_RECONOCIDO", "referencia": evidencia["referencia"],
+            "detalle": "Devengo mensual reconocido en nómina ERP. El pago bimestral corresponde al corte de diciembre.",
+        }
+        # La evidencia libera un pendiente sin crear otro importe documentado en el fondo.
+        fondos[fila["clave"]]["reales_pendientes"] -= 1
 
 
 def distinguir_previsiones_sin_cargo(filas, fondos):

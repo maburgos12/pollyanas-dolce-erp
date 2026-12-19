@@ -102,31 +102,43 @@ def _valorar_limpieza(lineas, periodo, insumos_reconocidos, centros_con_gasto):
 
 
 def acreditar_limpieza_en_cierre(filas, fondos, transferencias):
-    """Enlaza el total de la sucursal a una sola partida sin repetir el real."""
+    """Devuelve evidencia del real y enlaza el rubro cuando es inequívoco."""
     if not transferencias or not transferencias["filas"]:
-        return
+        return []
     por_destino = {f["sucursal_id"]: f for f in transferencias["filas"]}
     con_incidencias = {f["sucursal_id"] for f in transferencias["pendientes"]}
     partidas = defaultdict(list)
     for fila in filas:
         if fila["area"] == "gastos-venta" and fila["concepto"].strip().casefold() == CONCEPTO.casefold():
             partidas[fila["sucursal_id"]].append(fila)
+    evidencia = []
     for destino, transferencia in por_destino.items():
+        prueba = {
+            "sucursal_id": destino, "monto": transferencia["monto_mensual"],
+            **transferencia["soporte"], "partida_id": None,
+            "incidencia_pendiente": destino in con_incidencias,
+        }
+        evidencia.append(prueba)
         lineas = partidas[destino]
-        if destino in con_incidencias or len(lineas) != 1:
+        if len(lineas) != 1:
             continue
         fila, = lineas
         if (fila["estado_real"] not in {"SIN_FUENTE", "SIN_DATOS_FUENTE"}
                 or fila["real_observado"] is not None or fila["real_documentado"] is not None
-                or fila["enlaces_reales"] or fila["pendientes_fuentes"]):
+                or fila.get("fuente_real") or fila["enlaces_reales"] or fila["pendientes_fuentes"]):
             continue
-        monto = transferencia["monto_mensual"]
+        prueba["partida_id"] = fila["id"]
+        fila["evidencia_integral"] = {"tipo": "POINT_TRANSFERENCIA", **transferencia["soporte"]}
+        if prueba["incidencia_pendiente"]:
+            fila["evidencia_integral"].update(monto=prueba["monto"], incidencia_pendiente=True)
+            continue
+        monto = prueba["monto"]
         fila["real_documentado"] = monto
         fila["estado_real"] = "REGISTRADO_CON_FUENTE"
-        fila["evidencia_integral"] = {"tipo": "POINT_TRANSFERENCIA", **transferencia["soporte"]}
         fondo = fondos[fila["clave"]]
         fondo["reales_pendientes"] -= 1
         fondo["reales_documentados"] += 1
         fondo["real_documentado"] = (fondo["real_documentado"] or Decimal("0")) + monto
         if fondo["real_erp"] is not None:
             fondo["diferencia_real_erp"] = fondo["real_documentado"] - fondo["real_erp"]
+    return evidencia
