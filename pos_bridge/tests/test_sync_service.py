@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from datetime import timedelta
@@ -296,7 +297,13 @@ class PointSyncServiceTests(TestCase):
             "131": {"PK_Producto": 131, "Codigo": "01GAL01", "Activo": True},
             "336": {"PK_Producto": 336, "Codigo": "0623", "Activo": False, "Fecha_baja": "2026-12-14T19:13:14"},
         }
-        client.get_product_detail.side_effect = details.__getitem__
+        test_transaction_savepoints = list(connection.savepoint_ids)
+
+        def get_detail(product_id):
+            self.assertEqual(connection.savepoint_ids, test_transaction_savepoints)
+            return details[product_id]
+
+        client.get_product_detail.side_effect = get_detail
         invalid_details = (
             ("131", {"PK_Producto": 132}),
             ("131", {"Codigo": "otro"}),
@@ -312,6 +319,13 @@ class PointSyncServiceTests(TestCase):
                 self.assertEqual(failed.status, PointSyncJob.STATUS_FAILED)
                 self.assertFalse(PointInventorySnapshot.objects.filter(sync_job=failed).exists())
 
+        client.get_product_detail.side_effect = ExtractionError("Point no respondió", context={"retryable": True})
+        unavailable = service.run_inventory_sync(capture_costs=False)
+        self.assertEqual(unavailable.status, PointSyncJob.STATUS_FAILED)
+        self.assertTrue(unavailable.result_summary["retryable"])
+        self.assertFalse(PointInventorySnapshot.objects.filter(sync_job=unavailable).exists())
+
+        client.get_product_detail.side_effect = get_detail
         published = service.run_inventory_sync(capture_costs=False)
         self.assertEqual(published.status, PointSyncJob.STATUS_SUCCESS, published.error_message)
         self.assertEqual(

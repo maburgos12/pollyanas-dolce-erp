@@ -621,13 +621,7 @@ class PointSyncService:
         )
 
     @transaction.atomic
-    def _publish_inventory_cut(self, sync_job, branch_results, summary, *, full_scope: bool) -> None:
-        branch_filter = sync_job.parameters["branch_filter"]
-        if branch_filter:
-            self._validate_requested_inventory_branches(branch_results, branch_filter, sync_job.parameters["limit_branches"])
-        transitions = self._validate_inventory_cut(branch_results, full_scope=full_scope)
-        if transitions:
-            summary["inventory_catalog_changes"] = transitions
+    def _publish_inventory_cut(self, sync_job, branch_results, summary) -> None:
         for branch_result in branch_results:
             branch_summary = self.persist_branch_inventory(sync_job, branch_result)
             summary["branches_processed"] += 1
@@ -694,9 +688,14 @@ class PointSyncService:
                 branch_results = self.extractor.extract(branch_filter=branch_filter, limit_branches=limit_branches)
                 if not branch_results:
                     raise PersistenceError("La extracción no devolvió sucursales ni inventario. Ajusta selectores/configuración.")
-                self._publish_inventory_cut(
-                    sync_job, branch_results, summary, full_scope=not branch_filter and limit_branches is None,
+                if branch_filter:
+                    self._validate_requested_inventory_branches(branch_results, branch_filter, limit_branches)
+                transitions = self._validate_inventory_cut(
+                    branch_results, full_scope=not branch_filter and limit_branches is None,
                 )
+                if transitions:
+                    summary["inventory_catalog_changes"] = transitions
+                self._publish_inventory_cut(sync_job, branch_results, summary)
             if should_capture_costs:
                 try:
                     with point_account_session_lock(wait=True):
