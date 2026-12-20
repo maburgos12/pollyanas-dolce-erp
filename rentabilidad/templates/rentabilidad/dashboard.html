@@ -30,7 +30,7 @@
             {% endfor %}
           </select>
         </div>
-        {% if cierre_conciliado %}<a class="btn-analizar-todo" href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}&amp;tab=diagnostico{% if sucursal_id %}&amp;sucursal={{ sucursal_id }}{% endif %}">Ver diagnóstico</a>{% else %}<button class="btn-analizar-todo" onclick="analizarTodas(this)">Analizar con IA</button>{% endif %}
+        {% if cierre_conciliado %}<a class="btn-analizar-todo" href="{% url 'rentabilidad_dashboard' %}?periodo={{ periodo|date:'Y-m' }}&amp;tab=diagnostico{% if sucursal_id %}&amp;sucursal={{ sucursal_id }}{% endif %}">Ver diagnóstico</a>{% else %}<button class="btn-analizar-todo" onclick="analizarTodas(this)">Actualizar diagnósticos</button>{% endif %}
       </div>
     </div>
 
@@ -443,7 +443,7 @@
             <th class="num pd-u-40080dbd75">Gasto fijo</th>
             <th class="col-pe">Punto equilibrio</th>
             <th class="num pd-u-bc1989dcad">Resultado parcial</th>
-            <th class="col-ia">IA</th>
+            <th class="col-ia">Diagnóstico</th>
           </tr>
         </thead>
         <tbody>
@@ -501,27 +501,23 @@
               </div>
             </td>
             <td class="num {% if r.utilidad_operativa >= 0 %}positive{% else %}negative{% endif %}" data-label="Resultado parcial">${{ r.utilidad_operativa|floatformat:0|intcomma }}</td>
-            <td data-label="IA">
+            <td data-label="Diagnóstico">
               <div class="metric-stack">
                 <span class="cell-note">{% if r.payback_meses_estimados is not None %}{% if r.payback_meses_estimados == 0 %}Completado{% else %}{{ r.payback_meses_estimados }} meses{% endif %}{% else %}<span class="negative">No calculable</span>{% endif %}</span>
-                {% if r.pk %}<button class="btn-ia" onclick="analizarSucursal({{ r.pk }}, this)">{% if r.diagnostico_ia %}Ver{% else %}Analizar{% endif %}</button>{% endif %}
+                {% if r.pk %}<button class="btn-ia" onclick="alternarDiagnostico({{ r.pk }}, this)">Ver</button>{% endif %}
               </div>
             </td>
           </tr>
           <tr id="ia-row-{{ r.pk }}" class="ia-row pd-u-c8be1ccba6">
             <td colspan="8" class="full-row">
               <div class="ia-panel" id="ia-panel-{{ r.pk }}">
-                {% if r.diagnostico_ia %}
-                <strong>{{ r.diagnostico_ia }}</strong>
-                {% if r.recomendaciones_ia %}
+                <strong>{{ item.diagnostico_vigente.diagnostico }}</strong>
+                {% if item.diagnostico_vigente.recomendaciones %}
                 <ul>
-                  {% for rec in r.recomendaciones_ia %}
-                  <li><strong>#{{ rec.prioridad }}:</strong> {{ rec.accion }} <span class="muted">[{{ rec.impacto }}]</span></li>
+                  {% for rec in item.diagnostico_vigente.recomendaciones %}
+                  <li>{{ rec.accion }}</li>
                   {% endfor %}
                 </ul>
-                {% endif %}
-                {% else %}
-                <em class="muted">Presiona Analizar para generar diagnóstico IA.</em>
                 {% endif %}
               </div>
             </td>
@@ -570,49 +566,14 @@ if (periodoSelect) {
 }
 
 {% if not cierre_conciliado %}
-async function analizarSucursal(pk, btn) {
+function alternarDiagnostico(pk, btn) {
   const row = document.getElementById(`ia-row-${pk}`);
-  const panel = document.getElementById(`ia-panel-${pk}`);
   const showing = getComputedStyle(row).display !== 'none';
-  if (showing && btn.textContent !== 'Reintentar') {
-    row.style.display = 'none';
-    btn.textContent = 'Ver';
-    return;
-  }
-  btn.disabled = true;
-  btn.textContent = '...';
-  row.style.display = 'table-row';
-  try {
-    const res = await fetch(`/rentabilidad/${pk}/analizar/`, {
-      method: 'POST',
-      headers: { 'X-CSRFToken': CSRF }
-    });
-    const data = await res.json();
-    if (data.ok) {
-      const r = data.resultado;
-      let html = `<strong>${r.resumen_ejecutivo || r.diagnostico || 'Diagnóstico generado'}</strong>`;
-      if (r.recomendaciones?.length) {
-        html += '<ul>';
-        r.recomendaciones.forEach((rec) => {
-          html += `<li><strong>#${rec.prioridad}:</strong> ${rec.accion} <span class="muted">[${rec.impacto}]</span></li>`;
-        });
-        html += '</ul>';
-      }
-      panel.innerHTML = html;
-      btn.textContent = 'Ocultar';
-    } else {
-      panel.innerHTML = `<span class="negative">Error: ${data.error}</span>`;
-      btn.textContent = 'Reintentar';
-    }
-  } catch (error) {
-    panel.innerHTML = '<span class="negative">Error de red.</span>';
-    btn.textContent = 'Reintentar';
-  }
-  btn.disabled = false;
+  row.style.display = showing ? 'none' : 'table-row';
+  btn.textContent = showing ? 'Ver' : 'Ocultar';
 }
 
 async function analizarTodas(btn) {
-  if (!confirm('¿Analizar todas las sucursales con IA? Esto consume tokens de OpenAI.')) return;
   btn.disabled = true;
   btn.textContent = 'Analizando...';
   try {
@@ -631,7 +592,7 @@ async function analizarTodas(btn) {
     alert('Error al analizar. Revisa consola.');
   }
   btn.disabled = false;
-  btn.textContent = 'Analizar con IA';
+  btn.textContent = 'Actualizar diagnósticos';
 }
 {% endif %}
 </script>

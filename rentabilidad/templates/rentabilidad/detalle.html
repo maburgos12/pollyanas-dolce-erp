@@ -35,7 +35,7 @@
         type="button"
         data-url="/rentabilidad/{{ rent.pk }}/analizar/"
       >
-        Dato Reanalizar con IA
+        Actualizar diagnóstico
       </button>
     </div>
   </section>
@@ -72,9 +72,9 @@
         {% if rent.punto_equilibrio_mensual <= 0 %}No calculable{% else %}${{ rent.punto_equilibrio_mensual|floatformat:0|intcomma }}{% endif %}
       </div>
       <div class="sub">
-        {{ rent.porcentaje_avance_pe }}% cubierto; brecha de ${{ rent.brecha_pe|floatformat:0|intcomma }}.
+        {% if rent.punto_equilibrio_mensual > 0 %}{{ rent.porcentaje_avance_pe }}% cubierto.{% endif %}
         {% if not rent.gastos_mensuales.completo %}
-        Calculado con {{ rent.cobertura_gastos_pct }}% de los gastos; el PE real es mayor.
+        Cobertura de familias de gastos del {{ rent.cobertura_gastos_pct }}%.
         {% endif %}
       </div>
     </article>
@@ -116,38 +116,19 @@
     <article class="panel">
       <div class="panel-header">
         <div>
-          <h2 class="panel-title">Diagnóstico IA</h2>
-          <div class="panel-subtitle">Lectura completa del estado actual con acciones sugeridas.</div>
+          <h2 class="panel-title">Diagnóstico de rentabilidad</h2>
+          <div class="panel-subtitle">Ventas, gastos y punto de equilibrio del periodo.</div>
         </div>
       </div>
       <div class="ia-box">
         <div class="ia-summary" id="iaSummary">
-          {% if rent.diagnostico_ia %}
-          {{ rent.diagnostico_ia|linebreaksbr }}
-          {% else %}
-          Aún no existe un diagnóstico generado para esta sucursal. Usa el botón superior para pedir el análisis.
-          {% endif %}
+          {{ diagnostico_vigente.diagnostico }}
         </div>
         <ul class="ia-list" id="iaRecommendations">
-          {% if rent.recomendaciones_ia %}
-            {% for rec in rent.recomendaciones_ia %}
-            <li>
-              {% if rec.accion %}
-              <strong>{% if rec.prioridad %}#{{ rec.prioridad }} · {% endif %}{{ rec.accion }}</strong>
-              {% if rec.impacto %}<div>Impacto esperado: {{ rec.impacto }}</div>{% endif %}
-              {% else %}
-              {{ rec }}
-              {% endif %}
-            </li>
-            {% endfor %}
-          {% else %}
-          <li>Sin recomendaciones guardadas todavía.</li>
-          {% endif %}
+          {% for rec in diagnostico_vigente.recomendaciones %}
+          <li>{{ rec.accion }}</li>
+          {% endfor %}
         </ul>
-        <div class="ia-meta">
-          Última actualización: {{ rent.calculado_en|date:"d/m/Y H:i" }} ·
-          {% if rent.calculado_por_agente %}calculado por agente{% else %}cálculo manual o batch{% endif %}
-        </div>
       </div>
     </article>
   </section>
@@ -323,22 +304,6 @@
 <script>
   const csrfToken = document.cookie.match(/csrftoken=([^;]+)/)?.[1] || "";
 
-  function formatRecomendaciones(recomendaciones) {
-    if (!Array.isArray(recomendaciones) || !recomendaciones.length) {
-      return "<li>Sin recomendaciones guardadas todavía.</li>";
-    }
-
-    return recomendaciones.map((rec) => {
-      if (rec && typeof rec === "object") {
-        const prioridad = rec.prioridad ? `#${rec.prioridad} · ` : "";
-        const accion = rec.accion || "Recomendación";
-        const impacto = rec.impacto ? `<div>Impacto esperado: ${rec.impacto}</div>` : "";
-        return `<li><strong>${prioridad}${accion}</strong>${impacto}</li>`;
-      }
-      return `<li>${rec}</li>`;
-    }).join("");
-  }
-
   (() => {
     const canvas = document.getElementById("utilidadTrendChart");
     if (!canvas) return;
@@ -423,15 +388,20 @@
         }
 
         const result = data.resultado || {};
-        summary.innerHTML = (result.resumen_ejecutivo || result.diagnostico || "Diagnóstico actualizado.").replace(/\n/g, "<br>");
-        recommendations.innerHTML = formatRecomendaciones(result.recomendaciones);
+        summary.textContent = result.diagnostico || "Diagnóstico actualizado.";
+        const items = (result.recomendaciones || []).map(({ accion }) => {
+          const item = document.createElement("li");
+          item.textContent = accion;
+          return item;
+        });
+        recommendations.replaceChildren(...items);
         button.textContent = "Diagnóstico actualizado";
         window.setTimeout(() => {
           button.textContent = previousText;
           button.disabled = false;
         }, 1200);
       } catch (error) {
-        summary.innerHTML = `<span class="pd-u-db44af9ea7">${error.message}</span>`;
+        summary.textContent = error.message;
         button.textContent = "Reintentar análisis";
         button.disabled = false;
       }

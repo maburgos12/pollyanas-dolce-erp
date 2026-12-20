@@ -1,75 +1,64 @@
-"""
-sucursales/agente_rentabilidad.py
+"""Diagnóstico de sucursal construido a partir de los datos vigentes del ERP."""
 
-Agente GPT-4o-mini que analiza cada SucursalRentabilidad y genera:
-  - Diagnóstico en español natural
-  - Lista de recomendaciones priorizadas
-  - Alertas específicas
-
-Se ejecuta desde:
-  1. Celery Beat (automático, cierre de mes)
-  2. Botón "Analizar con IA" en el dashboard
-  3. Cuando se guarda un nuevo registro vía API
-"""
-
-import json
 import logging
-from decimal import Decimal
-from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-# Umbral de margen mínimo aceptable para pastelería (ajustable en settings)
-MARGEN_BRUTO_MINIMO    = getattr(settings, "RENT_MARGEN_BRUTO_MIN",    55.0)
-MARGEN_NETO_MINIMO     = getattr(settings, "RENT_MARGEN_NETO_MIN",     15.0)
-ROI_OBJETIVO_ANUAL     = getattr(settings, "RENT_ROI_OBJETIVO",        25.0)
-PAYBACK_MAXIMO_MESES   = getattr(settings, "RENT_PAYBACK_MAX_MESES",   36)
+
+def _actualizar_fuentes(rent):
+    if not hasattr(rent, "resultado_integral_pendiente"):
+        from reportes.services_rentabilidad_mensual import aplicar_costos_en_memoria, leer_costos_mensuales
+        aplicar_costos_en_memoria(rent, leer_costos_mensuales(rent.periodo))
 
 
-SYSTEM_PROMPT = """
-Eres el analista financiero interno de Pollyana's Dolce, una cadena de pastelerías en Sinaloa, México.
-Tu tarea es analizar el desempeño mensual de UNA sucursal y entregar:
+def _frase_equilibrio(rent):
+    punto = rent.punto_equilibrio_mensual
+    if rent.ventas_netas <= 0 or punto <= 0:
+        return "Punto de equilibrio no calculable con los importes registrados."
+    brecha = rent.brecha_pe
+    base = f"El punto de equilibrio con los costos registrados de la sucursal es de ${punto:,.2f}."
+    if brecha > 0:
+        return f"{base} Faltan ${brecha:,.2f} de ventas para alcanzarlo."
+    if brecha < 0:
+        return f"{base} Las ventas lo superan por ${abs(brecha):,.2f}."
+    return f"{base} Las ventas alcanzan exactamente ese punto."
 
-1. Un diagnóstico claro y directo (máximo 4 oraciones).
-2. Una lista de máximo 5 recomendaciones priorizadas, ordenadas de mayor a menor impacto.
-3. Un nivel de alerta: 0 (ok), 1 (atención), 2 (urgente).
 
-Contexto del negocio:
-- Margen bruto objetivo: {margen_bruto_min}%+ (pastelería artesanal con productos premium)
-- Margen neto objetivo: {margen_neto_min}%+
-- ROI anual objetivo: {roi_obj}%+
-- Payback máximo tolerable: {payback_max} meses
-- Las sucursales subsidiadas deben tener un plan de 90 días para llegar a equilibrio o considerar cierre
-
-Reglas:
-- Sé específico con los números del análisis, no genérico.
-- Si algo es crítico, dilo claramente. No suavices malas noticias.
-- Las recomendaciones deben ser accionables por el Director General esta semana.
-- Responde SOLO con JSON válido, sin texto adicional, sin markdown.
-
-Formato de respuesta:
-{{
-  "diagnostico": "Texto del diagnóstico aquí.",
-  "recomendaciones": [
-    {{"prioridad": 1, "accion": "Texto de la acción", "impacto": "alto|medio|bajo"}},
-    ...
-  ],
-  "alerta_nivel": 0,
-  "resumen_ejecutivo": "Una sola oración para el DG."
-}}
-""".format(
-    margen_bruto_min=MARGEN_BRUTO_MINIMO,
-    margen_neto_min=MARGEN_NETO_MINIMO,
-    roi_obj=ROI_OBJETIVO_ANUAL,
-    payback_max=PAYBACK_MAXIMO_MESES,
-)
+def diagnostico_vigente(rent):
+    """Produce texto y alertas de alcance local sin inferir un margen neto."""
+    _actualizar_fuentes(rent)
+    datos_pendientes = bool(getattr(rent, "costos_pendientes", None) or rent.fuente_gastos_incompleta)
+    if rent.ventas_netas > 0:
+        resumen = (
+            f"El margen bruto registrado es de {rent.porcentaje_margen_bruto:.2f}%. "
+            f"El resultado operativo de sucursal es de ${rent.utilidad_operativa:,.2f} "
+            f"({rent.porcentaje_utilidad_operativa:.2f}% de ventas netas)."
+        )
+    else:
+        resumen = "Margen porcentual no calculable sin ventas netas positivas."
+    alcance = "Los costos centrales se presentan en el resultado de la empresa."
+    central_registrado = getattr(rent, "central_registrado", None)
+    if central_registrado is not None:
+        alcance = f"Los costos centrales registrados a nivel empresa suman ${central_registrado:,.2f}."
+    cobertura = (
+        "La cobertura de costos y gastos de la sucursal es parcial."
+        if datos_pendientes else "Las fuentes de la sucursal no reportan costos ni gastos pendientes."
+    )
+    recomendaciones = []
+    if datos_pendientes:
+        recomendaciones.append(dict(
+            prioridad=1, accion="Revisar los costos y gastos pendientes que muestra la ficha.", impacto="medio"))
+    return dict(
+        diagnostico=" ".join((cobertura, resumen, _frase_equilibrio(rent), alcance)),
+        resumen_ejecutivo=resumen,
+        recomendaciones=recomendaciones,
+        alerta_nivel=int(datos_pendientes or (rent.punto_equilibrio_mensual > 0 and rent.brecha_pe > 0)),
+    )
 
 
 def _construir_contexto(rent) -> str:
     """Convierte el objeto SucursalRentabilidad en un bloque de texto para el prompt."""
-    if not hasattr(rent, "resultado_integral_pendiente"):
-        from reportes.services_rentabilidad_mensual import leer_costos_mensuales, aplicar_costos_en_memoria
-        aplicar_costos_en_memoria(rent, leer_costos_mensuales(rent.periodo))
+    _actualizar_fuentes(rent)
     lines = [
         "RESULTADO PARCIAL: no es utilidad neta ni permite concluir rentabilidad integral o recuperación.",
         "Producción, logística y administración se informan a nivel empresa, sin reparto a sucursales.",
@@ -105,7 +94,7 @@ def _construir_contexto(rent) -> str:
         f"Resultado parcial de sucursal:    ${rent.utilidad_operativa:,.2f}  ({rent.porcentaje_utilidad_operativa}%)",
         f"Punto de equilibrio:   ${rent.punto_equilibrio_mensual:,.2f}",
         f"Avance sobre PE:       {rent.porcentaje_avance_pe}%",
-        f"Brecha al PE:          ${rent.brecha_pe:,.2f} {'(FALTA)' if rent.brecha_pe > 0 else '(EXCEDE)'}",
+        _frase_equilibrio(rent),
         f"Estado actual:         {rent.estado}",
         "",
         "=== INVERSIÓN Y RECUPERACIÓN ===",
@@ -125,53 +114,16 @@ def _construir_contexto(rent) -> str:
 
 
 def analizar_sucursal(rent, guardar=True) -> dict:
-    """
-    Llama al agente IA para diagnosticar una SucursalRentabilidad.
-
-    Args:
-        rent: instancia de SucursalRentabilidad
-        guardar: si True, persiste el diagnóstico en el objeto
-
-    Returns:
-        dict con diagnostico, recomendaciones, alerta_nivel, resumen_ejecutivo
-    """
-    from openai import OpenAI
-
-    client = OpenAI(api_key=settings.OPENAI_API_KEY)
-    contexto = _construir_contexto(rent)
-
-    try:
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            temperature=0.3,
-            max_tokens=800,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user",   "content": contexto},
-            ],
-        )
-        raw = response.choices[0].message.content.strip()
-        resultado = json.loads(raw)
-        if not isinstance(resultado, dict) or not isinstance(resultado.get("diagnostico"), str) or not resultado["diagnostico"].strip():
-            raise ValueError("El proveedor IA no devolvió un diagnóstico válido.")
-
-    except json.JSONDecodeError as e:
-        logger.error(f"[AgentRentabilidad] JSON inválido para {rent}: {e}")
-        raise ValueError("El proveedor IA no devolvió un diagnóstico válido.") from e
-    except Exception as e:
-        logger.exception(f"[AgentRentabilidad] Error para {rent}: {e}")
-        raise
-
+    """Conserva el contrato de resultados del endpoint y de las tareas existentes."""
+    resultado = diagnostico_vigente(rent)
     if guardar:
-        rent.diagnostico_ia     = resultado.get("diagnostico", "")
-        rent.recomendaciones_ia = resultado.get("recomendaciones", [])
-        rent.alerta_nivel       = resultado.get("alerta_nivel", 0)
-        rent.calculado_por_agente = True
+        rent.diagnostico_ia = resultado["diagnostico"]
+        rent.recomendaciones_ia = resultado["recomendaciones"]
+        rent.calculado_por_agente = False
+        # El modelo recalcula su alerta integral en save(); el diagnóstico usa el alcance de sucursal.
         rent.save(update_fields=[
-            "diagnostico_ia", "recomendaciones_ia",
-            "alerta_nivel", "calculado_por_agente",
+            "diagnostico_ia", "recomendaciones_ia", "alerta_nivel", "calculado_por_agente",
         ])
-
     return resultado
 
 
@@ -180,8 +132,7 @@ def analizar_todas_sucursales(periodo=None):
     Analiza todas las sucursales para un periodo dado.
     Si periodo es None, usa el mes actual.
 
-    Llamada desde Celery:
-        analizar_todas_sucursales.apply_async(args=[periodo])
+    Conserva el resultado por sucursal para los consumidores del análisis por lote.
     """
     from .models import SucursalRentabilidad  # import local para evitar circular
     from datetime import date

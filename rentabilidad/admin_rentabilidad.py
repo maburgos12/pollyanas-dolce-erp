@@ -33,7 +33,7 @@ class SucursalRentabilidadAdmin(admin.ModelAdmin):
     ordering = ["-periodo", "-ventas_brutas"]
     readonly_fields = [
         "estado", "alerta_nivel", "calculado_en", "calculado_por_agente",
-        "diagnostico_ia", "recomendaciones_ia",
+        "diagnostico_ficha",
         # Propiedades calculadas (se muestran en el detail)
         "ventas_netas_display", "margen_bruto_display", "utilidad_display",
         "pe_display", "recuperacion_display",
@@ -61,9 +61,8 @@ class SucursalRentabilidadAdmin(admin.ModelAdmin):
                        "utilidad_display", "pe_display", "recuperacion_display"),
             "classes": ("collapse",),
         }),
-        ("Diagnóstico IA", {
-            "fields": ("estado", "alerta_nivel", "diagnostico_ia",
-                       "recomendaciones_ia", "calculado_por_agente", "calculado_en"),
+        ("Diagnóstico", {
+            "fields": ("estado", "alerta_nivel", "diagnostico_ficha", "calculado_en"),
         }),
         ("Notas", {
             "fields": ("notas_manuales",),
@@ -127,8 +126,17 @@ class SucursalRentabilidadAdmin(admin.ModelAdmin):
     utilidad_display.short_description = "Utilidad operativa"
 
     def pe_display(self, obj):
-        return f"PE = ${obj.punto_equilibrio_mensual:,.2f}  |  Avance: {obj.porcentaje_avance_pe}%  |  Brecha: ${obj.brecha_pe:,.2f}"
+        from .agente_rentabilidad import _frase_equilibrio
+
+        return _frase_equilibrio(obj) if obj else "—"
     pe_display.short_description = "Punto de equilibrio"
+
+    @admin.display(description="Diagnóstico vigente")
+    def diagnostico_ficha(self, obj):
+        if not obj or not obj.pk:
+            return "—"
+        url = reverse("rentabilidad_detalle", args=[obj.pk])
+        return format_html('<a href="{}">Ver ficha de rentabilidad</a>', url)
 
     def recuperacion_display(self, obj):
         return (f"{obj.porcentaje_recuperacion_inversion}% recuperado  |  "
@@ -154,5 +162,5 @@ class SucursalRentabilidadAdmin(admin.ModelAdmin):
                 ok += 1
             except Exception:
                 fail += 1
-        self.message_user(request, f"IA: {ok} exitosos, {fail} fallidos.")
-    lanzar_agente_ia.short_description = "Analizar con agente IA"
+        self.message_user(request, f"Diagnósticos actualizados: {ok}. Fallidos: {fail}.")
+    lanzar_agente_ia.short_description = "Actualizar diagnósticos"

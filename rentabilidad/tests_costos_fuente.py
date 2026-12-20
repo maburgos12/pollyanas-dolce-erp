@@ -1,7 +1,5 @@
 from datetime import date, datetime
 from decimal import Decimal
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -11,8 +9,6 @@ from pos_bridge.models import PointProduct, PointBranch, PointDailySale, PointRe
 from recetas.models import Receta, RecetaAgrupacionAddon, RecetaCodigoPointAlias, RecetaCostoVersion
 from reportes.models import ProductoReventaCosto, ProductoReventaCostoHistoricoMensual, RecetaCostoHistoricoMensual
 from reportes.services_historical_costing import MonthlyHistoricalCostingService
-from .agente_rentabilidad import analizar_sucursal
-from .models_rentabilidad import SucursalRentabilidad
 from .services_costos import _costos_reventa_para_periodo, asignar_costos_filas
 from .services_resultado import leer_resultado_mensual
 
@@ -293,23 +289,3 @@ class CostosFuenteTests(TestCase):
         self.assertEqual(_costos_reventa_para_periodo({p.pk}, periodo, fin)[p.pk], correct.costo_unitario)
         wrong.refresh_from_db()
         self.assertEqual(wrong.costo_unitario, 45)
-
-    @patch("rentabilidad.agente_rentabilidad._construir_contexto", return_value="Contexto de prueba")
-    @patch("openai.OpenAI")
-    def test_error_proveedor_conserva_diagnostico_previo(self, client, context):
-        suc = Sucursal.objects.create(codigo="IAF", nombre="IA fuente")
-        rent = SucursalRentabilidad.objects.create(sucursal=suc, periodo=date(2026,9,1),
-            diagnostico_ia="Diagnóstico anterior", calculado_por_agente=False)
-        client.return_value.chat.completions.create.side_effect = RuntimeError("credit_balance_exhausted")
-        with self.assertRaisesRegex(RuntimeError, "credit_balance_exhausted"):
-            analizar_sucursal(rent)
-        rent.refresh_from_db()
-        self.assertEqual(rent.diagnostico_ia, "Diagnóstico anterior")
-        self.assertFalse(rent.calculado_por_agente)
-        client.return_value.chat.completions.create.side_effect = None
-        client.return_value.chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content='{}'))])
-        with self.assertRaises(ValueError):
-            analizar_sucursal(rent)
-        rent.refresh_from_db()
-        self.assertEqual(rent.diagnostico_ia, "Diagnóstico anterior")
