@@ -65,6 +65,24 @@ class RepartoHistoricoTests(TestCase):
         self.assertEqual(etapa_sucursal('GUAMUCHIL',2),'Preapertura')
         self.assertIn('24/03',etapa_sucursal('GUAMUCHIL',3))
 
+    def test_ventas_netas_corrigen_reparto_y_pyl_sin_repetir_gastos(self):
+        PointDailySale.objects.filter(sale_date=date(2026, 2, 15)).update(tax_amount=8, net_amount=92)
+        self.client.force_login(self.user)
+        response = self.client.get('/reportes/estado-resultados/?year=2026')
+        self.assertEqual(response.status_code, 200)
+        reparto = response.context['reparto']
+        fila, = [f for f in reparto['detalle'] if f['mes'] == 2]
+        self.assertEqual(fila['ventas'], D('92'))
+        self.assertEqual(fila['gasto_directo'], D('5'))
+        self.assertEqual(fila['utilidad'], D('71'))
+        ingresos = next(f for f in response.context['filas'] if f['label'] == 'Ingresos')
+        self.assertEqual(ingresos['meses'][1]['real'], D('92'))
+        desglose = next(g for g in response.context['desglose'] if g['grupo'] == 'Ingresos')
+        self.assertEqual(sum(f['meses'][1]['real'] for f in desglose['conceptos']), D('92'))
+        tablero = self.client.get('/rentabilidad/?periodo=2026-02')
+        self.assertEqual(tablero.context['total']['ventas'], D('92'))
+        self.assertEqual(tablero.context['total']['utilidad'], D('71'))
+
     def test_source_difference_hides_incomplete_results(self):
         PointDailySale.objects.filter(sale_date=date(2026,2,15)).update(gross_amount=111)
         result=self.calculate()

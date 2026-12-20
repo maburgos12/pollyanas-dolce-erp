@@ -41,11 +41,14 @@ def reparto_historico(buckets, lineas):
     """Usa los mismos fondos y filtro de fuente que Estado de resultados."""
     sucursales = {s.pk: s for s in Sucursal.objects.all()}
     ventas = defaultdict(lambda: defaultdict(lambda: ZERO))
+    ventas_con_impuestos = defaultdict(lambda: ZERO)
+    impuestos = defaultdict(lambda: ZERO)
     gastos = defaultdict(lambda: defaultdict(lambda: ZERO))
     errores = []
     dias = (ventas_con_identidad_historica(date(2026, 1, 1), date(2026, 9, 30))
             .order_by().values('sale_date', 'sucursal_historica_id')
-            .annotate(bruto=Sum('gross_amount'), descuento=Sum('discount_amount')))
+            .annotate(bruto=Sum('gross_amount'), descuento=Sum('discount_amount'),
+                      neto=Sum('net_amount'), impuesto=Sum('tax_amount')))
     for dia in dias:
         fecha = dia['sale_date']
         sid = dia['sucursal_historica_id']
@@ -57,7 +60,9 @@ def reparto_historico(buckets, lineas):
                 or (sucursal.codigo == 'CRUCERO' and fecha > date(2026, 6, 30))):
             errores.append('Hay ventas fuera del período de Crucero o Bamoa; revisar identidad histórica.')
             continue
-        ventas[fecha.month][sid] += dia['bruto'] - dia['descuento']
+        ventas[fecha.month][sid] += dia['neto']
+        ventas_con_impuestos[fecha.month] += dia['bruto'] - dia['descuento']
+        impuestos[fecha.month] += dia['impuesto']
     for linea in lineas:
         if (linea.periodo.month <= 9 and linea.rubro.area.codigo == 'gastos-venta'
                 and str(linea.fuente_real or '').strip()):
@@ -78,13 +83,17 @@ def reparto_historico(buckets, lineas):
         if any(buckets[k][mes].get('pendientes', 0) for k in claves):
             parciales.append(mes)
         bases = ventas[mes]
-        if sum(bases.values(), ZERO) != buckets['ingresos'][mes]['real']:
+        neto = sum(bases.values(), ZERO)
+        total_historico = ventas_con_impuestos[mes]
+        # El control legado puede conservar los impuestos. Sólo se acepta el
+        # puente cuando Point explica al centavo la diferencia con su neto.
+        if total_historico - impuestos[mes] != neto or buckets['ingresos'][mes]['real'] not in (neto, total_historico):
             errores.append(f'{nombre}: las ventas por sucursal no concilian con Ingresos.')
             continue
         if sum(gastos[mes].values(), ZERO) != buckets['gastos-venta'][mes]['real']:
             errores.append(f'{nombre}: los gastos directos no concilian con Gastos de venta.')
             continue
-        if not bases or sum(bases.values(), ZERO) <= 0 or any(v < 0 for v in bases.values()):
+        if not bases or neto <= 0 or any(v < 0 for v in bases.values()):
             errores.append(f'{nombre}: no hay una base positiva de ventas para repartir.')
             continue
         try:
@@ -104,7 +113,7 @@ def reparto_historico(buckets, lineas):
             fila['utilidad'] = fila['ventas'] - fila['gasto_directo'] - sum((fila[k] for k in FONDOS), ZERO)
             resultado_mes += fila['utilidad']
             detalle.append(fila)
-        esperado = buckets['ingresos'][mes]['real'] - sum((buckets[k][mes]['real'] for k in ('gastos-venta', *FONDOS)), ZERO)
+        esperado = neto - sum((buckets[k][mes]['real'] for k in ('gastos-venta', *FONDOS)), ZERO)
         if resultado_mes != esperado or any(sum(cuotas[k].values(), ZERO) != buckets[k][mes]['real'] for k in FONDOS):
             errores.append(f'{nombre}: el reparto no conserva el total de la empresa.')
         totales.append(resultado_mes)
