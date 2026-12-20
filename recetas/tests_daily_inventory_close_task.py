@@ -56,6 +56,18 @@ class InventarioFinalCierreEmailTests(TestCase):
         self.assertEqual(email.attachments[0][0], "inventario_final_cierre_2026-05-08.xlsx")
         self.assertEqual(email.attachments[1][0], "inventario_final_cierre_2026-05-08.pdf")
 
+    def test_does_not_email_empty_or_incomplete_inventory(self):
+        service = Mock()
+        with patch("recetas.tasks.daily_inventory_close.DailyInventoryCloseService", return_value=service):
+            for rows, missing in (([], []), ([{}], ["CEDIS"])):
+                with self.subTest(rows=rows, missing=missing):
+                    service.build_close.return_value = {"rows": rows, "missing_branch_codes": missing}
+                    result = inventario_final_cierre_email(fecha_operacion="2026-12-18")
+                    self.assertEqual(result["reason"], "cierre_incompleto")
+                    self.assertEqual(result["missing_branch_codes"], missing)
+        service.build_workbook.assert_not_called()
+        self.assertEqual(mail.outbox, [])
+
     def test_can_send_filtered_key_categories(self):
         get_user_model().objects.create_user(
             username="carolina.cayetano",
