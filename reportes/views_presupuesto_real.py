@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import re
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -1463,6 +1464,23 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     selected_version = normalize_version(request.GET.get("version"))
 
     buckets, detalle, lineas = leer_estado_resultados(selected_year, selected_version)
+    reparto = None
+    if selected_year == 2026 and selected_version == "ORIGINAL":
+        from .services_reparto_historico import reparto_historico
+        reparto = reparto_historico(buckets, lineas)
+        netas = defaultdict(lambda: ZERO)
+        for fila in reparto["detalle"]:
+            netas[fila["mes"]] += fila["ventas"]
+        for mes, neto in netas.items():
+            ingreso = buckets["ingresos"][mes]
+            ajuste = neto - ingreso["real"]
+            if ajuste:
+                # Los conceptos originales conservan su traza. El ajuste
+                # concilia su suma con las ventas netas del mismo universo Point.
+                puente = detalle.setdefault(("ingresos", "Ajuste a ventas netas de Point"), _er_bucket())
+                puente[mes].update(real=ajuste, con_real=True)
+                ingreso["real"] = neto
+
     integral = any(grupo in ('operacion', 'intereses', 'isr', 'capital') for grupo, concepto in detalle)
     meses_con_ingresos = [m for m, celda in buckets["ingresos"].items() if celda["con_real"]]
     hasta_mes_real = max(meses_con_ingresos, default=0)
@@ -1546,10 +1564,6 @@ def estado_resultados(request: HttpRequest) -> HttpResponse:
     else:
         kpis["margen_operativo_pct"] = None
 
-    reparto = None
-    if selected_year == 2026 and selected_version == "ORIGINAL":
-        from .services_reparto_historico import reparto_historico
-        reparto = reparto_historico(buckets, lineas)
     if request.GET.get("export") == "reparto":
         from .services_reparto_historico import exportar_reparto
         if reparto and reparto.get("parciales"):

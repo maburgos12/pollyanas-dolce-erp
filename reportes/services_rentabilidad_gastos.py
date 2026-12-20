@@ -282,21 +282,24 @@ def _ciclos_cfe_intermedios(periodo, reglas):
     """Explica el mes intermedio; no genera consumo, devengo ni un importe cero."""
     from .services_gastos_compromisos import validar_cfdi_soporte
     anterior = (periodo - timedelta(days=1)).replace(day=1)
+    siguiente = (periodo + timedelta(days=32)).replace(day=1)
+    meses_factura = (anterior, siguiente) if periodo == date(2026, 9, 1) else (anterior,)
     candidatos = []
     for gasto in GastoOperativoMensual.objects.filter(
-            periodo=anterior, tipo_dato="REAL", es_estimado=False,
+            periodo__in=meses_factura, tipo_dato="REAL", es_estimado=False,
             categoria_gasto__codigo="LUZ_SUC", cfdi_soporte__rfc_emisor="CFE370814QI0",
             cfdi_soporte__rfc_receptor="GEF211230KR2",
             servicio_desde__isnull=False, servicio_hasta__isnull=False
             ).exclude(obligacion_gasto__estado="CANCELADO").select_related(
                 "cfdi_soporte", "centro_costo", "categoria_gasto"):
         desde, hasta, cfdi = gasto.servicio_desde, gasto.servicio_hasta, gasto.cfdi_soporte
-        if (hasta.replace(day=1) != anterior
+        mes_factura = gasto.periodo
+        if (hasta.replace(day=1) != mes_factura
                 or (hasta.year - desde.year) * 12 + hasta.month - desde.month != 2
                 or not 45 <= (hasta - desde).days <= 75
-                or not cfdi.fecha_emision or cfdi.fecha_emision.date().replace(day=1) != anterior
-                or gasto.cobertura_mes_inicio not in (None, anterior)
-                or gasto.cobertura_mes_fin not in (None, anterior)):
+                or not cfdi.fecha_emision or cfdi.fecha_emision.date().replace(day=1) != mes_factura
+                or gasto.cobertura_mes_inicio not in (None, mes_factura)
+                or gasto.cobertura_mes_fin not in (None, mes_factura)):
             continue
         try:
             validar_cfdi_soporte(gasto, cfdi)
@@ -306,6 +309,11 @@ def _ciclos_cfe_intermedios(periodo, reglas):
     ciclos = {}
     for regla in reglas:
         coincidentes = [g for g in candidatos if _coincide(regla, g.centro_costo, g.categoria_gasto_id)]
+        # Para septiembre, el CFDI de octubre que cubre el mes completo es
+        # evidencia directa del ciclo. El cargo permanece donde ya se registró.
+        posteriores = [g for g in coincidentes if g.periodo == siguiente
+                       and g.servicio_desde <= periodo and g.servicio_hasta >= siguiente]
+        coincidentes = posteriores or [g for g in coincidentes if g.periodo == anterior]
         if len(coincidentes) != 1:
             continue
         gasto = coincidentes[0]
@@ -313,7 +321,7 @@ def _ciclos_cfe_intermedios(periodo, reglas):
             regla_id=regla.pk, gasto_id=gasto.pk, uuid=gasto.cfdi_soporte.uuid,
             sucursal_id=_sucursal(regla), centro=gasto.centro_costo.nombre,
             area=regla.rubro.area.codigo, familia="electricidad", concepto=regla.rubro.concepto,
-            mes_factura=anterior, importe_facturado=gasto.monto, monto_mensual=None,
+            mes_factura=gasto.periodo, importe_facturado=gasto.monto, monto_mensual=None,
             servicio_desde=gasto.servicio_desde, servicio_hasta=gasto.servicio_hasta,
             detalle="Mes intermedio de facturación bimestral CFE. La factura se conserva en su mes; "
                     "no se suma otra vez ni representa consumo cero o una estimación del mes.")

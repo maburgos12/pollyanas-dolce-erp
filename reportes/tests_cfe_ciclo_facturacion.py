@@ -49,6 +49,26 @@ class CicloFacturacionCFETests(TestCase):
         self.assertEqual(sum(f['monto_mensual'] for f in resultado['filas']), Decimal('11690.32'))
         self.assertEqual(resultado.get('ciclos_facturacion', []), [])
 
+    def test_septiembre_acredita_cfe_de_octubre_sin_mover_el_gasto(self):
+        CfdiDescargado.objects.filter(pk=self.cfdi.pk).update(
+            fecha_emision=timezone.make_aware(datetime(2026, 10, 13, 12)),
+        )
+        octubre = date(2026, 10, 1)
+        GastoOperativoMensual.objects.filter(pk=self.gasto.pk).update(
+            periodo=octubre, cobertura_mes_inicio=octubre, cobertura_mes_fin=octubre,
+            servicio_desde=date(2026, 8, 14), servicio_hasta=date(2026, 10, 11),
+        )
+        septiembre = leer_gastos_mensuales(date(2026, 9, 1))
+        self.assertEqual(septiembre['filas'], [])
+        self.assertEqual(septiembre['pendientes'], [])
+        ciclo, = septiembre['ciclos_facturacion']
+        self.assertEqual(ciclo['gasto_id'], self.gasto.pk)
+        self.assertEqual(ciclo['mes_factura'], octubre)
+        self.assertIsNone(ciclo['monto_mensual'])
+        facturado = leer_gastos_mensuales(octubre)
+        self.assertEqual([f['monto_mensual'] for f in facturado['filas']], [self.gasto.monto])
+        self.assertEqual(facturado.get('ciclos_facturacion', []), [])
+
     def test_siguiente_ciclo_exige_su_fuente(self):
         self.assertTrue(leer_gastos_mensuales(date(2026, 11, 1))['pendientes'])
 
