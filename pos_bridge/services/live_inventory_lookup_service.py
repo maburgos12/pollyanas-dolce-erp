@@ -92,6 +92,7 @@ class PointLiveInventoryLookupService:
         product_codes: list[str],
         sucursal: Sucursal,
         point_branch: PointBranch | None,
+        maya_ingredient: bool = False,
     ) -> PointLiveInventoryResult | None:
         if not self.enabled:
             return None
@@ -101,7 +102,8 @@ class PointLiveInventoryLookupService:
             return None
 
         cache_key = self._cache_key(codes=codes, sucursal=sucursal, point_branch=point_branch)
-        if self.cache_seconds > 0:
+        use_cache = self.cache_seconds > 0 and not maya_ingredient
+        if use_cache:
             cached = cache.get(cache_key)
             if cached:
                 return self._result_from_cache(cached)
@@ -109,6 +111,8 @@ class PointLiveInventoryLookupService:
         settings = load_point_bridge_settings()
         try:
             dedicated = maya_point_credentials(settings) if self.maya_account else None
+            if maya_ingredient and dedicated is None:
+                raise ConfigurationError("La cuenta dedicada de Maya es obligatoria para consultar el insumo.")
             lock_options = {"lock_id": MAYA_POINT_ACCOUNT_SESSION_LOCK_ID} if dedicated else {}
             with point_account_session_lock(wait=False, **lock_options) as acquired:
                 if not acquired:
@@ -122,7 +126,10 @@ class PointLiveInventoryLookupService:
                     if product_id is None:
                         raise PointLiveInventoryLookupError("Point no devolvió PK para el producto de stock.")
                     product_code = str(_first_present(product, ("Codigo", "codigo", "SKU", "sku"))).strip()
-                    if self._is_insumo(product):
+                    is_insumo = self._is_insumo(product)
+                    if maya_ingredient and not is_insumo:
+                        raise PointLiveInventoryProductMismatchError("Point no identificó el código como insumo.")
+                    if is_insumo:
                         branch_row = self._find_official_insumo_stock(
                             client=client,
                             product_code=product_code,
@@ -156,7 +163,7 @@ class PointLiveInventoryLookupService:
             captured_at=captured_at,
             raw_payload=branch_row,
         )
-        if self.cache_seconds > 0:
+        if use_cache:
             cache.set(cache_key, self._result_to_cache(result), timeout=self.cache_seconds)
         return result
 

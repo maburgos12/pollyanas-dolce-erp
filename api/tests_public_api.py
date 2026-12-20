@@ -549,6 +549,82 @@ class PublicApiTests(APITestCase):
         self.assertEqual(response.data["point_product_code"], "POINT-SOURCE-CODE")
         self.assertEqual(response.data["point_product_name"], "Point source product")
 
+    def test_maya_can_read_only_the_verified_pay_ingredients(self):
+        url = reverse("api_public_pickup_availability")
+        query = {"ingredient_code": "017", "branch_code": "MATRIZ"}
+        response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.public_client.capabilities = [PublicApiClient.CAPABILITY_SALES_READ_ONLY]
+        self.public_client.save(update_fields=["capabilities"])
+        response = self.client.get(url, {**query, "ingredient_code": "999"}, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        result = PointLiveInventoryResult(
+            product_code="017", product_name="Fresa Fresca", point_product_id="17",
+            point_branch_id="", point_branch_name="", stock_qty=Decimal("1285.09"),
+            captured_at=timezone.now(), raw_payload={"Unidad": "KG", "Costo": 152.64},
+        )
+        path = "pos_bridge.services.live_inventory_lookup_service.PointLiveInventoryLookupService.get_stock"
+        with patch(path, return_value=result) as lookup:
+            response = self.client.get(url, query, **self._auth_headers())
+        lookup.assert_called_once_with(
+            product_codes=["017"], sucursal=self.sucursal, point_branch=self.point_branch, maya_ingredient=True,
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["point_ingredient_code"], "017")
+        self.assertEqual(response.data["quantity"], "1285.09")
+        self.assertEqual(response.data["unit"], "KG")
+        self.assertNotIn("Costo", response.data)
+
+        for ingredient_code in ("0317", "01GP13"):
+            with self.subTest(ingredient_code=ingredient_code):
+                with patch(path, return_value=None) as lookup:
+                    response = self.client.get(url, {**query, "ingredient_code": ingredient_code}, **self._auth_headers())
+                self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+                lookup.assert_called_once_with(
+                    product_codes=[ingredient_code], sucursal=self.sucursal, point_branch=self.point_branch,
+                    maya_ingredient=True,
+                )
+
+        with patch(path, side_effect=PointLiveInventoryLookupError("Point timeout")):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn("quantity", response.data)
+
+    def test_checkout_combines_flavor_ingredients_by_branch_without_exposing_balances(self):
+        url = reverse("api_public_pickup_availability")
+        query = {"branch_code": "MATRIZ", "pay_flavors": '[["0001","fresa",1],["0001","galleta-cajeta",2]]'}
+        path = "pos_bridge.services.live_inventory_lookup_service.PointLiveInventoryLookupService.get_stock"
+
+        def read(*, product_codes, sucursal, point_branch, maya_ingredient):
+            self.assertEqual(sucursal, self.sucursal)
+            self.assertEqual(point_branch, self.point_branch)
+            self.assertTrue(maya_ingredient)
+            code = product_codes[0]
+            return PointLiveInventoryResult(
+                code, code, "17", "4", "Matriz", Decimal(balances[code]),
+                timezone.now(), {"Unidad": "KG"},
+            )
+
+        balances = {"017": "0.4", "0317": "0.72", "01GP13": "0.09"}
+        with patch(path, side_effect=read) as lookup:
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (200, {"status": "AVAILABLE"}))
+        self.assertEqual(lookup.call_count, 3)
+
+        balances["01GP13"] = "0.089"
+        with patch(path, side_effect=read):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (200, {"status": "OUT_OF_STOCK"}))
+
+        with patch(path, side_effect=PointLiveInventoryLookupError("Point no disponible")):
+            response = self.client.get(url, query, **self._auth_headers())
+        self.assertEqual((response.status_code, response.data), (503, {"status": "UNKNOWN"}))
+
+        response = self.client.get(url, {**query, "pay_flavors": '[[[], "fresa", 1]]'}, **self._auth_headers())
+        self.assertEqual(response.status_code, 400)
+
     @override_settings(
         SECURE_SSL_REDIRECT=False,
         PICKUP_AVAILABILITY_FRESHNESS_MINUTES=1,

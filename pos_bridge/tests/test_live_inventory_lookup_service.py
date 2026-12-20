@@ -64,6 +64,16 @@ class PointLiveInventoryLookupServiceTests(TestCase):
     def _service(self):
         return PointLiveInventoryLookupService(client_factory=self.client_factory)
 
+    @patch("pos_bridge.services.live_inventory_lookup_service.maya_point_credentials", return_value=None)
+    def test_maya_ingredient_requires_the_dedicated_point_account(self, credentials):
+        service = PointLiveInventoryLookupService(client_factory=self.client_factory, maya_account=True)
+        with self.assertRaises(PointLiveInventoryLookupError):
+            service.get_stock(
+                product_codes=["017"], sucursal=self.sucursal, point_branch=self.point_branch, maya_ingredient=True,
+            )
+        credentials.assert_called_once()
+        self.client_factory.assert_not_called()
+
     def test_insumo_uses_official_branch_inventory_and_returns_point_quantity(self):
         Insumo.objects.create(
             codigo="MP-FRESA",
