@@ -18,6 +18,7 @@ from datetime import date
 from decimal import Decimal
 import calendar
 
+from .agente_rentabilidad import diagnostico_vigente
 from .models_rentabilidad import SucursalRentabilidad, EstadoRentabilidad
 from .services_costos import asignar_costos_filas
 from .services_resultado import registros_del_mes, leer_cierre_conciliado, resumen_cierre_mensual, ventas_para_costeo
@@ -412,6 +413,7 @@ def dashboard_rentabilidad(request):
         gasto_fijo_pct = _pct(r.gasto_fijo_total, r.ventas_netas)
         sucursales_data.append({
             "obj": r,
+            "diagnostico_vigente": diagnostico_vigente(r),
             "colores": colores,
             "semaforo_margen":  "verde" if r.porcentaje_margen_bruto >= 55 else ("amarillo" if r.porcentaje_margen_bruto >= 40 else "rojo"),
             "semaforo_pe":      "verde" if r.porcentaje_avance_pe >= 100 else ("amarillo" if r.porcentaje_avance_pe >= 85 else "rojo"),
@@ -622,6 +624,7 @@ def detalle_sucursal(request, pk):
 
     context = {
         "rent":     rent,
+        "diagnostico_vigente": diagnostico_vigente(rent),
         "colores":  _colores_estado(rent.estado),
         "historial": list(reversed(historial)),
     }
@@ -631,7 +634,7 @@ def detalle_sucursal(request, pk):
 @login_required
 @require_POST
 def analizar_con_ia(request, pk):
-    """Endpoint AJAX: lanza el agente IA para una sucursal y devuelve el resultado."""
+    """Actualiza el diagnóstico de una sucursal y devuelve el resultado."""
     _require_manage_rentabilidad(request.user)
     from .agente_rentabilidad import analizar_sucursal
 
@@ -646,7 +649,7 @@ def analizar_con_ia(request, pk):
 @login_required
 @require_POST
 def analizar_todas(request):
-    """Endpoint AJAX: lanza el agente IA para todas las sucursales del periodo."""
+    """Actualiza los diagnósticos de todas las sucursales del periodo."""
     _require_manage_rentabilidad(request.user)
     from .agente_rentabilidad import analizar_todas_sucursales
     periodo = _get_periodo(request)
