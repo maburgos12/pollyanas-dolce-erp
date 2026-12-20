@@ -676,6 +676,22 @@ class PresupuestoRealConsolidacionTests(TestCase):
         self.assertEqual(segunda.actualizadas, 0)
         self.assertEqual(linea.monto_real, Decimal("42.00"))
 
+    def test_actualiza_vigencia_del_desglose_aunque_el_importe_sea_igual(self):
+        rubro, linea = self.crear_linea(concepto="Vigencia", sucursal=self.sucursal)
+        regla = self.crear_regla_gasto(rubro)
+        self.crear_gasto("42")
+        self.consolidar()
+        regla.filtros = dict(regla.filtros, hasta="2030-01")
+        regla.save(update_fields=["filtros"])
+
+        resumen = self.consolidar()
+
+        linea.refresh_from_db()
+        self.assertEqual(resumen.actualizadas, 1)
+        self.assertEqual(linea.monto_real, Decimal("42.00"))
+        self.assertEqual(linea.metadata["real_breakdown"][0]["filtros"], regla.filtros)
+        self.assertEqual(self.consolidar().sin_cambio, 1)
+
     def test_dry_run_no_persiste_y_detalla_el_cambio(self):
         """El modo dry-run calcula el detalle sin modificar la línea."""
         rubro, linea = self.crear_linea(concepto="Simulación", sucursal=self.sucursal)

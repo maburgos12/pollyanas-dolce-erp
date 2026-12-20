@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.cache import never_cache
@@ -13,9 +14,10 @@ from core.audit import log_event
 from core.notificaciones import notificar_hora_extra_solicitada
 from .bonos_horas_extra import BaseHorasExtraEquipoViewSet
 from .bonos_permisos import BasePermisosEquipoViewSet
-from .models import Empleado, PermisoSalida
+from .models import Empleado, PermisoSalida, SolicitudVacaciones
 from .serializers import PermisoSalidaSerializer
 from .services_extra_bloqueos import bloquear_hora_extra
+from .services_vacaciones import vacaciones_jefe_q
 
 
 def empleados_equipo(user):
@@ -23,10 +25,20 @@ def empleados_equipo(user):
 
 
 @login_required
+@never_cache
 def mi_equipo(request):
-    if not empleados_equipo(request.user).exists():
+    empleados = empleados_equipo(request.user)
+    if not empleados.exists():
         raise PermissionDenied("No tienes colaboradores directos activos.")
-    return render(request, "rrhh/mi_equipo.html", {"tipos_permiso": PermisoSalida.TIPO_CHOICES})
+    vacaciones = (
+        SolicitudVacaciones.objects.filter(vacaciones_jefe_q(request.user), empleado__in=empleados)
+        .select_related("empleado")
+        .order_by("-creado_en", "-pk")
+    )
+    return render(request, "rrhh/mi_equipo.html", {
+        "tipos_permiso": PermisoSalida.TIPO_CHOICES,
+        "vacaciones_pagina": Paginator(vacaciones, 20).get_page(request.GET.get("pagina_vacaciones")),
+    })
 
 
 @login_required

@@ -3,6 +3,7 @@ from __future__ import annotations
 import calendar
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from xml.etree import ElementTree
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
@@ -29,12 +30,16 @@ CENTAVO = Decimal("0.01")
 
 def validar_cfdi_soporte(gasto, cfdi):
     """Contrasta el comprobante conservado por SAT, sin copiarlo ni inferir un pago."""
-    from xml.etree import ElementTree
-
-    if (cfdi.tipo_cfdi != 'recibido' or cfdi.tipo_comprobante != 'I'
-            or cfdi.estatus.lower() != 'vigente' or cfdi.moneda != 'MXN'
-            or cfdi.total != gasto.monto):
+    if cfdi.estatus.lower() != 'vigente':
         raise ValidationError('El CFDI debe ser recibido, vigente, de ingreso, en MXN y por el importe del gasto.')
+    return _validar_identidad_cfdi_soporte(gasto, cfdi)
+
+
+def _validar_identidad_cfdi_soporte(gasto, cfdi):
+    if (cfdi.tipo_cfdi != 'recibido' or cfdi.tipo_comprobante != 'I'
+            or cfdi.moneda != 'MXN'
+            or cfdi.total != gasto.monto):
+        raise ValidationError('El CFDI debe ser recibido, de ingreso, en MXN y por el importe del gasto.')
     xml = cfdi.xml_raw or ''
     if not xml or len(xml) > 10_000_000 or '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
         raise ValidationError('El XML del comprobante no es verificable.')
@@ -51,10 +56,27 @@ def validar_cfdi_soporte(gasto, cfdi):
             raise ValueError('El XML no coincide con el registro fiscal.')
     except (ElementTree.ParseError, ValueError, ArithmeticError) as exc:
         raise ValidationError('El XML no coincide con UUID, moneda e importe del CFDI.') from exc
+    return root
+
+
+def _validar_sustitucion_cfdi(gasto, anterior, nuevo, xml_nuevo):
+    if anterior.estatus.lower() != 'cancelado':
+        raise ValidationError('El CFDI anterior debe estar cancelado.')
+    if (anterior.rfc_emisor, anterior.rfc_receptor) != (nuevo.rfc_emisor, nuevo.rfc_receptor):
+        raise ValidationError('La sustitución debe conservar al emisor y receptor del gasto.')
+    _validar_identidad_cfdi_soporte(gasto, anterior)
+    ns = {'cfdi': 'http://www.sat.gob.mx/cfd/4'}
+    if xml_nuevo.tag == '{http://www.sat.gob.mx/cfd/3}Comprobante':
+        ns['cfdi'] = 'http://www.sat.gob.mx/cfd/3'
+    relaciones = xml_nuevo.findall("./cfdi:CfdiRelacionados[@TipoRelacion='04']/cfdi:CfdiRelacionado", ns)
+    if [nodo.get('UUID', '').upper() for nodo in relaciones] != [anterior.uuid.upper()]:
+        raise ValidationError('El CFDI vigente debe declarar una única relación 04 con el CFDI anterior.')
+    if GastoOperativoMensual.objects.filter(cfdi_soporte=anterior).exclude(pk=gasto.pk).exists():
+        raise ValidationError('El CFDI anterior respalda otro gasto; requiere conciliación.')
 
 
 @transaction.atomic
-def vincular_cfdi_soporte(gasto, cfdi, *, usuario, motivo):
+def vincular_cfdi_soporte(gasto, cfdi, *, usuario, motivo, sustituye_id=None):
     from core.models import AuditLog
 
     gasto = GastoOperativoMensual.objects.select_for_update().get(pk=gasto.pk)
@@ -62,18 +84,34 @@ def vincular_cfdi_soporte(gasto, cfdi, *, usuario, motivo):
         raise PermissionDenied('Se requiere gestión de reportes para vincular el comprobante.')
     if not motivo.strip():
         raise ValidationError('Documenta la coincidencia de concepto, proveedor y periodo antes de vincular.')
-    cfdi = type(cfdi).objects.select_for_update().get(pk=cfdi.pk)
-    validar_cfdi_soporte(gasto, cfdi)
+    ids = [cfdi.pk] if sustituye_id is None else [cfdi.pk, sustituye_id]
+    comprobantes = type(cfdi).objects.select_for_update().filter(pk__in=ids).order_by('pk')
+    comprobantes = {comprobante.pk: comprobante for comprobante in comprobantes}
+    cfdi = comprobantes.get(cfdi.pk)
+    if cfdi is None:
+        raise ValidationError('El CFDI indicado no existe.')
+    xml_nuevo = validar_cfdi_soporte(gasto, cfdi)
     if GastoOperativoMensual.objects.filter(cfdi_soporte=cfdi).exclude(pk=gasto.pk).exists():
         raise ValidationError('Este CFDI ya respalda otro gasto; no duplicar el importe.')
+    anterior = comprobantes.get(sustituye_id)
     if gasto.cfdi_soporte_id == cfdi.pk:
+        if sustituye_id is not None and not AuditLog.objects.filter(
+            model='reportes.GastoOperativoMensual', object_id=str(gasto.pk), action='UPDATE',
+            payload__antes__cfdi_soporte_id=sustituye_id, payload__despues__cfdi_soporte_id=cfdi.pk,
+        ).exists():
+            raise ValidationError('La sustitución indicada no coincide con la auditoría del gasto.')
         return gasto
-    if gasto.cfdi_soporte_id:
-        raise ValidationError('El gasto ya tiene otro CFDI vinculado; requiere conciliación.')
+    if gasto.cfdi_soporte_id or sustituye_id is not None:
+        if anterior is None or gasto.cfdi_soporte_id != anterior.pk:
+            raise ValidationError('El CFDI a sustituir debe coincidir con el soporte actual del gasto.')
+        _validar_sustitucion_cfdi(gasto, anterior, cfdi, xml_nuevo)
+    antes = {'cfdi_soporte_id': gasto.cfdi_soporte_id}
+    if anterior:
+        antes['uuid'] = anterior.uuid
     gasto.cfdi_soporte = cfdi
     gasto.save(update_fields=['cfdi_soporte', 'actualizado_en'])
     AuditLog.objects.create(user=usuario, action='UPDATE', model='reportes.GastoOperativoMensual',
-        object_id=str(gasto.pk), payload={'antes': {'cfdi_soporte_id': None},
+        object_id=str(gasto.pk), payload={'antes': antes,
             'despues': {'cfdi_soporte_id': cfdi.pk}, 'uuid': cfdi.uuid, 'motivo': motivo})
     return gasto
 

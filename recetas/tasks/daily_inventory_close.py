@@ -70,6 +70,18 @@ def inventario_final_cierre_email(
 
     service = DailyInventoryCloseService()
     payload = service.build_close(fecha_operacion=target_date, category_filter=category_filter)
+    if not payload["rows"] or payload["missing_branch_codes"]:
+        logger.error(
+            "Correo de inventario final omitido para %s: %s productos, sucursales sin captura: %s.",
+            target_date.isoformat(), len(payload["rows"]), ", ".join(payload["missing_branch_codes"]),
+        )
+        return {
+            "status": "omitido",
+            "reason": "cierre_incompleto",
+            "fecha_operacion": target_date.isoformat(),
+            "rows": len(payload["rows"]),
+            "missing_branch_codes": payload["missing_branch_codes"],
+        }
     workbook = service.build_workbook(payload)
     xlsx_buffer = BytesIO()
     workbook.save(xlsx_buffer)
@@ -90,8 +102,6 @@ def inventario_final_cierre_email(
     )
     if category_filter:
         body += "Categorias incluidas: " + ", ".join(category_filter) + "\n"
-    if payload["missing_branch_codes"]:
-        body += f"Sucursales sin captura: {', '.join(payload['missing_branch_codes'])}\n"
     body += "\n-- ERP Pollyana's Dolce"
 
     email = EmailMessage(

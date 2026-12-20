@@ -1,14 +1,15 @@
 {% extends "base.html" %}
 {% load static %}
-{% block title %}Mi equipo · Permisos y horas extra{% endblock %}
+{% block title %}Mi equipo · Solicitudes{% endblock %}
 {% block page_title %}Mi equipo{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{% static 'css/mi-equipo.css' %}">{% endblock %}
 {% block content %}
 <section id="mi-equipo" class="equipo-page">
-  <header><h1>Permisos y horas extra</h1><p>Registra y corrige solicitudes de tus colaboradores directos. Cada solicitud conserva su autorización correspondiente.</p><a href="/rrhh/app/permisos/">Mis solicitudes personales</a></header>
+  <header><h1>Solicitudes de mi equipo</h1><p>Registra y corrige permisos y horas extra de tus colaboradores directos. Cada solicitud conserva su autorización correspondiente.</p><a href="{% url 'rrhh:rrhh_pwa_permisos' %}">Mis solicitudes personales</a></header>
   <nav class="module-tabs rrhh-tabs" aria-label="Registros de mi equipo">
     <button type="button" class="module-tab active" data-recurso="permisos" aria-pressed="true">Permisos</button>
     <button type="button" class="module-tab" data-recurso="horas-extra" aria-pressed="false">Horas extra</button>
+    <a class="module-tab" href="#vacaciones-equipo">Vacaciones</a>
     <a class="module-tab" href="{% url 'rrhh:rrhh_prestamos_lista' %}">Préstamos</a>
   </nav>
   <p id="equipo-status" role="status" aria-live="polite">Cargando registros…</p>
@@ -35,6 +36,30 @@
     </form>
   </section>
   <div id="equipo-registros" aria-labelledby="equipo-list-title" aria-busy="true"></div>
+  <section id="vacaciones-equipo" aria-labelledby="equipo-vacaciones-title" tabindex="-1">
+    <h2 id="equipo-vacaciones-title">Vacaciones de mi equipo</h2>
+    {% for solicitud in vacaciones_pagina %}
+      <article class="equipo-registro">
+        <h3>{{ solicitud.empleado.nombre }}</h3>
+        <p>{{ solicitud.folio }} · {{ solicitud.get_estado_display }}</p>
+        <p>{{ solicitud.fecha_inicio|date:"d/m/Y" }} a {{ solicitud.fecha_fin|date:"d/m/Y" }} · {{ solicitud.dias_laborables }} días laborables</p>
+        {% if solicitud.motivo %}<p>{{ solicitud.motivo }}</p>{% endif %}
+      </article>
+    {% empty %}
+      <p>Sin solicitudes de vacaciones de tu equipo.</p>
+    {% endfor %}
+    {% if vacaciones_pagina.has_other_pages %}
+      <nav class="equipo-actions" aria-label="Páginas de vacaciones del equipo">
+        {% if vacaciones_pagina.has_previous %}
+          <a class="btn btn-secondary" rel="prev" href="?pagina_vacaciones={{ vacaciones_pagina.previous_page_number }}#vacaciones-equipo">Anterior</a>
+        {% endif %}
+        <span>Página {{ vacaciones_pagina.number }} de {{ vacaciones_pagina.paginator.num_pages }}</span>
+        {% if vacaciones_pagina.has_next %}
+          <a class="btn btn-secondary" rel="next" href="?pagina_vacaciones={{ vacaciones_pagina.next_page_number }}#vacaciones-equipo">Siguiente</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  </section>
 </section>
 {% endblock %}
 {% block extra_js %}<script>{% include "rrhh/permiso_fechas.js" %}{% include "rrhh/confirmar_permiso_repetido.js" %}</script><script src="{% static 'js/mi-equipo.js' %}?v=permisos-imprimir-20261127" defer></script>{% endblock %}

@@ -44,15 +44,35 @@ def _capturar(periodo, referencia):
         and referencia.version == 'ORIGINAL' and not nativo
     )
     resultado_point = None
+    limpieza = []
+    revision_gastos = None
     if cierre_point:
-        from .services_cierre_evidencia import acreditar_evidencia_gastos, distinguir_previsiones_sin_cargo
+        from .services_cierre_evidencia import (
+            acreditar_ausencias_operativas, acreditar_evidencia_gastos, acreditar_rcv_ya_devengado,
+            acreditar_unidades_sin_movimiento, distinguir_previsiones_sin_cargo, revisar_cobertura_gastos,
+        )
+        from reportes.services_rentabilidad_mensual import leer_costos_mensuales
         from .services_resultado import resultado_operativo_documentado
         from .services_transferencias_gastos import acreditar_limpieza_en_cierre
 
-        resultado_point = resultado_operativo_documentado(periodo)
+        costos = leer_costos_mensuales(periodo)
+        resultado_point = resultado_operativo_documentado(periodo, costos=costos)
         acreditar_evidencia_gastos(periodo, data['lineas'], fondos)
+        acreditar_ausencias_operativas(periodo, data['lineas'], fondos, costos)
+        acreditar_unidades_sin_movimiento(periodo, data['lineas'], fondos)
+        limpieza = acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
+        acreditar_rcv_ya_devengado(periodo, data['lineas'], fondos, resultado_point.get('rcv_nomina'))
         distinguir_previsiones_sin_cargo(data['lineas'], fondos)
-        acreditar_limpieza_en_cierre(data['lineas'], fondos, resultado_point.get('transferencias_gastos'))
+        revision_gastos = revisar_cobertura_gastos(data['lineas'], costos, gastos_operativos[1:])
+        if revision_gastos['fuentes']:
+            pendientes.append(f"{len(revision_gastos['fuentes'])} registros o fuentes operativas por conciliar")
+        if limpieza:
+            from core.models import Sucursal
+
+            nombres = dict(Sucursal.objects.filter(
+                pk__in=[f['sucursal_id'] for f in limpieza]).values_list('pk', 'nombre'))
+            for f in limpieza:
+                f['sucursal'] = nombres.get(f['sucursal_id'], f"Sucursal {f['sucursal_id']}")
 
     filas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['lineas']])
     excluidas = documento([{k: v for k, v in f.items() if k != 'actualizado'} for f in data['excluidas']])
@@ -167,6 +187,17 @@ def _capturar(periodo, referencia):
         evidencia_point = documento(resultado_point)
         contenido['resultado_operativo_documentado'] = evidencia_point
         manifiesto['resultado_operativo_documentado'] = evidencia_point
+        contenido['revision_gastos'] = documento(revision_gastos)
+        if limpieza:
+            contenido['limpieza_acreditada'] = documento(limpieza)
+        rcv = resultado_point.get('rcv_nomina')
+        rcv_acreditadas = sum(
+            f.get('evidencia_integral', {}).get('tipo') == 'RCV_DEVENGADO_YA_RECONOCIDO' for f in filas)
+        if rcv and rcv_acreditadas:
+            contenido['rcv_acreditado'] = documento({
+                'partidas': rcv_acreditadas, 'referencia': rcv['referencia'],
+                'devengo': rcv['remanente_empresa'] + sum(rcv['por_sucursal'].values(), Decimal('0')),
+            })
     return manifiesto, contenido
 
 

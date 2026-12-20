@@ -167,13 +167,13 @@
         </thead>
         <tbody>
           {% for row in manual_records %}
-          <tr>
+          <tr id="gasto-{{ row.id }}">
             <td>{{ row.periodo|date:"Y-m" }}</td>
             <td>{{ row.centro_costo.nombre }}</td>
             <td>{{ row.categoria_gasto.codigo }} · {{ row.categoria_gasto.nombre }}</td>
             <td>${{ row.monto|floatformat:2|intcomma }}</td>
             <td>{{ row.get_tipo_dato_display }}</td>
-            <td>{{ row.capturado_por.get_full_name|default:row.capturado_por.username|default:"Sistema" }}</td>
+            <td>{% if row.capturado_por %}{{ row.capturado_por.get_full_name|default:row.capturado_por.username }}{% else %}Sistema{% endif %}</td>
             <td>{{ row.creado_en|date:"Y-m-d H:i" }}</td>
             <td>
               {% if row.can_delete_recent %}
@@ -182,8 +182,23 @@
                 <input type="hidden" name="manual_periodo" value="{{ manual_selected_period }}">
                 <button type="submit" class="opex-delete-btn">Eliminar</button>
               </form>
-              {% else %}
+              {% elif not row.can_replace_cfdi %}
               <span class="investment-muted">Bloqueado</span>
+              {% endif %}
+              {% if row.can_replace_cfdi %}
+              <details>
+                <summary>Sustituir CFDI</summary>
+                <p>CFDI cancelado <strong>{{ row.cfdi_soporte.uuid }}</strong></p>
+                <form method="post" action="{% url 'reportes:gastos_operativos_sustituir_cfdi' row.id %}" data-async-action>
+                  {% csrf_token %}
+                  <input type="hidden" name="sustituye_id" value="{{ row.cfdi_soporte_id }}">
+                  <label for="cfdi-nuevo-{{ row.id }}">UUID del CFDI vigente</label>
+                  <input id="cfdi-nuevo-{{ row.id }}" class="input-field" name="cfdi_uuid" type="text" maxlength="36" required>
+                  <label for="cfdi-motivo-{{ row.id }}">Motivo de la sustitución</label>
+                  <textarea id="cfdi-motivo-{{ row.id }}" class="input-field" name="motivo" rows="2" maxlength="500" required></textarea>
+                  <button type="submit" class="btn btn-primary btn-sm" data-pending-label="Sustituyendo…">Sustituir CFDI</button>
+                </form>
+              </details>
               {% endif %}
             </td>
           </tr>

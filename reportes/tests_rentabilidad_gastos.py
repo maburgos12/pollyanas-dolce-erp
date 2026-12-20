@@ -1,13 +1,16 @@
 """Lectura económica de gastos: pruebas contra PostgreSQL, sin mocks de fuentes."""
 from datetime import date
 from decimal import Decimal
+import hashlib
 import importlib.util
+from io import BytesIO
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from core.models import Sucursal
+from core.models import AuditLog, Sucursal
 from .models import (AreaPresupuesto, CategoriaGasto, CentroCosto, GastoOperativoMensual,
                      GastoRecurrente, GastoRecurrenteVersion, LineaPresupuestoMensual,
                      ObligacionGasto, PagoObligacionGasto, ReglaFuenteRubro, RubroPresupuesto)
@@ -70,6 +73,60 @@ class LectorGastosMensualesTests(TestCase):
         self.assertEqual(fila["registro_id"], gasto.pk)
         self.assertEqual(fila["monto_mensual"], Decimal("13242.00"))
         self.assertEqual(fila["familia"], "renta")
+
+    def test_empaque_point_capturado_acredita_solo_el_recibo_integro(self):
+        self._verificar_empaque_point_capturado(date(2026, 10, 1))
+
+    def test_empaque_point_noviembre_reutiliza_la_validacion_del_recibo(self):
+        self._verificar_empaque_point_capturado(date(2026, 11, 1))
+
+    def _verificar_empaque_point_capturado(self, periodo):
+        categoria = CategoriaGasto.objects.create(
+            codigo="EMPAQUE", nombre="Empaques", capa_objetivo="FABRICACION", bucket="EMPAQUE_PROD",
+        )
+        rubro = RubroPresupuesto.objects.create(
+            area=self.area, concepto="Etiquetas, bolsas, cajas y empaques",
+            tipo="EGRESO", sucursal=self.sucursal,
+        )
+        regla = self.regla(rubro=rubro, categoria_gasto=categoria)
+        contenido = b'{"detalles":[{"pk":100}]}'
+        huella = hashlib.sha256(contenido).hexdigest()
+        gasto = self.gasto(
+            periodo=periodo, categoria_gasto=categoria, monto=Decimal("25.00"),
+            external_key=f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-{self.sucursal.pk}",
+            archivo_soporte=f"reportes/soportes/{periodo:%Y-%m}/point-empaque-{huella[:22]}.json",
+        )
+        bitacora = AuditLog.objects.create(
+            action="CREATE", model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
+            payload={"tipo": "TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", "point": [100],
+                     "periodo": periodo.isoformat(), "importe": "25.00", "sha256": huella,
+                     "recibo": gasto.archivo_soporte,
+                     "regla": regla.pk, "rubro": rubro.pk},
+        )
+        with (
+            patch("reportes.services_rentabilidad_gastos.default_storage.open", side_effect=lambda *a: BytesIO(contenido)),
+            patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
+        ):
+            filas = self.leer(periodo)["filas"]
+        self.assertEqual([(f["monto_mensual"], f["estado"], f["soporte"]["lineas_point_empaque"])
+                          for f in filas], [(Decimal("25.00"), "COMPLETO", [100])])
+        regla.delete()
+        bitacora.payload.update(regla=None, rubro=None, destino_directo=self.sucursal.pk)
+        bitacora.save(update_fields=["payload"])
+        with (
+            patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)),
+            patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
+        ):
+            fila, = self.leer(periodo)["filas"]
+        self.assertEqual((fila["monto_mensual"], fila["estado"], fila["sucursal_id"]),
+                         (Decimal("25.00"), "COMPLETO", self.sucursal.pk))
+        with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
+            self.assertFalse(self.leer(periodo)["filas"])
+        if periodo.month == 11:
+            gasto.archivo_soporte = gasto.archivo_soporte.replace("2026-11", "2026-10")
+            gasto.save(update_fields=["archivo_soporte"])
+            with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
+                self.assertFalse(self.leer(periodo)["filas"])
 
     def test_recibo_compartido_20_80_conserva_centavos_y_area(self):
         self.gasto(centro_costo=self.compartido, monto=Decimal("66210.12"))
@@ -164,7 +221,41 @@ class LectorGastosMensualesTests(TestCase):
         LineaPresupuestoMensual.objects.create(rubro=self.rubro, periodo=self.mes, monto_real=Decimal("13242.00"), fuente_real="MANUAL:responsable")
         resultado = self.leer()
         self.assertEqual(len(resultado["filas"]), 1)
-        self.assertTrue(any(f["origen"] == "LINEA_PRESUPUESTO" for f in resultado["pendientes"]))
+        manual, = [f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"]
+        self.assertEqual(manual["motivo_revision"], "MISMO_RUBRO")
+
+    def test_coincidencia_por_familia_queda_para_confirmar_el_origen(self):
+        self.regla()
+        self.gasto()
+        otro = RubroPresupuesto.objects.create(
+            area=self.area, sucursal=self.rubro.sucursal, concepto="Renta equipo",
+            tipo="EGRESO", metadata={"familia": "renta"},
+        )
+        LineaPresupuestoMensual.objects.create(
+            rubro=otro, periodo=self.mes, monto_real=Decimal("111.00"), fuente_real="MANUAL:responsable",
+        )
+
+        resultado = self.leer()
+
+        self.assertEqual(len(resultado["filas"]), 1)
+        manual, = [f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"]
+        self.assertEqual(manual["motivo_revision"], "MISMA_FAMILIA")
+        self.assertEqual(manual["monto_original"], Decimal("111.00"))
+
+    def test_cero_manual_con_motivo_no_duplica_el_gasto_nativo(self):
+        self.regla()
+        self.gasto()
+        for rubro in (self.rubro, RubroPresupuesto.objects.create(
+            area=self.area, sucursal=self.rubro.sucursal, concepto="Renta equipo",
+            tipo="EGRESO", metadata={"familia": "renta"},
+        )):
+            LineaPresupuestoMensual.objects.create(
+                rubro=rubro, periodo=self.mes, monto_real=Decimal("0.00"), fuente_real="MANUAL:responsable",
+                metadata={"capturas": [{"usuario": "responsable", "monto": "0.00", "motivo": "Sin cargo adicional"}]},
+            )
+        resultado = self.leer()
+        self.assertEqual(len(resultado["filas"]), 1)
+        self.assertFalse([f for f in resultado["pendientes"] if f["origen"] == "LINEA_PRESUPUESTO"])
 
     def test_bimestral_conocido_sin_cobertura_queda_pendiente(self):
         recurrente = GastoRecurrente.objects.create(area=self.area, rubro=self.rubro, centro_costo=self.centro,
@@ -882,6 +973,94 @@ class MantenimientoEquipoRealTests(TestCase):
     """Real nativo de mantenimiento de equipo (órdenes cerradas), reutilizando
     la política de ``PresupuestoRealConsolidacionService`` — nunca el espejo
     ``AUTO:`` como prueba por sí mismo."""
+
+    def test_refacciones_manual_acredita_unicamente_las_dos_fuentes_canonicas(self):
+        from uuid import uuid4
+        from activos.models import Activo, OrdenMantenimiento
+        from sat_client.models import CfdiDescargado
+        from .services_rentabilidad_gastos import leer_gastos_mensuales
+
+        mes = date(2026, 11, 1)
+        produccion = AreaPresupuesto.objects.create(codigo='produccion', nombre='Producción')
+        rubro = RubroPresupuesto.objects.create(
+            area=produccion, concepto='Mantenimiento equipo/maquinaria', tipo='EGRESO')
+        centro = CentroCosto.objects.create(codigo='PLANTA-REF', nombre='Planta', tipo='PRODUCCION')
+        categoria = CategoriaGasto.objects.create(
+            codigo='INDIRECTO_PROD', nombre='Indirecto planta',
+            capa_objetivo='FABRICACION', bucket='INDIRECTO_PROD')
+        regla_gasto = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='GASTO_OPERATIVO', centro_costo=centro,
+            categoria_gasto=categoria, filtros={'desde': '2026-11'})
+        regla_equipo = ReglaFuenteRubro.objects.create(
+            rubro=rubro, tipo_fuente='MANTENIMIENTO_EQUIPO',
+            filtros={'ubicaciones_produccion': True, 'desde': '2026-06'})
+        uuid = str(uuid4()).upper()
+        emisor, receptor = 'AAA010101AAA', 'BBB010101BBB'
+        monto_gasto, monto_equipo = Decimal('4292.00'), Decimal('2482.40')
+        xml = (
+            '<Comprobante xmlns="http://www.sat.gob.mx/cfd/4" Total="4292.00" '
+            'TipoDeComprobante="I" Moneda="MXN">'
+            f'<Emisor Rfc="{emisor}"/><Receptor Rfc="{receptor}"/><Complemento>'
+            f'<TimbreFiscalDigital xmlns="http://www.sat.gob.mx/TimbreFiscalDigital" UUID="{uuid}"/>'
+            '</Complemento></Comprobante>')
+        cfdi = CfdiDescargado.objects.create(
+            uuid=uuid, rfc_emisor=emisor, rfc_receptor=receptor, subtotal=monto_gasto,
+            total=monto_gasto, moneda='MXN', estatus='vigente', tipo_comprobante='I',
+            tipo_cfdi='recibido', fecha_emision=timezone.now(), xml_raw=xml)
+        gasto = GastoOperativoMensual.objects.create(
+            periodo=mes, centro_costo=centro, categoria_gasto=categoria, monto=monto_gasto,
+            cfdi_soporte=cfdi)
+        horno = Activo.objects.create(nombre='Horno planta', ubicacion='HORNOS')
+        orden = OrdenMantenimiento.objects.create(
+            activo_ref=horno, tipo='CORRECTIVO', prioridad='MEDIA', estatus='CERRADA',
+            fecha_cierre=mes, descripcion='Trabajo de mantenimiento en planta',
+            costo_repuestos=monto_equipo)
+        soporte = {'gasto_id': gasto.pk, 'cfdi_id': cfdi.pk}
+        metadata = {
+            'soporte_refacciones_batidora': soporte,
+            'reclasificacion_real': {'orden_id': orden.pk + 1},
+            'real_breakdown': [
+                {'regla_id': regla.pk, 'tipo_fuente': regla.tipo_fuente,
+                 'monto': str(monto), 'filtros': regla.filtros}
+                for regla, monto in ((regla_gasto, monto_gasto), (regla_equipo, monto_equipo))
+            ],
+        }
+        monto_manual = monto_gasto + monto_equipo
+        linea = LineaPresupuestoMensual.objects.create(
+            rubro=rubro, periodo=mes, version='ORIGINAL', monto_real=monto_manual,
+            fuente_real='MANUAL:conciliado', metadata=metadata)
+        esperado = {
+            ('GASTO_OPERATIVO', regla_gasto.pk, gasto.pk, monto_gasto),
+            ('MANTENIMIENTO_EQUIPO', regla_equipo.pk, regla_equipo.pk, monto_equipo),
+        }
+
+        resultado = leer_gastos_mensuales(mes, incluir_indirectos_produccion=True)
+        self.assertCountEqual(
+            [(f['origen'], f['regla_id'], f['registro_id'], f['monto_mensual'])
+             for f in resultado['filas']], esperado)
+        self.assertFalse(resultado['pendientes'])
+        espejo, = resultado['espejos_acreditados']
+        self.assertEqual((espejo['linea_id'], espejo['cfdi_id'], espejo['monto']),
+                         (linea.pk, cfdi.pk, monto_manual))
+        self.assertCountEqual(
+            [(f['origen'], f['regla_id'], f['registro_id'], f['monto'])
+             for f in espejo['fuentes']], esperado)
+
+        for evidencia in ({}, {**metadata, 'soporte_refacciones_batidora': {
+                **soporte, 'cfdi_id': cfdi.pk + 1}},
+                {**metadata, 'reclasificacion_real': {'orden_id': orden.pk}}):
+            with self.subTest(evidencia=evidencia):
+                linea.metadata = evidencia
+                linea.save(update_fields=['metadata'])
+                resultado = leer_gastos_mensuales(mes, incluir_indirectos_produccion=True)
+                self.assertFalse(resultado.get('espejos_acreditados'))
+                self.assertCountEqual(
+                    [(f['origen'], f['regla_id'], f['registro_id'], f['monto_mensual'])
+                     for f in resultado['filas']], esperado)
+                pendiente, = [f for f in resultado['pendientes']
+                              if f['origen'] == 'LINEA_PRESUPUESTO']
+                self.assertEqual((pendiente['registro_id'], pendiente['motivo_revision']),
+                                 (linea.pk, 'MISMO_RUBRO'))
 
     def _fixture(self, *, sucursal_codigo='MANT-SUC'):
         from activos.models import Activo
