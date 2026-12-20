@@ -24,6 +24,43 @@ class PersonalMensualTests(TestCase):
         for branch in (store, self.sucursal):
             self.assertTrue([p for p in result["pendientes"] if p["sucursal_id"] == branch.pk and p["familia"] == "nomina"])
 
+    def test_alertas_respetan_apertura_en_preparacion_y_el_mes_de_actividad(self):
+        self.sucursal.fecha_apertura = date(2026, 7, 18)
+        self.sucursal.save(update_fields=["fecha_apertura"])
+        preparada = Sucursal.objects.create(codigo="PREPARADA", nombre="En preparación", en_preparacion=True)
+        avisos_junio = self.leer()["pendientes"]
+        self.assertFalse([f for f in avisos_junio if f["sucursal_id"] in {self.sucursal.pk, preparada.pk}])
+
+        avisos_julio = self.leer(date(2026, 7, 1))["pendientes"]
+        self.assertEqual([f["familia"] for f in avisos_julio if f["sucursal_id"] == self.sucursal.pk],
+                         ["nomina", "cargas_patronales", "cargas_patronales"])
+        self.assertFalse([f for f in avisos_julio if f["sucursal_id"] == preparada.pk])
+
+    def test_apertura_del_18_de_diciembre_activa_alertas_desde_diciembre(self):
+        sucursal = Sucursal.objects.create(
+            codigo="APERTURA_DIC", nombre="Sucursal de prueba", fecha_apertura=date(2026, 12, 18),
+        )
+
+        def avisos(mes):
+            return [f["concepto"] for f in self.leer(date(2026, mes, 1))["pendientes"]
+                    if f["sucursal_id"] == sucursal.pk and f["registro_id"] is None]
+
+        self.assertEqual(avisos(10), [])
+        self.assertEqual(avisos(11), [])
+        self.assertCountEqual(avisos(12), ["Nómina ERP", "IMSS patronal", "RCV patronal"])
+
+    def test_conserva_nomina_real_de_una_sucursal_en_preparacion(self):
+        self.sucursal.en_preparacion = True
+        self.sucursal.save(update_fields=["en_preparacion"])
+        linea = self.nomina()
+
+        resultado = self.leer()
+
+        nomina, = [f for f in resultado["filas"]
+                   if f["sucursal_id"] == self.sucursal.pk and f["familia"] == "nomina"]
+        self.assertEqual(nomina["monto_mensual"], linea.total_percepciones)
+        self.assertFalse([f for f in resultado["pendientes"] if f["sucursal_id"] == self.sucursal.pk])
+
     def test_cedis_keeps_actual_payroll_and_sua_rows_without_creating_sales_obligations(self):
         cedis, _ = Sucursal.objects.update_or_create(codigo="CEDIS", defaults={"nombre": "Centro", "activa": True})
         self.sucursal = cedis

@@ -39,6 +39,39 @@ def _archivo_disponible(nombre):
         return False
 
 
+def _empaque_point_documentado(gasto, periodo):
+    """Reconoce las asignaciones internas respaldadas por Point."""
+    from core.models import AuditLog
+
+    destino = gasto.centro_costo.sucursal_id
+    if (gasto.periodo != periodo or not destino
+            or gasto.external_key != f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-{destino}"):
+        return None
+    eventos = list(AuditLog.objects.filter(
+        action__in=("CREATE", "UPDATE"), model="reportes.GastoOperativoMensual", object_id=str(gasto.pk),
+        payload__tipo="TRANSFERENCIA_POINT_EMPAQUE_CONFIRMADA", payload__recibo=gasto.archivo_soporte,
+    ).values_list("payload", flat=True)[:2])
+    if len(eventos) != 1:
+        return None
+    evidencia = eventos[0]
+    ids = evidencia.get("point")
+    huella = evidencia.get("sha256") or ""
+    if (not isinstance(ids, list) or not ids or not all(type(i) is int and i > 0 for i in ids)
+            or len(set(ids)) != len(ids) or evidencia.get("periodo") != periodo.isoformat()
+            or evidencia.get("importe") != str(gasto.monto)
+            or not isinstance(huella, str) or not re.fullmatch(r"[a-f0-9]{64}", huella)
+            or gasto.archivo_soporte != f"reportes/soportes/{periodo:%Y-%m}/point-empaque-{huella[:22]}.json"):
+        return None
+    try:
+        with default_storage.open(gasto.archivo_soporte, "rb") as recibo:
+            datos = recibo.read(200_001)
+            if len(datos) > 200_000 or hashlib.sha256(datos).hexdigest() != huella:
+                return None
+    except (OSError, SuspiciousFileOperation, ValueError):
+        return None
+    return evidencia
+
+
 def _familia(categoria=None, rubro=None):
     if categoria and (categoria.codigo in PERSONAL_CODIGOS or categoria.bucket == "MANO_OBRA_PROD"):
         return None
@@ -387,6 +420,60 @@ def _filas_mantenimiento_equipo(resultado, periodo):
     return rubros_con_real
 
 
+def _espejo_refacciones_acreditado(linea, filas, gastos):
+    """Reconcilia el consolidado auditado sólo contra sus dos fuentes activas."""
+    meta = linea.metadata or {}
+    soporte = meta.get("soporte_refacciones_batidora")
+    reclasificacion = meta.get("reclasificacion_real")
+    partes = meta.get("real_breakdown")
+    if (not isinstance(soporte, dict) or not isinstance(reclasificacion, dict)
+            or type(reclasificacion.get("orden_id")) is not int
+            or not isinstance(partes, list) or len(partes) != 2):
+        return None
+
+    gasto = next((g for g in gastos if g.pk == soporte.get("gasto_id")), None)
+    if not gasto or not gasto.cfdi_soporte_id or gasto.cfdi_soporte_id != soporte.get("cfdi_id"):
+        return None
+
+    try:
+        por_tipo = {p["tipo_fuente"]: (p["regla_id"], Decimal(str(p["monto"])), p["filtros"])
+                    for p in partes}
+    except (KeyError, TypeError, InvalidOperation, ValueError):
+        return None
+    if set(por_tipo) != {"GASTO_OPERATIVO", "MANTENIMIENTO_EQUIPO"}:
+        return None
+    if any(type(pk) is not int or not monto.is_finite() or monto <= 0
+           for pk, monto, _ in por_tipo.values()):
+        return None
+
+    reglas = {r.tipo_fuente: (r.pk, r.filtros) for r in ReglaFuenteRubro.objects.filter(
+        pk__in=[pk for pk, _, _ in por_tipo.values()], activa=True, rubro_id=linea.rubro_id,
+        modo_asignacion=ReglaFuenteRubro.MODO_CANONICA,
+    )}
+    if reglas != {tipo: (pk, filtros) for tipo, (pk, _, filtros) in por_tipo.items()}:
+        return None
+    if sum(monto for _, monto, _ in por_tipo.values()) != linea.monto_real:
+        return None
+
+    evidencias = []
+    for tipo, (pk, monto, _) in por_tipo.items():
+        candidatas = [f for f in filas if f["origen"] == tipo and f["regla_id"] == pk]
+        if len(candidatas) != 1:
+            return None
+        fila, = candidatas
+        if (fila["estado"] != "COMPLETO" or fila["monto_mensual"] != monto
+                or fila["area"] != "produccion" or fila["sucursal_id"] is not None):
+            return None
+        if tipo == "GASTO_OPERATIVO" and fila["registro_id"] != gasto.pk:
+            return None
+        if tipo == "MANTENIMIENTO_EQUIPO":
+            ordenes = (fila.get("soporte") or {}).get("fuentes") or []
+            if not ordenes or any(o["tipo"] == "orden" and o["id"] == reclasificacion["orden_id"] for o in ordenes):
+                return None
+        evidencias.append({"regla_id": pk, "origen": tipo, "registro_id": fila["registro_id"], "monto": monto})
+    return {"linea_id": linea.pk, "monto": linea.monto_real, "cfdi_id": gasto.cfdi_soporte_id, "fuentes": evidencias}
+
+
 def _alce_exclusion_documentada(rubro, periodo, factura_validada, cache):
     """Ausencia de servicio ALCE ya aprobada y acreditada contra ``core.AuditLog``.
 
@@ -591,7 +678,11 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             _cobertura_mes_activa(r.filtros, periodo)
             and _vigente(r, periodo) and _coincide(r, centro, categoria.pk, obligacion)
             for r in reglas) if categoria.bucket == 'INDIRECTO_PROD' else False
-        if (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
+        es_empaque_point = bool(gasto and categoria.codigo == "EMPAQUE"
+                               and periodo in (date(2026, 10, 1), date(2026, 11, 1))
+                               and (gasto.external_key or "").startswith(f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-"))
+        empaque = _empaque_point_documentado(gasto, periodo) if es_empaque_point else None
+        if not es_empaque_point and (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
                 or categoria.bucket in {"MANO_OBRA_PROD", "EMPAQUE_PROD"}
                 or (categoria.capa_objetivo == "FABRICACION" and not (
                     (incluir_indirectos_produccion or cobertura_documentada) and categoria.bucket == "INDIRECTO_PROD"))):
@@ -604,6 +695,21 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
         historicas = [r for r in reglas if _coincide(r, centro, categoria.pk, obligacion)]
         candidatas = _reglas_del_mes(historicas, periodo)
         familia = _familia(categoria, rubro)
+        destino_empaque_valido = empaque and (
+            (len(candidatas) == 1 and (
+                candidatas[0].pk, candidatas[0].rubro_id, candidatas[0].signo,
+            ) == (empaque.get("regla"), empaque.get("rubro"), 1))
+            or (not candidatas and centro.tipo == "SUCURSAL_VENTA"
+                and empaque.get("destino_directo") == centro.sucursal_id)
+        )
+        if es_empaque_point and not destino_empaque_valido:
+            _pendiente(resultado, _fila(
+                "GASTO_OPERATIVO", gasto.pk, sucursal_id=centro.sucursal_id, area="gastos-venta",
+                familia="otros", concepto="Empaques recibidos de Point", monto=gasto.monto,
+            ), "El recibo de Point o su regla de destino requiere conciliación.")
+            continue
+        if empaque:
+            familia = "otros"
         if not familia:
             familias = {_familia(categoria, r.rubro) for r in candidatas}
             familias.discard(None)
@@ -624,6 +730,8 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             except ValidationError as exc:
                 error_cfdi = '; '.join(exc.messages)
         soporte = {"archivo": archivo, "gasto_operativo_id": gasto.pk if gasto else None}
+        if empaque:
+            soporte["lineas_point_empaque"] = empaque["point"]
         if obligacion:
             soporte.update(obligacion_id=obligacion.pk, monto_obligacion=obligacion.monto_reconocido,
                            fecha_vencimiento=obligacion.fecha_vencimiento, estado_pago=obligacion.estado,
@@ -820,10 +928,38 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             if rubro.pk not in rubros_con_fuente:
                 _pendiente(resultado, fila, "Espejo automático sin fuente económica comprobada; no se suma.")
             continue
-        posible_espejo = rubro.pk in rubros_con_fuente or any(
-            f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia for f in resultado["filas"])
-        if posible_espejo:
-            _pendiente(resultado, fila, "Captura manual posiblemente reflejada en otra fuente; requiere conciliación.")
+        mismo_rubro = rubro.pk in rubros_con_fuente
+        misma_familia = any(f["sucursal_id"] == rubro.sucursal_id and f["familia"] == familia
+                           for f in resultado["filas"])
+        if linea.monto_real == 0 and linea.fuente_real.startswith("MANUAL:"):
+            capturas = (linea.metadata or {}).get("capturas") or []
+            if isinstance(capturas, list) and capturas and isinstance(capturas[-1], dict):
+                ultima = capturas[-1]
+                if (ultima.get("monto") == "0.00" and ultima.get("motivo")
+                        and linea.fuente_real == f"MANUAL:{ultima.get('usuario')}"[:100]):
+                    if mismo_rubro or misma_familia:
+                        continue
+                    conciliacion = (linea.metadata or {}).get("conciliacion_mantenimiento_sin_cargo") or {}
+                    if (familia == "mantenimiento" and conciliacion.get("tipo") == "SIN_CARGO_DE_EQUIPO"
+                            and conciliacion.get("periodo") == periodo.isoformat()
+                            and conciliacion.get("sucursal") == rubro.sucursal_id and conciliacion.get("documento")):
+                        resultado.setdefault("ausencias_documentadas", []).append({
+                            "origen": "MANTENIMIENTO_SIN_CARGO", "registro_id": linea.pk, "rubro_id": rubro.pk,
+                            "sucursal_id": rubro.sucursal_id, "area": rubro.area.codigo, "familia": familia,
+                            "concepto": rubro.concepto, "soporte": conciliacion,
+                        })
+                        continue
+        if mismo_rubro:
+            espejo = (_espejo_refacciones_acreditado(linea, resultado["filas"], gastos)
+                      if linea.fuente_real.startswith("MANUAL:") else None)
+            if espejo:
+                resultado.setdefault("espejos_acreditados", []).append(espejo)
+                continue
+            _pendiente(resultado, {**fila, "motivo_revision": "MISMO_RUBRO"},
+                       "El mismo rubro tiene otra fuente. Coteja los registros para identificar el gasto.")
+        elif misma_familia:
+            _pendiente(resultado, {**fila, "motivo_revision": "MISMA_FAMILIA"},
+                       "Hay otro gasto de la misma familia en la sucursal. Confirma si corresponde a esta captura.")
         elif not linea.fuente_real.startswith("MANUAL:"):
             _pendiente(resultado, fila, "Fuente consolidada no inequívoca.")
         elif rubro.area.codigo == "gastos-venta" and not rubro.sucursal_id:

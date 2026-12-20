@@ -16,13 +16,14 @@ from calendar import monthrange
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openpyxl import Workbook
+from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connections, transaction
 from django.db.models import Sum, Max, Count, Q
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -4267,6 +4268,63 @@ def gastos_operativos_manual_delete(request: HttpRequest, gasto_id: int) -> Http
     return redirect(next_url)
 
 
+class SustituirCfdiGastoForm(forms.Form):
+    cfdi_uuid = forms.UUIDField(label="UUID del CFDI vigente")
+    sustituye_id = forms.IntegerField(min_value=1)
+    motivo = forms.CharField(max_length=500)
+
+
+@login_required
+@require_POST
+def gastos_operativos_sustituir_cfdi(request: HttpRequest, gasto_id: int) -> HttpResponse:
+    from sat_client.models import CfdiDescargado
+    from .services_gastos_compromisos import vincular_cfdi_soporte
+
+    async_action = (
+        "application/json" in request.headers.get("Accept", "")
+        or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    )
+    if not can_manage_module(request.user, "reportes"):
+        mensaje = "Se requiere gestión de Reportes para sustituir un CFDI."
+        if async_action:
+            return JsonResponse({"ok": False, "toast": {"type": "error", "message": mensaje}}, status=403)
+        raise PermissionDenied(mensaje)
+
+    gasto = get_object_or_404(
+        GastoOperativoMensual, pk=gasto_id, tipo_dato=GastoOperativoMensual.TIPO_DATO_REAL, es_estimado=False,
+    )
+    destino = reverse("reportes:gastos_operativos_importar")
+    destino = f"{destino}?manual_periodo={gasto.periodo:%Y-%m}#gasto-{gasto.pk}"
+    form = SustituirCfdiGastoForm(request.POST)
+    tipo = "error"
+
+    if form.is_valid():
+        datos = form.cleaned_data
+        try:
+            cfdi = CfdiDescargado.objects.get(uuid__iexact=str(datos["cfdi_uuid"]))
+            vincular_cfdi_soporte(
+                gasto, cfdi, usuario=request.user, motivo=datos["motivo"], sustituye_id=datos["sustituye_id"],
+            )
+        except (CfdiDescargado.DoesNotExist, CfdiDescargado.MultipleObjectsReturned):
+            mensaje = "El UUID debe identificar un solo CFDI registrado en el ERP."
+        except ValidationError as exc:
+            mensaje = " ".join(exc.messages)
+        else:
+            tipo = "success"
+            mensaje = "CFDI sustituido. El importe y el periodo del gasto se conservaron."
+    else:
+        mensaje = "Verifica el UUID, el CFDI cancelado y el motivo de la sustitución."
+
+    exito = tipo == "success"
+    if async_action:
+        respuesta = {"ok": exito, "toast": {"type": tipo, "message": mensaje}}
+        if exito:
+            respuesta.update(redirect=destino, reload=True)
+        return JsonResponse(respuesta, status=200 if exito else 400)
+    messages.add_message(request, messages.SUCCESS if exito else messages.ERROR, mensaje)
+    return redirect(destino)
+
+
 @login_required
 def gastos_operativos_importar(request: HttpRequest) -> HttpResponse:
     if not can_view_reportes(request.user):
@@ -4357,12 +4415,20 @@ def gastos_operativos_importar(request: HttpRequest) -> HttpResponse:
 
     manual_records = list(
         GastoOperativoMensual.objects.filter(periodo=manual_period_date)
-        .select_related("centro_costo", "categoria_gasto", "capturado_por")
+        .select_related("centro_costo", "categoria_gasto", "capturado_por", "cfdi_soporte")
         .order_by("-creado_en", "-id")
     )
     delete_window_start = timezone.now() - timedelta(hours=72)
     can_force_delete = has_any_role(request.user, ROLE_DG, ROLE_ADMIN)
+    puede_sustituir = can_manage_module(request.user, "reportes")
     for row in manual_records:
+        row.can_replace_cfdi = (
+            puede_sustituir
+            and row.tipo_dato == GastoOperativoMensual.TIPO_DATO_REAL
+            and not row.es_estimado
+            and row.cfdi_soporte_id is not None
+            and row.cfdi_soporte.estatus.lower() == "cancelado"
+        )
         row.can_delete_recent = (
             row.fuente == GastoOperativoMensual.FUENTE_MANUAL
             and row.creado_en >= delete_window_start

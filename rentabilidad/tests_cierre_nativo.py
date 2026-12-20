@@ -297,14 +297,14 @@ class CierreOctubrePuntoTests(TestCase):
         self.assertEqual(response.context['corte_resultados']['resultado_operativo_real'], Decimal('40.00'))
         self.assertContains(response, 'Parcial · subtotal documentado')
 
-    def test_compra_puntual_en_cero_no_exige_captura_ni_cambia_el_real_point(self):
+    def test_presupuesto_sin_gasto_no_exige_captura_ni_cambia_el_real_point(self):
         from .services_presupuesto_erp import digest, guardar_base, leer_base
 
         area, _ = AreaPresupuesto.objects.get_or_create(
             codigo='gastos-venta', defaults={'nombre': 'Gastos de venta'})
         rubro = RubroPresupuesto.objects.create(area=area, concepto='Computadora', tipo=RubroPresupuesto.TIPO_EGRESO)
         linea = LineaPresupuestoMensual.objects.create(
-            rubro=rubro, periodo=self.periodo, version='ORIGINAL', monto_presupuesto=Decimal('0'))
+            rubro=rubro, periodo=self.periodo, version='ORIGINAL', monto_presupuesto=Decimal('250'))
         self.ref = guardar_base(self.autor, ejercicio=2026, version='ORIGINAL',
                                 esperado=digest(leer_base(ejercicio=2026, version='ORIGINAL')))
         revision = self._preparar(self._fuente())
@@ -313,6 +313,23 @@ class CierreOctubrePuntoTests(TestCase):
         self.assertIsNone(fila['real_documentado'])
         self.assertEqual(revision.contenido['resultado_operativo_real'], '40.00')
         self.assertFalse(any(p.startswith('gastos-venta:') for p in revision.contenido['pendientes']))
+
+    def test_una_incidencia_real_bloquea_aunque_no_tenga_partida_de_presupuesto(self):
+        fuente = {
+            'origen': 'POINT_TRANSFERENCIA', 'registro_id': 58572, 'concepto': 'Limpieza',
+            'sucursal_id': 19, 'monto_original': None, 'detalle': 'Recepción por verificar',
+            'soporte': {'incidencias_point': [(58572, 'RECEPCION_SIN_VALOR_UNICO')]},
+        }
+        with patch('reportes.services_rentabilidad_mensual.leer_costos_mensuales',
+                   return_value={'pendientes': [fuente]}):
+            revision = self._preparar(self._fuente())
+
+        self.assertFalse(revision.contenido['completo'])
+        self.assertEqual(revision.contenido['resultado_operativo_real'], '40.00')
+        self.assertIn('1 registros o fuentes operativas por conciliar', revision.contenido['pendientes'])
+        evidencia, = revision.contenido['revision_gastos']['fuentes']
+        self.assertEqual(evidencia['registro_id'], 58572)
+        self.assertEqual(evidencia['incidencias'], [[58572, 'RECEPCION_SIN_VALOR_UNICO']])
 
     def test_bloquea_ventas_no_conciliadas_y_no_asume_cero(self):
         mensaje = 'Ventas Point no concilian por sucursal contra la fuente fiscal del mes.'
