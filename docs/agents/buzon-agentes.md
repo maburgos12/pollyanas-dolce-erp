@@ -443,3 +443,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Tarea:** `rrhh-vacaciones-personales-equipo`, rama `codex/rrhh-vacaciones-personales-equipo`.
 - **Archivos:** `rrhh/api_views.py` (sólo filtro del historial personal), `rrhh/views_equipo.py`, `rrhh/templates/rrhh/mi_equipo.html` y `rrhh/tests_mi_equipo.py`.
 - **Coordinación:** alcance validado localmente. El ajuste de fechas de la rama `codex/rrhh-saldo-fechas-movil` toca la validación del saldo en otra parte de la vista API y puede publicarse de manera independiente.
+
+### 2026-12-21 11:29 — Identidad de la rosca de enero 2026
+
+- **Quién**: Codex, rama `codex/rentabilidad-costos-historicos-2026`.
+- **Archivos**: `rentabilidad/services_costos.py` y `rentabilidad/tests_costos_fuente.py`.
+- **Alcance**: acreditar el costo unitario de Point del SKU 0621 sólo en enero de 2026, con el corte mensual de la receta identificada y sus movimientos comprobados.
+- **Orden de publicación**: la lectura se publica tras revisión y CI. La captura documentada se verifica en el consumidor del cambio antes de completar el registro. La revisión de octubre #46 se conserva.
