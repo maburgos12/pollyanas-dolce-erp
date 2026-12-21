@@ -32,7 +32,18 @@ def _completa(cuestionario, respuestas):
 
 def acceso_direccion(usuario):
     empleado = getattr(usuario, "empleado_rrhh", None)
-    return bool(empleado and empleado.nivel_organizacional == Empleado.NIVEL_DIRECCION)
+    if empleado:
+        return empleado.nivel_organizacional == Empleado.NIVEL_DIRECCION
+    # La cuenta administrativa de Dirección puede ser distinta de la cuenta
+    # enlazada a su ficha. Sólo se reconoce el alias de superusuario con el
+    # mismo correo institucional que la cuenta enlazada a una única ficha.
+    if not (usuario.is_superuser and usuario.email
+            and usuario.username.casefold() == usuario.email.casefold()):
+        return False
+    return Empleado.objects.filter(
+        nivel_organizacional=Empleado.NIVEL_DIRECCION,
+        usuario_erp__email__iexact=usuario.email,
+    ).count() == 1
 
 
 def comparacion_2025(datos):
