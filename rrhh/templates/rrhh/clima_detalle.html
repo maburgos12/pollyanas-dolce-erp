@@ -10,7 +10,7 @@
   <section class="clima-section" id="seguimiento-clima" aria-labelledby="seguimiento-titulo">
     <h2 id="seguimiento-titulo">Seguimiento de respuestas</h2>
     <p class="clima-followup-summary"><strong>{{ pendientes_respuesta }} sin formulario</strong> · {{ respondieron }} {% if respondieron == 1 %}recibido{% else %}recibidos{% endif %} · {{ autorias_confirmadas }} con autoría confirmada, de {{ participantes|length }} accesos.</p>
-    {% if registros_anteriores %}<p class="clima-followup-warning"><strong>{{ registros_anteriores }} {% if registros_anteriores == 1 %}formulario requiere{% else %}formularios requieren{% endif %} confirmar autoría.</strong> Se registraron antes del control actual. Cada persona puede verificar su WhatsApp y confirmar si lo envió o reportar que no fue ella.</p>{% endif %}
+    {% if registros_anteriores %}<p class="clima-followup-warning"><strong>{{ registros_anteriores }} {% if registros_anteriores == 1 %}formulario se registró{% else %}formularios se registraron{% endif %} antes del control de autoría.</strong> Pueden formar parte de estadísticas agregadas si están completos, tienen referencia única y no están disputados. Cada persona puede confirmar si lo envió o reportar que no fue ella.</p>{% endif %}
     <p>La lista muestra el seguimiento de cada acceso, sin respuestas individuales. Una consulta de liga puede ser una vista previa; «verificó WhatsApp» confirma el uso del código. Si alguien no envió el formulario que figura en su liga, debe reportarlo para reabrir su acceso.</p>
     <div class="table-responsive clima-followup-scroll" tabindex="0" role="region" aria-label="Lista de personas y estado de respuesta">
       <table class="clima-followup-table">

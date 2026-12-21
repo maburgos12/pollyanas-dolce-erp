@@ -529,7 +529,7 @@ class ControlCampanaClimaTests(TestCase):
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(response, "1 sin formulario")
         self.assertContains(response, "1 recibido · 0 con autoría confirmada, de 2 accesos")
-        self.assertContains(response, "1 formulario requiere confirmar autoría")
+        self.assertContains(response, "1 formulario se registró antes del control de autoría")
         self.assertNotContains(response, "Dato privado de Paula")
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertLess(tabla.index("ANA PENDIENTE"), tabla.index("LUGO ESPINOZA PAULA"))
