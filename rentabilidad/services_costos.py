@@ -196,6 +196,43 @@ def _asignar_recetas_historicas_2025(filas, periodo):
             fila["receta_id"] = next(iter(ids))
 
 
+def _asignar_rosca_documentada_enero_2026(filas, periodo):
+    """Aplica la identidad acreditada por Point sólo al SKU de enero."""
+    from datetime import date
+    from pos_bridge.models import PointProduct
+    from reportes.models import RecetaCostoHistoricoMensual
+
+    if periodo != date(2026, 1, 1):
+        return
+    nombre = "Rosca de Dulce de Leche"
+    pendientes = [f for f in filas if (f["product__sku"], f["product__name"]) == ("0621", nombre)]
+    if not pendientes:
+        return
+    identidades = dict(PointProduct.objects.filter(
+        external_id__in=("334", "official:0621"), sku="0621", name=nombre,
+    ).values_list("external_id", "pk"))
+    if len(identidades) != 2:
+        return
+    historicos = list(RecetaCostoHistoricoMensual.objects.filter(
+        periodo=periodo, receta__codigo_point="0621", receta__nombre=nombre,
+        coverage_pct=100, costo_por_unidad_rendimiento__gt=0,
+        metadata__source="POINT_SOLD_UNIT_VALUATION_ROSCA_2026_01",
+        metadata__point_product_external_id="334",
+        metadata__historical_product_external_id="official:0621",
+    )[:2])
+    if len(historicos) != 1:
+        return
+    historico = historicos[0]
+    meta = historico.metadata
+    if not meta.get("source_rows") or not meta.get("stock_history_sha256"):
+        return
+    for fila in pendientes:
+        if (fila["product_id"] == identidades["official:0621"]
+                and fila["receta_id"] == meta.get("incorrect_recipe_id")):
+            fila["recipe_identity_corrected"] = True
+            fila["receta_id"] = historico.receta_id
+
+
 def asignar_costos_filas(filas, periodo, fin_periodo, *, aplicar_componentes_incrementales=False):
     """Misma precedencia de receta, adquisición y decisión DG en todos los lectores."""
     from recetas.models import Receta
@@ -208,6 +245,7 @@ def asignar_costos_filas(filas, periodo, fin_periodo, *, aplicar_componentes_inc
             if not fila["product_id"] and len(ids) == 1:
                 fila["product_id"] = next(iter(ids))
     asignar_recetas_identificadas(filas)
+    _asignar_rosca_documentada_enero_2026(filas, periodo)
     resale = _fuentes_reventa_para_periodo({f["product_id"] for f in filas if f["product_id"]}, periodo, fin_periodo)
     # shortcut: identidades documentales 2025 y aliases ene-sep2026; otros periodos requieren auditoría.
     if periodo.year == 2025 or (periodo.year == 2026 and periodo.month <= 9):
