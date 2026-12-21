@@ -28,7 +28,10 @@ from core.contactos import normalizar_telefono
 
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import _pausa_vigente
-from .services_clima_resultados import ACCION_PUBLICAR, datos_resultados, publicada
+from .services_clima_resultados import (
+    ACCION_PUBLICAR, acceso_direccion, comparacion_2025, datos_resultados,
+    graficos_por_area, publicada,
+)
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
                                            _descifrar_respuesta_ref,
                                            enviar_liga_reemitida, participante_del_token, reabrir_disputa, registrar_disputa,
@@ -112,7 +115,7 @@ def campanas_clima(request):
         raise PermissionDenied
     empleados = list(
         Empleado.objects.filter(activo=True, tipo_personal=Empleado.TIPO_POLLYANA)
-        .select_related("sucursal_ref").order_by("nombre", "id")
+        .select_related("sucursal_ref", "jefe_directo").order_by("nombre", "id")
     )
     form = CampanaClimaForm(request.POST or None)
     selected = set(request.POST.getlist("empleados")) if request.method == "POST" else {str(e.pk) for e in empleados}
@@ -136,6 +139,11 @@ def campanas_clima(request):
                         campana=campana, empleado=eligible[pk], nombre=eligible[pk].nombre,
                         departamento=eligible[pk].departamento,
                         sucursal=eligible[pk].sucursal_display,
+                        es_equipo_direccion=bool(
+                            eligible[pk].nivel_organizacional == Empleado.NIVEL_JEFATURA
+                            and eligible[pk].jefe_directo
+                            and eligible[pk].jefe_directo.nivel_organizacional == Empleado.NIVEL_DIRECCION
+                        ),
                     ) for pk in sorted(selected)
                 ])
             return redirect("rrhh:clima_detalle", pk=campana.pk)
@@ -228,7 +236,9 @@ def detalle_clima(request, pk):
         0 if not persona.respondio else 1 if not persona.autoria_confirmada_en else 2,
         persona.nombre,
     ))
-    estado_resultados = datos_resultados(campana)
+    vista_direccion = acceso_direccion(request.user)
+    estado_resultados = datos_resultados(campana, separar_equipo_direccion=vista_direccion,
+                                        incluir_abiertas=vista_direccion)
     pausada_verificacion = _pausa_vigente(campana)
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
     resultados_publicados = publicada(campana)
@@ -264,6 +274,11 @@ def detalle_clima(request, pk):
         "resultados_publicados": resultados_publicados,
         "resultados_listos": resultados_listos,
         "estado_resultados": estado_resultados,
+        "vista_direccion": vista_direccion,
+        "ano_resultados": campana.fecha_cierre.year,
+        "graficos_area": graficos_por_area(estado_resultados) if resultados else [],
+        "comparacion_2025": comparacion_2025(estado_resultados) if resultados else None,
+        "abiertas_por_area": estado_resultados["abiertas"] if resultados else [],
         "cuestionario": campana.cuestionario,
         "activos_omitidos": activos_omitidos,
         "padron_actual": padron_actual,

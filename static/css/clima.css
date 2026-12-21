@@ -75,5 +75,17 @@
 .clima-results-options li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem .75rem;align-items:center;padding:0}
 .clima-results-options progress{grid-column:1/-1;width:100%;height:.7rem;accent-color:#8b2252}
 .clima-results-options strong{text-align:right}
+.clima-area-report,.clima-year-report,.clima-open-report{margin:1.5rem 0;padding:1.25rem;border:1px solid #e9dedf;border-radius:14px;background:#fffaf6}
+.clima-area-report h3,.clima-year-report h3,.clima-open-report h3{margin:0 0 .4rem;color:#6d1740}
+.clima-area-grid,.clima-year-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:1rem;margin-top:1rem}
+.clima-area-card,.clima-year-grid article{padding:1rem;border:1px solid #eadfdf;border-radius:10px;background:#fff}
+.clima-area-card h4,.clima-year-grid h4{margin:0 0 .85rem;color:#704b2c}
+.clima-area-row{margin:.65rem 0}
+.clima-area-row>div{display:flex;justify-content:space-between;gap:.75rem;align-items:baseline;font-size:.92rem}
+.clima-area-row strong{flex:none;color:#801a4b}
+.clima-area-row progress{width:100%;height:.65rem;accent-color:#982f62}
+.clima-open-list{list-style:none;padding:0;display:grid;gap:.4rem}
+.clima-open-list li{padding:.65rem .75rem;border-left:3px solid #dca351;border-radius:4px;background:#fff;overflow-wrap:anywhere}
+@media(max-width:560px){.clima-area-report,.clima-year-report,.clima-open-report{padding:.85rem}.clima-area-card,.clima-year-grid article{padding:.8rem}}
 .clima-qr{display:block;width:min(100%,240px);height:auto;margin:1rem 0}
 @media(max-width:600px){.clima-section{padding:1rem}.clima-campanas li{flex-direction:column}.clima-roster-list{max-height:500px}}

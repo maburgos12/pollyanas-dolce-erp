@@ -39,6 +39,23 @@ class PreparacionClimaTests(TestCase):
         self.assertEqual(sum(q["type"] == "choice" for s in campana.cuestionario["sections"] for q in s["questions"]), 23)
         self.assertEqual(sum(q["type"] == "text" for s in campana.cuestionario["sections"] for q in s["questions"]), 3)
 
+    def test_campana_guarda_foto_del_equipo_directo_de_direccion(self):
+        director = Empleado.objects.create(nombre="Director de prueba",
+                                           nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        self.active.jefe_directo = director
+        self.active.nivel_organizacional = Empleado.NIVEL_JEFATURA
+        self.active.save()
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {
+            "titulo": "Clima dirección", "fecha_cierre": (timezone.localdate() + timedelta(days=14)).isoformat(),
+            "empleados": [str(self.active.pk), str(director.pk)],
+        })
+        participante = ParticipanteClima.objects.get(empleado=self.active)
+        self.assertTrue(participante.es_equipo_direccion)
+        director.jefe_directo = None
+        director.save()
+        self.assertTrue(ParticipanteClima.objects.get(pk=participante.pk).es_equipo_direccion)
+
     def test_listado_distingue_campana_activa_de_borrador(self):
         fecha = timezone.localdate() + timedelta(days=14)
         CampanaClima.objects.create(
