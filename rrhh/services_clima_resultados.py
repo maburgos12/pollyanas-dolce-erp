@@ -12,6 +12,7 @@ from .services_clima_verificacion import VerificacionClimaError, _descifrar_resp
 
 ACCION_PUBLICAR = "PUBLICAR_RESULTADOS"
 ACCION_PUBLICAR_ABIERTAS = "PUBLICAR_ABIERTAS"
+ACCION_PUBLICAR_ABIERTAS_LIDER = "PUBLICAR_ABIERTAS_LIDER"
 MINIMO_GRUPO = 5
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 TELEFONO = re.compile(r"(?<!\d)(?:\+?52[\s-]?)?\d(?:[\s-]?\d){9}(?!\d)")
@@ -137,15 +138,17 @@ def datos_resultados(campana, *, separar_equipo_direccion=False, incluir_abierta
             grandes = []
         base_areas = len(validas) - len(equipo_direccion)
         if len(grandes) > 1 and sum(len(valores) for _, valores in grandes) == base_areas:
-            grupos.extend(_agregado(nombre, valores, campana.cuestionario,
-                                    detalle_preguntas=not separar_equipo_direccion)
+            grupos.extend(_agregado(nombre, valores, campana.cuestionario)
                           for nombre, valores in sorted(grandes))
         if separar_equipo_direccion and len(equipo_direccion) >= 4:
             grupos.append(_agregado("Equipo líder · Dirección", equipo_direccion,
-                                   campana.cuestionario, detalle_preguntas=False))
+                                   campana.cuestionario))
     abiertas = []
     revision = (EventoCampanaClima.objects.filter(campana=campana, accion=ACCION_PUBLICAR_ABIERTAS)
                 .order_by("-id").first()) if incluir_abiertas else None
+    revision_lider = (EventoCampanaClima.objects.filter(
+        campana=campana, accion=ACCION_PUBLICAR_ABIERTAS_LIDER
+    ).order_by("-id").first()) if incluir_abiertas else None
     if (incluir_abiertas and separar_equipo_direccion and not errores
             and revision and revision.detalle == huella_abiertas):
         preguntas_abiertas = []
@@ -173,6 +176,20 @@ def datos_resultados(campana, *, separar_equipo_direccion=False, incluir_abierta
                         textos.append(valor)
                 preguntas.append({"texto": texto, "respuestas": sorted(textos, key=str.casefold)})
             abiertas.append({"nombre": nombre, "total": len(respuestas_area), "preguntas": preguntas})
+        if (len(equipo_direccion) >= 4 and revision_lider
+                and revision_lider.detalle == huella_abiertas):
+            preguntas = []
+            for indice, texto in preguntas_abiertas:
+                textos = []
+                for respuesta in equipo_direccion:
+                    valor = respuesta.get(f"q_{indice}", "").strip()
+                    if valor:
+                        valor = EMAIL.sub("[correo omitido]", valor)
+                        valor = TELEFONO.sub("[teléfono omitido]", valor)
+                        textos.append(valor)
+                preguntas.append({"texto": texto, "respuestas": sorted(textos, key=str.casefold)})
+            abiertas.append({"nombre": "Equipo líder · Dirección", "total": len(equipo_direccion),
+                             "preguntas": preguntas})
     return {
         "total": len(participantes),
         "recibidas": sum(p.respondio for p in participantes),

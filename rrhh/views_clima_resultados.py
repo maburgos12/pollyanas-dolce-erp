@@ -106,7 +106,7 @@ def _pdf(campana, datos, comparacion, graficos):
     if datos["equipo_direccion"]:
         contenido.extend([Spacer(1, 12), Paragraph(
             f"Equipo líder: {datos['equipo_direccion']} formularios separados de las áreas. "
-            "Su resultado se presenta sólo por tema, sin respuestas abiertas ni desglose por pregunta.", normal)])
+            "Dirección puede consultar sus conteos por pregunta y, tras revisión, sus comentarios sin nombres.", normal)])
     contenido.append(PageBreak())
     for grafico, anterior in zip(graficos, comparacion["temas"]):
         contenido.extend([Paragraph(escape(grafico["titulo"]), titulo),
@@ -130,9 +130,9 @@ def _pdf(campana, datos, comparacion, graficos):
                          Paragraph(escape(anterior["anterior"]), normal),
                          Spacer(1, 8), Paragraph(f"{campana.fecha_cierre.year} · Toda la campaña: {anterior['actual']} % de acuerdo.", normal),
                          PageBreak()])
-    contenido.extend([Paragraph("Detalle de preguntas · Toda la campaña", titulo),
-                     Paragraph("Las áreas y el equipo líder se presentan por tema para evitar reconstruir "
-                               "respuestas de un grupo pequeño mediante restas.", normal)])
+    contenido.extend([Paragraph("Detalle de preguntas por grupo", titulo),
+                     Paragraph("Se muestran conteos agregados por pregunta, sin vincular respuestas "
+                               "a personas.", normal)])
     for grupo in datos["grupos"]:
         if not grupo["detalle_preguntas"]:
             continue
@@ -153,9 +153,10 @@ def _pdf(campana, datos, comparacion, graficos):
                 contenido.append(KeepTogether([Paragraph(escape(item["texto"]), etiqueta), tabla]))
     if datos["abiertas"]:
         contenido.append(PageBreak())
-        contenido.append(Paragraph("Preguntas abiertas por departamento", titulo))
-        contenido.append(Paragraph("Textos sin atribución individual. Se excluyen los del equipo líder y "
-                                  "los registros disputados. Correos y teléfonos se ocultan.", normal))
+        contenido.append(Paragraph("Preguntas abiertas por grupo", titulo))
+        contenido.append(Paragraph("Textos sin atribución individual, publicados después de una revisión "
+                                  "de privacidad por grupo. Se excluyen registros disputados; "
+                                  "correos y teléfonos se ocultan.", normal))
         for area in datos["abiertas"]:
             contenido.append(CondPageBreak(125))
             contenido.append(Paragraph(f"{escape(area['nombre'])} · {area['total']} formularios", seccion))
