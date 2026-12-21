@@ -1,0 +1,103 @@
+"""Publicación explícita y reporte agregado de clima laboral."""
+
+from datetime import timedelta
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
+from .services_clima_resultados import ACCION_PUBLICAR, datos_resultados
+from .services_clima_verificacion import cifrar_respuesta_ref
+from .views_clima import QUESTIONNAIRE
+
+
+class PublicacionResultadosClimaTests(TestCase):
+    def setUp(self):
+        self.admin = get_user_model().objects.create_superuser("clima_resultados", "admin@example.com", "pass")
+        self.otro = get_user_model().objects.create_user("clima_sin_permiso", password="pass")
+        self.campana = CampanaClima.objects.create(
+            titulo="Diciembre de prueba", fecha_cierre=timezone.localdate() - timedelta(days=1),
+            cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True,
+        )
+        self.url = reverse("rrhh:clima_detalle", args=[self.campana.pk])
+        self.accion = reverse("rrhh:clima_accion", args=[self.campana.pk])
+        self.pdf = reverse("rrhh:clima_resultados_pdf", args=[self.campana.pk])
+        self.preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
+
+    def respuesta(self, indice, *, confirmada=True, completa=True, area="Producción"):
+        empleado = Empleado.objects.create(nombre=f"Persona {indice}")
+        datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
+                 for i, q in enumerate(self.preguntas)}
+        if not completa:
+            datos.pop("q_25")
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=area, respuestas=datos)
+        persona = ParticipanteClima.objects.create(
+            campana=self.campana, empleado=empleado, nombre=empleado.nombre, respondio=True,
+            autoria_confirmada_en=timezone.now() if confirmada else None,
+            respuesta_ref_cifrada=cifrar_respuesta_ref(respuesta.pk),
+        )
+        return persona
+
+    def test_publica_liga_directa_completa_y_pdf_coincide(self):
+        for i in range(5):
+            self.respuesta(i)
+        self.respuesta(5, confirmada=False, area="Ventas")
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(self.url), "Activar resultados")
+        self.assertNotContains(self.client.get(self.url), "Toda la campaña · 6 respuestas")
+        self.assertEqual(self.client.get(self.pdf).status_code, 404)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self.accion, {"accion": "publicar_resultados"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(EventoCampanaClima.objects.filter(campana=self.campana, accion=ACCION_PUBLICAR).count(), 1)
+        self.assertEqual([(grupo["nombre"], grupo["total"]) for grupo in self.client.get(self.url).context["resultados"]],
+                         [("Toda la campaña", 6)])
+        self.assertNotContains(self.client.get(self.url), "Ventas · 1 respuesta")
+        self.assertContains(self.client.get(self.url), "Abrir e imprimir reporte PDF")
+        self.assertEqual(datos_resultados(self.campana)["confirmadas"], 5)
+        self.assertEqual(datos_resultados(self.campana)["validas"], 6)
+        self.assertEqual(datos_resultados(self.campana)["grupos"][0]["secciones"][0]["favorables"], 100)
+        pdf = self.client.get(self.pdf)
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        self.assertIn("inline", pdf["Content-Disposition"])
+        self.client.post(self.accion, {"accion": "publicar_resultados"})
+        self.assertEqual(EventoCampanaClima.objects.filter(campana=self.campana, accion=ACCION_PUBLICAR).count(), 1)
+
+    def test_bloquea_incompletas(self):
+        for i in range(5):
+            self.respuesta(i, completa=i != 0)
+        self.client.force_login(self.admin)
+        self.assertNotContains(self.client.get(self.url), "Activar resultados")
+        self.client.post(self.accion, {"accion": "publicar_resultados"})
+        self.assertFalse(EventoCampanaClima.objects.filter(campana=self.campana, accion=ACCION_PUBLICAR).exists())
+
+    def test_disputa_pendiente_bloquea_publicacion(self):
+        for i in range(5):
+            persona = self.respuesta(i)
+        disputa = persona
+        DisputaAccesoClima.objects.create(participante=disputa)
+        self.client.force_login(self.admin)
+        self.assertNotContains(self.client.get(self.url), "Activar resultados")
+        self.client.post(self.accion, {"accion": "publicar_resultados"})
+        self.assertFalse(EventoCampanaClima.objects.filter(campana=self.campana, accion=ACCION_PUBLICAR).exists())
+
+    def test_sin_permiso_no_activa_ni_descarga(self):
+        for i in range(5):
+            self.respuesta(i)
+        self.client.force_login(self.otro)
+        self.assertEqual(self.client.post(self.accion, {"accion": "publicar_resultados"}).status_code, 403)
+        self.assertEqual(self.client.get(self.pdf).status_code, 403)
+        self.assertFalse(EventoCampanaClima.objects.filter(campana=self.campana, accion=ACCION_PUBLICAR).exists())
+
+    def test_area_pequena_se_fusiona_sin_publicar_su_total_individual(self):
+        for i in range(6):
+            self.respuesta(i, area="Producción")
+        for i in range(6, 12):
+            self.respuesta(i, area="Ventas")
+        self.respuesta(12, area="RRHH")
+        nombres = [grupo["nombre"] for grupo in datos_resultados(self.campana)["grupos"]]
+        self.assertEqual(nombres, ["Toda la campaña", "Producción + RRHH", "Ventas"])
+        self.assertEqual([grupo["total"] for grupo in datos_resultados(self.campana)["grupos"]], [13, 7, 6])

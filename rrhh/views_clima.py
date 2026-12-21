@@ -28,6 +28,7 @@ from core.contactos import normalizar_telefono
 
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import _pausa_vigente
+from .services_clima_resultados import ACCION_PUBLICAR, datos_resultados, publicada
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
                                            _descifrar_respuesta_ref,
                                            enviar_liga_reemitida, participante_del_token, reabrir_disputa, registrar_disputa,
@@ -227,27 +228,13 @@ def detalle_clima(request, pk):
         0 if not persona.respondio else 1 if not persona.autoria_confirmada_en else 2,
         persona.nombre,
     ))
-    respuestas = list(campana.respuestas.filter(excluida_de_resultados=False).values("departamento", "respuestas"))
-    # No publicar un desglose que permita deducir el grupo pequeño por diferencia.
-    areas = {}
-    for respuesta in respuestas:
-        areas.setdefault(respuesta["departamento"] or "Sin departamento", []).append(respuesta["respuestas"])
+    estado_resultados = datos_resultados(campana)
     pausada_verificacion = _pausa_vigente(campana)
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
-    grupos = {"Toda la campaña": [r["respuestas"] for r in respuestas]} if cerrada and len(respuestas) >= 5 and not registros_anteriores else {}
-    if cerrada and not registros_anteriores and areas and all(len(valores) >= 5 for valores in areas.values()):
-        grupos.update(areas)
-    resultados = []
-    for nombre, valores in grupos.items():
-        preguntas = []
-        for indice, pregunta in enumerate(q for s in campana.cuestionario["sections"] for q in s["questions"]):
-            if pregunta["type"] == "choice":
-                preguntas.append({"texto": pregunta["text"], "opciones": [
-                    {"texto": opcion, "total": sum(r.get(f"q_{indice}") == opcion for r in valores),
-                     "porcentaje": round(100 * sum(r.get(f"q_{indice}") == opcion for r in valores) / len(valores))}
-                    for opcion in pregunta["options"]
-                ]})
-        resultados.append({"nombre": nombre, "total": len(valores), "preguntas": preguntas})
+    resultados_publicados = publicada(campana)
+    resultados_listos = bool(cerrada and not pausada_verificacion and estado_resultados["grupos"]
+                             and not estado_resultados["disputas_pendientes"])
+    resultados = estado_resultados["grupos"] if resultados_publicados and resultados_listos else []
     disputas_reabiertas = list(DisputaAccesoClima.objects.filter(
         participante__campana=campana, estado="REABIERTA",
     ).select_related("participante"))
@@ -274,6 +261,9 @@ def detalle_clima(request, pk):
         "pausada_verificacion": pausada_verificacion,
         "verificacion_lista": verificacion_lista(),
         "resultados": resultados,
+        "resultados_publicados": resultados_publicados,
+        "resultados_listos": resultados_listos,
+        "estado_resultados": estado_resultados,
         "cuestionario": campana.cuestionario,
         "activos_omitidos": activos_omitidos,
         "padron_actual": padron_actual,
@@ -318,6 +308,26 @@ def accion_clima(request, pk):
         return redirect(destino)
 
     accion = request.POST.get("accion")
+    if accion == "publicar_resultados":
+        destino = reverse("rrhh:clima_detalle", args=[pk]) + "#resultados"
+        with transaction.atomic():
+            campana = get_object_or_404(CampanaClima.objects.select_for_update(), pk=pk)
+            if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
+                raise PermissionDenied
+            if publicada(campana):
+                return responder("Los resultados ya están publicados.")
+            if campana.fecha_cierre >= timezone.localdate() and campana.recepcion_habilitada:
+                return responder("La campaña aún recibe respuestas; espera al cierre.", error=True)
+            if _pausa_vigente(campana):
+                return responder("La campaña está pausada por verificación.", error=True)
+            datos = datos_resultados(campana)
+            if not datos["grupos"] or datos["disputas_pendientes"]:
+                return responder("Faltan al menos cinco formularios completos y únicos o hay casos por revisar.", error=True)
+            EventoCampanaClima.objects.create(
+                campana=campana, accion=ACCION_PUBLICAR, actor=request.user,
+                detalle=f"Completas_validas={datos['validas']}; sin_confirmacion_autoria={datos['anteriores']}",
+            )
+        return responder("Resultados publicados. El PDF utiliza los mismos formularios completos.")
     if accion == "reenviar_sin_entrega":
         campana = get_object_or_404(CampanaClima, pk=pk)
         if not (request.user.is_superuser or campana.creada_por_id == request.user.pk):
