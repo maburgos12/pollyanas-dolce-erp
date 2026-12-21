@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
-from .services_clima_resultados import ACCION_PUBLICAR, datos_resultados
+from .services_clima_resultados import ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, datos_resultados
 from .services_clima_verificacion import cifrar_respuesta_ref
 from .views_clima import QUESTIONNAIRE
 
@@ -26,9 +26,10 @@ class PublicacionResultadosClimaTests(TestCase):
         self.pdf = reverse("rrhh:clima_resultados_pdf", args=[self.campana.pk])
         self.preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
 
-    def respuesta(self, indice, *, confirmada=True, completa=True, area="Producción"):
+    def respuesta(self, indice, *, confirmada=True, completa=True, area="Producción", lider=False,
+                  comentario="Sin comentarios"):
         empleado = Empleado.objects.create(nombre=f"Persona {indice}")
-        datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
+        datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else comentario
                  for i, q in enumerate(self.preguntas)}
         if not completa:
             datos.pop("q_25")
@@ -37,6 +38,7 @@ class PublicacionResultadosClimaTests(TestCase):
             campana=self.campana, empleado=empleado, nombre=empleado.nombre, respondio=True,
             autoria_confirmada_en=timezone.now() if confirmada else None,
             respuesta_ref_cifrada=cifrar_respuesta_ref(respuesta.pk),
+            es_equipo_direccion=lider,
         )
         return persona
 
@@ -101,3 +103,56 @@ class PublicacionResultadosClimaTests(TestCase):
         nombres = [grupo["nombre"] for grupo in datos_resultados(self.campana)["grupos"]]
         self.assertEqual(nombres, ["Toda la campaña", "Producción + RRHH", "Ventas"])
         self.assertEqual([grupo["total"] for grupo in datos_resultados(self.campana)["grupos"]], [13, 7, 6])
+
+    def test_direccion_separa_equipo_y_no_expone_preguntas_ni_abiertas_del_grupo(self):
+        Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
+                                nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        for i in range(6):
+            self.respuesta(i, area="PRODUCCION", comentario="Comentario producción")
+            self.respuesta(i + 6, area="VENTAS", comentario="Comentario ventas")
+        for i in range(4):
+            self.respuesta(i + 12, area="ADMINISTRACION", lider=True,
+                           comentario="Texto reservado de Dirección")
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin, accion=ACCION_PUBLICAR)
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin,
+                                         accion=ACCION_PUBLICAR_ABIERTAS,
+                                         detalle=datos_resultados(self.campana)["huella_abiertas"])
+        self.client.force_login(self.admin)
+        pagina = self.client.get(self.url)
+        grupos = pagina.context["resultados"]
+        self.assertEqual([(g["nombre"], g["total"]) for g in grupos],
+                         [("Toda la campaña", 16), ("PRODUCCION", 6), ("VENTAS", 6),
+                          ("Equipo líder · Dirección", 4)])
+        self.assertEqual(len(grupos[0]["secciones"][0]["preguntas"]), 4)
+        self.assertTrue(all(not grupo["secciones"][0]["preguntas"] for grupo in grupos[1:]))
+        self.assertEqual([area["nombre"] for area in pagina.context["abiertas_por_area"]],
+                         ["PRODUCCION", "VENTAS"])
+        self.assertNotContains(pagina, "Texto reservado de Dirección")
+        self.assertContains(pagina, "Resultados por área")
+        self.assertContains(pagina, "Comparación con 2025")
+        pdf = self.client.get(self.pdf)
+        self.assertEqual(pdf.status_code, 200)
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+
+    def test_abiertas_requieren_revision_y_acceso_direccion(self):
+        Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
+                                nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        for i in range(5):
+            self.respuesta(i, area="VENTAS", comentario="Correo abc@example.com, teléfono 3333923216")
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin, accion=ACCION_PUBLICAR)
+        self.client.force_login(self.admin)
+        self.assertNotContains(self.client.get(self.url), "[correo omitido]")
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin,
+                                         accion=ACCION_PUBLICAR_ABIERTAS,
+                                         detalle=datos_resultados(self.campana)["huella_abiertas"])
+        pagina = self.client.get(self.url)
+        self.assertContains(pagina, "[correo omitido]")
+        self.assertContains(pagina, "[teléfono omitido]")
+        self.assertNotContains(pagina, "abc@example.com")
+        self.assertNotContains(pagina, "3333923216")
+        otro_admin = get_user_model().objects.create_superuser("rrhh_otro", "otro@example.com", "pass")
+        self.client.force_login(otro_admin)
+        self.assertNotContains(self.client.get(self.url), "[correo omitido]")
+        self.respuesta(6, area="VENTAS", comentario="Nuevo texto sin revisar")
+        self.client.force_login(self.admin)
+        self.assertNotContains(self.client.get(self.url), "Nuevo texto sin revisar")

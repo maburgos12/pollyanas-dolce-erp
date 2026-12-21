@@ -1,6 +1,7 @@
 """Reporte imprimible de resultados publicados de clima laboral."""
 
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from django.contrib.auth.decorators import login_required
@@ -11,15 +12,17 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Flowable, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import CondPageBreak, Flowable, Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from core.access import can_manage_rrhh
 
 from .models import CampanaClima
 from .services_clima_avisos import _pausa_vigente
-from .services_clima_resultados import datos_resultados, publicada
+from .services_clima_resultados import (
+    acceso_direccion, comparacion_2025, datos_resultados, graficos_por_area, publicada,
+)
 
 
 VINO = colors.HexColor("#801a4b")
@@ -27,10 +30,10 @@ GRIS = colors.HexColor("#e9e1e4")
 
 
 class Barra(Flowable):
-    def __init__(self, porcentaje):
+    def __init__(self, porcentaje, width=115):
         super().__init__()
         self.porcentaje = porcentaje
-        self.width = 115
+        self.width = width
         self.height = 10
 
     def draw(self):
@@ -43,67 +46,134 @@ class Barra(Flowable):
 
 def _pie(canvas, document):
     canvas.saveState()
+    ancho, alto = landscape(A4)
+    canvas.setFillColor(colors.HexColor("#fff9f1"))
+    canvas.rect(0, 0, ancho, alto, fill=1, stroke=0)
+    canvas.setFillColor(VINO)
+    canvas.rect(0, alto - 12, ancho, 12, fill=1, stroke=0)
+    canvas.setFillColor(colors.HexColor("#d5a052"))
+    canvas.rect(0, 0, ancho, 7, fill=1, stroke=0)
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(colors.HexColor("#66545a"))
-    canvas.drawString(42, 30, "Pollyana's Dolce · Clima laboral · Resultados agregados")
-    canvas.drawRightString(A4[0] - 42, 30, f"Página {document.page}")
+    canvas.drawString(48, 26, "Pollyana's Dolce · Clima laboral · Resultados agregados")
+    canvas.drawRightString(ancho - 48, 26, f"Página {document.page}")
     canvas.restoreState()
 
 
-def _pdf(campana, datos):
+def _pdf(campana, datos, comparacion, graficos):
     memoria = BytesIO()
-    documento = SimpleDocTemplate(memoria, pagesize=A4, leftMargin=42, rightMargin=42,
-                                  topMargin=48, bottomMargin=48, title=f"Resultados · {campana.titulo}")
+    documento = SimpleDocTemplate(memoria, pagesize=landscape(A4), leftMargin=48, rightMargin=48,
+                                  topMargin=38, bottomMargin=44, title=f"Resultados · {campana.titulo}")
     estilos = getSampleStyleSheet()
-    titulo = ParagraphStyle("TituloClima", parent=estilos["Title"], textColor=VINO, fontSize=20, leading=24,
-                            spaceAfter=14)
-    seccion = ParagraphStyle("SeccionClima", parent=estilos["Heading1"], textColor=VINO, fontSize=13,
-                             leading=17, spaceBefore=18, spaceAfter=8)
-    pregunta = ParagraphStyle("PreguntaClima", parent=estilos["Heading2"], fontSize=10, leading=14,
-                              spaceBefore=10, spaceAfter=5)
-    normal = ParagraphStyle("NormalClima", parent=estilos["BodyText"], fontSize=9, leading=13)
-    etiqueta = ParagraphStyle("EtiquetaClima", parent=normal, fontSize=8, leading=10)
+    titulo = ParagraphStyle("TituloClima", parent=estilos["Title"], textColor=VINO, fontSize=27, leading=32,
+                            alignment=0, spaceAfter=12)
+    seccion = ParagraphStyle("SeccionClima", parent=estilos["Heading1"], textColor=VINO, fontSize=17,
+                             leading=21, spaceBefore=14, spaceAfter=10)
+    pregunta = ParagraphStyle("PreguntaClima", parent=estilos["Heading2"], textColor=colors.HexColor("#704b2c"),
+                              fontSize=11, leading=15, spaceBefore=10, spaceAfter=6)
+    normal = ParagraphStyle("NormalClima", parent=estilos["BodyText"], fontSize=10, leading=15)
+    etiqueta = ParagraphStyle("EtiquetaClima", parent=normal, fontSize=9, leading=12)
     numero = ParagraphStyle("NumeroClima", parent=normal, alignment=TA_CENTER)
-    contenido = [Paragraph("Resultados de clima laboral", titulo),
-                 Paragraph(escape(campana.titulo), seccion),
-                 Paragraph(f"Corte: {timezone.localtime():%d/%m/%Y %H:%M} · "
-                           f"{datos['recibidas']} de {datos['total']} formularios completos recibidos "
+    logo = Path(__file__).parent.parent / "static" / "operacion" / "pollyanas-logo-transparent.png"
+    contenido = [Spacer(1, 30), Image(str(logo), width=245, height=85), Spacer(1, 28),
+                 Paragraph("Clima laboral", titulo),
+                 Paragraph("Resultados · " + escape(campana.titulo), seccion),
+                 Paragraph("Informe de Dirección · corte " + timezone.localtime().strftime("%d/%m/%Y %H:%M")
+                           if datos["equipo_direccion"] else
+                           "Informe interno · corte " + timezone.localtime().strftime("%d/%m/%Y %H:%M"), normal),
+                 Spacer(1, 36),
+                 Paragraph(f"{datos['recibidas']} de {datos['total']} formularios completos recibidos · "
+                           f"{round(100 * datos['recibidas'] / datos['total']) if datos['total'] else 0} % de participación", seccion),
+                 Paragraph("Sólo se incluyen formularios completos, únicos y no disputados.", normal),
+                 PageBreak(),
+                 Paragraph("Panorama de la campaña", titulo),
+                 Paragraph(f"2025: {comparacion['respuestas_2025']} de {comparacion['participantes_2025']} personas "
+                           f"({100 * comparacion['respuestas_2025'] / comparacion['participantes_2025']:.1f} %). "
+                           f"{campana.fecha_cierre.year}: {datos['recibidas']} de {datos['total']} "
                            f"({round(100 * datos['recibidas'] / datos['total']) if datos['total'] else 0} %).", normal),
-                 Spacer(1, 8),
-                 Paragraph(f"Base estadística: {datos['validas']} formularios completos, únicos y no disputados. "
-                           f"{datos['confirmadas']} también tienen confirmación de autoría por WhatsApp; "
-                           f"{datos['anteriores']} se registraron antes de ese control.", normal),
-                 Spacer(1, 7),
-                 Paragraph(f"Registros disputados excluidos: {datos['excluidas']}.", normal),
-                 Spacer(1, 7),
-                 Paragraph("Las respuestas abiertas se reservan para revisión de privacidad. "
-                           "No se imprimen respuestas individuales ni grupos pequeños.", normal)]
+                 Spacer(1, 10),
+                 Paragraph(f"Base estadística {campana.fecha_cierre.year}: {datos['validas']} respuestas completas; "
+                           f"{datos['confirmadas']} con autoría confirmada por WhatsApp y "
+                           f"{datos['anteriores']} anteriores a ese control. "
+                           f"{datos['excluidas']} registros disputados excluidos.", normal),
+                 Spacer(1, 10),
+                 Paragraph("La fuente de 2025 contiene interpretaciones por tema, sin conteos comparables "
+                           f"por pregunta. Por ello, se presenta junto al porcentaje de acuerdo de {campana.fecha_cierre.year} "
+                           "sin calcular una variación entre años.", normal)]
+    contenido.extend([Spacer(1, 8), Paragraph("La composición de las campañas también cambió: "
+                      "el informe de 2025 incluía Logística y la campaña actual no tiene ese grupo "
+                      f"publicable. Los porcentajes de {campana.fecha_cierre.year} describen su propio padrón.", normal)])
+    if datos["equipo_direccion"]:
+        contenido.extend([Spacer(1, 12), Paragraph(
+            f"Equipo líder: {datos['equipo_direccion']} formularios separados de las áreas. "
+            "Su resultado se presenta sólo por tema, sin respuestas abiertas ni desglose por pregunta.", normal)])
+    contenido.append(PageBreak())
+    for grafico, anterior in zip(graficos, comparacion["temas"]):
+        contenido.extend([Paragraph(escape(grafico["titulo"]), titulo),
+                         Paragraph(f"{campana.fecha_cierre.year} · Porcentaje de acuerdo por área", pregunta),
+                         Paragraph("Base: respuestas «De acuerdo» o «Totalmente de acuerdo» "
+                                   "sobre todas las preguntas del tema.", normal), Spacer(1, 12)])
+        filas = []
+        for fila in grafico["filas"]:
+            if fila["porcentaje"] is not None:
+                filas.append([Paragraph(f"{escape(fila['nombre'])} ({fila['total']})", etiqueta),
+                              Barra(fila["porcentaje"], width=365),
+                              Paragraph(f"{fila['porcentaje']} %", numero)])
+        if filas:
+            tabla = Table(filas, colWidths=[195, 385, 65], hAlign="LEFT")
+            tabla.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                       ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, colors.HexColor("#f9f0e8")]),
+                                       ("TOPPADDING", (0, 0), (-1, -1), 11),
+                                       ("BOTTOMPADDING", (0, 0), (-1, -1), 11)]))
+            contenido.append(tabla)
+        contenido.extend([Spacer(1, 18), Paragraph("Lectura del informe 2025", pregunta),
+                         Paragraph(escape(anterior["anterior"]), normal),
+                         Spacer(1, 8), Paragraph(f"{campana.fecha_cierre.year} · Toda la campaña: {anterior['actual']} % de acuerdo.", normal),
+                         PageBreak()])
+    contenido.extend([Paragraph("Detalle de preguntas · Toda la campaña", titulo),
+                     Paragraph("Las áreas y el equipo líder se presentan por tema para evitar reconstruir "
+                               "respuestas de un grupo pequeño mediante restas.", normal)])
     for grupo in datos["grupos"]:
-        contenido.append(Paragraph(f"{escape(grupo['nombre'])} · {grupo['total']} respuestas", seccion))
-        contenido.append(Paragraph("Acuerdo por tema: porcentaje de respuestas «De acuerdo» o "
-                                  "«Totalmente de acuerdo» sobre todas las preguntas del tema.", normal))
-        resumen = Table([[Paragraph(escape(bloque["titulo"]), etiqueta),
-                         Paragraph(f"{bloque['favorables']} %", numero)] for bloque in grupo["secciones"]],
-                        colWidths=[405, 64], hAlign="LEFT")
-        resumen.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8f4f5")),
-                                     ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                                     ("TOPPADDING", (0, 0), (-1, -1), 5)]))
-        contenido.extend([Spacer(1, 6), resumen, Spacer(1, 8)])
+        if not grupo["detalle_preguntas"]:
+            continue
+        contenido.append(Paragraph(escape(grupo["nombre"]) + f" · {grupo['total']} respuestas", seccion))
         for bloque in grupo["secciones"]:
-            contenido.append(Paragraph(escape(bloque["titulo"]), seccion))
+            contenido.append(CondPageBreak(115))
+            contenido.append(Paragraph(escape(bloque["titulo"]), pregunta))
             for item in bloque["preguntas"]:
-                filas = []
-                for opcion in item["opciones"]:
-                    filas.append([Paragraph(escape(opcion["texto"]), etiqueta),
-                                  Paragraph(str(opcion["total"]), numero),
-                                  Paragraph(f"{opcion['porcentaje']} %", numero),
-                                  Barra(opcion["porcentaje"])])
-                tabla = Table(filas, colWidths=[270, 32, 45, 122], hAlign="LEFT")
+                filas = [[Paragraph(escape(opcion["texto"]), etiqueta),
+                          Paragraph(str(opcion["total"]), numero),
+                          Paragraph(f"{opcion['porcentaje']} %", numero),
+                          Barra(opcion["porcentaje"], width=215)] for opcion in item["opciones"]]
+                tabla = Table(filas, colWidths=[330, 45, 55, 235], hAlign="LEFT")
                 tabla.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                                           ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                                           ("TOPPADDING", (0, 0), (-1, -1), 5),
+                                           ("TOPPADDING", (0, 0), (-1, -1), 4),
+                                           ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                                            ("LINEBELOW", (0, -1), (-1, -1), .4, GRIS)]))
-                contenido.append(KeepTogether([Paragraph(escape(item["texto"]), pregunta), tabla]))
+                contenido.append(KeepTogether([Paragraph(escape(item["texto"]), etiqueta), tabla]))
+    if datos["abiertas"]:
+        contenido.append(PageBreak())
+        contenido.append(Paragraph("Preguntas abiertas por departamento", titulo))
+        contenido.append(Paragraph("Textos sin atribución individual. Se excluyen los del equipo líder y "
+                                  "los registros disputados. Correos y teléfonos se ocultan.", normal))
+        for area in datos["abiertas"]:
+            contenido.append(CondPageBreak(125))
+            contenido.append(Paragraph(f"{escape(area['nombre'])} · {area['total']} formularios", seccion))
+            for abierta in area["preguntas"]:
+                contenido.append(CondPageBreak(100))
+                contenido.append(Paragraph(escape(abierta["texto"]), pregunta))
+                filas = [[Paragraph(escape(texto).replace("\n", "<br/>"), etiqueta)]
+                         for texto in abierta["respuestas"]]
+                if filas:
+                    tabla = Table(filas, colWidths=[680], hAlign="LEFT", repeatRows=0)
+                    tabla.setStyle(TableStyle([("ROWBACKGROUNDS", (0, 0), (-1, -1),
+                                                [colors.white, colors.HexColor("#f9f0e8")]),
+                                               ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                                               ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                                               ("TOPPADDING", (0, 0), (-1, -1), 5),
+                                               ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+                    contenido.append(tabla)
+    contenido.extend([Spacer(1, 12), Paragraph("Fuente histórica: " + escape(comparacion["fuente"]), etiqueta)])
     documento.build(contenido, onFirstPage=_pie, onLaterPages=_pie)
     return memoria.getvalue()
 
@@ -117,10 +187,12 @@ def reporte_clima_pdf(request, pk):
     if (not publicada(campana) or _pausa_vigente(campana)
             or campana.recepcion_habilitada and campana.fecha_cierre >= timezone.localdate()):
         raise Http404
-    datos = datos_resultados(campana)
+    direccion = acceso_direccion(request.user)
+    datos = datos_resultados(campana, separar_equipo_direccion=direccion, incluir_abiertas=direccion)
     if not datos["grupos"] or datos["disputas_pendientes"]:
         raise Http404
-    response = HttpResponse(_pdf(campana, datos), content_type="application/pdf")
+    response = HttpResponse(_pdf(campana, datos, comparacion_2025(datos), graficos_por_area(datos)),
+                            content_type="application/pdf")
     response["Content-Disposition"] = 'inline; filename="clima-resultados.pdf"'
     response["X-Content-Type-Options"] = "nosniff"
     return response
