@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
-from .services_clima_resultados import ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, datos_resultados
+from .services_clima_resultados import ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, acceso_direccion, datos_resultados
 from .services_clima_verificacion import cifrar_respuesta_ref
 from .views_clima import QUESTIONNAIRE
 
@@ -133,6 +133,24 @@ class PublicacionResultadosClimaTests(TestCase):
         pdf = self.client.get(self.pdf)
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.content.startswith(b"%PDF"))
+
+    def test_alias_administrativo_de_direccion_y_otros_superusuarios(self):
+        Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
+                                nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        alias = get_user_model().objects.create_superuser("admin@example.com", "admin@example.com", "pass")
+        ajeno = get_user_model().objects.create_superuser("otro@example.com", "otro@example.com", "pass")
+        self.assertTrue(acceso_direccion(alias))
+        self.assertFalse(acceso_direccion(ajeno))
+        for i in range(6):
+            self.respuesta(i, area="PRODUCCION")
+            self.respuesta(i + 6, area="VENTAS")
+        for i in range(4):
+            self.respuesta(i + 12, area="ADMINISTRACION", lider=True)
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin, accion=ACCION_PUBLICAR)
+        self.client.force_login(alias)
+        self.assertContains(self.client.get(self.url), "Equipo líder · Dirección")
+        self.client.force_login(ajeno)
+        self.assertNotContains(self.client.get(self.url), "Equipo líder · Dirección")
 
     def test_abiertas_requieren_revision_y_acceso_direccion(self):
         Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
