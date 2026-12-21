@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 
+from core.access import can_manage_rrhh
+
 from .models import DisputaAccesoClima, Empleado, EventoCampanaClima
 from .services_clima_verificacion import VerificacionClimaError, _descifrar_respuesta_ref
 
@@ -13,6 +15,8 @@ from .services_clima_verificacion import VerificacionClimaError, _descifrar_resp
 ACCION_PUBLICAR = "PUBLICAR_RESULTADOS"
 ACCION_PUBLICAR_ABIERTAS = "PUBLICAR_ABIERTAS"
 ACCION_PUBLICAR_ABIERTAS_LIDER = "PUBLICAR_ABIERTAS_LIDER"
+ACCION_AUTORIZAR_REPORTE_DIRECCION = "AUTORIZAR_REPORTE_DIRECCION"
+ACCION_REVOCAR_REPORTE_DIRECCION = "REVOCAR_REPORTE_DIRECCION"
 MINIMO_GRUPO = 5
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 TELEFONO = re.compile(r"(?<!\d)(?:\+?52[\s-]?)?\d(?:[\s-]?\d){9}(?!\d)")
@@ -45,6 +49,22 @@ def acceso_direccion(usuario):
         nivel_organizacional=Empleado.NIVEL_DIRECCION,
         usuario_erp__email__iexact=usuario.email,
     ).count() == 1
+
+
+def acceso_reporte_direccion(usuario, campana):
+    """Dirección o una cuenta de RR. HH. autorizada para esta campaña concreta."""
+    if acceso_direccion(usuario):
+        return True
+    if not can_manage_rrhh(usuario):
+        return False
+    decision = EventoCampanaClima.objects.filter(
+        campana=campana,
+        participante__empleado__usuario_erp_id=usuario.pk,
+        detalle=f"usuario_id={usuario.pk}",
+        accion__in=(ACCION_AUTORIZAR_REPORTE_DIRECCION, ACCION_REVOCAR_REPORTE_DIRECCION),
+    ).select_related("actor").order_by("-id").first()
+    return bool(decision and decision.accion == ACCION_AUTORIZAR_REPORTE_DIRECCION
+                and acceso_direccion(decision.actor))
 
 
 def comparacion_2025(datos):

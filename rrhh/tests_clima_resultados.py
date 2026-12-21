@@ -7,10 +7,13 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from core.models import UserModuleAccess
+
 from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_resultados import (
-    ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, ACCION_PUBLICAR_ABIERTAS_LIDER,
-    acceso_direccion, datos_resultados,
+    ACCION_AUTORIZAR_REPORTE_DIRECCION, ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS,
+    ACCION_PUBLICAR_ABIERTAS_LIDER, ACCION_REVOCAR_REPORTE_DIRECCION,
+    acceso_direccion, acceso_reporte_direccion, datos_resultados,
 )
 from .services_clima_verificacion import cifrar_respuesta_ref
 from .views_clima import QUESTIONNAIRE
@@ -165,6 +168,57 @@ class PublicacionResultadosClimaTests(TestCase):
         self.assertContains(self.client.get(self.url), "Equipo líder · Dirección")
         self.client.force_login(ajeno)
         self.assertNotContains(self.client.get(self.url), "Equipo líder · Dirección")
+
+    def test_delegacion_a_paula_es_por_cuenta_y_campana_y_se_puede_revocar(self):
+        Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
+                                nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        paula = get_user_model().objects.create_user("paula", password="pass")
+        otro_rrhh = get_user_model().objects.create_user("otro_rrhh", password="pass")
+        for usuario in (paula, otro_rrhh):
+            UserModuleAccess.objects.create(user=usuario, module="rrhh", access="manage")
+        for i in range(6):
+            self.respuesta(i, area="PRODUCCION", comentario="Comentario producción")
+            self.respuesta(i + 6, area="VENTAS", comentario="Comentario ventas")
+        lideres = [self.respuesta(i + 12, area="RRHH", lider=True,
+                                 comentario="Texto del equipo líder") for i in range(4)]
+        lideres[0].empleado.usuario_erp = paula
+        lideres[0].empleado.save(update_fields=["usuario_erp"])
+        huella = datos_resultados(self.campana)["huella_abiertas"]
+        for accion in (ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, ACCION_PUBLICAR_ABIERTAS_LIDER):
+            EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin, accion=accion,
+                                             detalle=huella if accion != ACCION_PUBLICAR else "")
+        self.client.force_login(paula)
+        self.assertFalse(acceso_reporte_direccion(paula, self.campana))
+        self.assertNotContains(self.client.get(self.url), "Texto del equipo líder")
+        EventoCampanaClima.objects.create(campana=self.campana, participante=lideres[0], actor=paula,
+                                         accion=ACCION_AUTORIZAR_REPORTE_DIRECCION,
+                                         detalle=f"usuario_id={paula.pk}")
+        self.assertFalse(acceso_reporte_direccion(paula, self.campana))
+        EventoCampanaClima.objects.create(campana=self.campana, participante=lideres[0], actor=self.admin,
+                                         accion=ACCION_AUTORIZAR_REPORTE_DIRECCION,
+                                         detalle=f"usuario_id={paula.pk}")
+        self.assertTrue(acceso_reporte_direccion(paula, self.campana))
+        pagina = self.client.get(self.url)
+        self.assertEqual([grupo["nombre"] for grupo in pagina.context["resultados"]],
+                         ["Toda la campaña", "PRODUCCION", "VENTAS", "Equipo líder · Dirección"])
+        self.assertEqual([grupo["nombre"] for grupo in pagina.context["abiertas_por_area"]],
+                         ["PRODUCCION", "VENTAS", "Equipo líder · Dirección"])
+        self.assertContains(pagina, "Texto del equipo líder")
+        self.assertContains(pagina, "Acceso al reporte completo autorizado")
+        self.assertEqual(self.client.get(self.pdf).status_code, 200)
+        otra_campana = CampanaClima.objects.create(
+            titulo="Otra campaña", fecha_cierre=timezone.localdate() - timedelta(days=1),
+            cuestionario=QUESTIONNAIRE, creada_por=self.admin,
+        )
+        self.assertFalse(acceso_reporte_direccion(paula, otra_campana))
+        self.client.force_login(otro_rrhh)
+        self.assertNotContains(self.client.get(self.url), "Texto del equipo líder")
+        EventoCampanaClima.objects.create(campana=self.campana, participante=lideres[0], actor=self.admin,
+                                         accion=ACCION_REVOCAR_REPORTE_DIRECCION,
+                                         detalle=f"usuario_id={paula.pk}")
+        self.assertFalse(acceso_reporte_direccion(paula, self.campana))
+        self.client.force_login(paula)
+        self.assertNotContains(self.client.get(self.url), "Texto del equipo líder")
 
     def test_abiertas_requieren_revision_y_acceso_direccion(self):
         Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
