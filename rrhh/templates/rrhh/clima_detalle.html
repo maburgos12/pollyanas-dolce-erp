@@ -10,7 +10,7 @@
   <section class="clima-section" id="seguimiento-clima" aria-labelledby="seguimiento-titulo">
     <h2 id="seguimiento-titulo">Seguimiento de respuestas</h2>
     <p class="clima-followup-summary"><strong>{{ pendientes_respuesta }} sin formulario</strong> · {{ respondieron }} {% if respondieron == 1 %}recibido{% else %}recibidos{% endif %} · {{ autorias_confirmadas }} con autoría confirmada, de {{ participantes|length }} accesos.</p>
-    {% if registros_anteriores %}<p class="clima-followup-warning"><strong>{{ registros_anteriores }} {% if registros_anteriores == 1 %}formulario requiere{% else %}formularios requieren{% endif %} confirmar autoría.</strong> Se registraron antes del control actual. Cada persona puede verificar su WhatsApp y confirmar si lo envió o reportar que no fue ella.</p>{% endif %}
+    {% if registros_anteriores %}<p class="clima-followup-warning"><strong>{{ registros_anteriores }} {% if registros_anteriores == 1 %}formulario se registró{% else %}formularios se registraron{% endif %} antes del control de autoría.</strong> Pueden formar parte de estadísticas agregadas si están completos, tienen referencia única y no están disputados. Cada persona puede confirmar si lo envió o reportar que no fue ella.</p>{% endif %}
     <p>La lista muestra el seguimiento de cada acceso, sin respuestas individuales. Una consulta de liga puede ser una vista previa; «verificó WhatsApp» confirma el uso del código. Si alguien no envió el formulario que figura en su liga, debe reportarlo para reabrir su acceso.</p>
     <div class="table-responsive clima-followup-scroll" tabindex="0" role="region" aria-label="Lista de personas y estado de respuesta">
       <table class="clima-followup-table">
@@ -107,9 +107,21 @@
     <div class="clima-progress-heading"><p><strong>{{ respondieron }} de {{ participantes|length }}</strong> formularios completos recibidos</p><span>{{ porcentaje_avance }} %</span></div>
     <progress class="clima-progress" value="{{ respondieron }}" max="{{ participantes|length|default:1 }}" aria-label="{{ respondieron }} de {{ participantes|length }} encuestas completas"></progress>
     <p class="clima-progress-note">El avance se actualiza al recargar la página. Solo se cuentan encuestas enviadas completas.</p>
-    {% if resultados %}{% for grupo in resultados %}<details class="clima-questions"><summary>{{ grupo.nombre }} · {{ grupo.total }} respuestas</summary>
-      <ol>{% for pregunta in grupo.preguntas %}<li>{{ pregunta.texto }}<ul>{% for opcion in pregunta.opciones %}<li>{{ opcion.texto }}: {{ opcion.total }} ({{ opcion.porcentaje }} %) <progress value="{{ opcion.porcentaje }}" max="100" aria-label="{{ opcion.texto }}: {{ opcion.porcentaje }} por ciento"></progress></li>{% endfor %}</ul></li>{% endfor %}</ol>
-    </details>{% endfor %}{% else %}<p>Las gráficas se mostrarán al cerrar la campaña, reunir al menos cinco encuestas completas y resolver las autorías pendientes. Así se evitan resultados atribuidos por error y se protege la identidad.</p>{% endif %}
+    <div class="clima-results-control">
+      <div><strong>{% if resultados_publicados %}Resultados publicados{% elif resultados_listos %}Resultados listos para publicar{% else %}Resultados aún no disponibles{% endif %}</strong>
+        <p>{{ estado_resultados.validas }} formularios completos y únicos para estadísticas. {{ estado_resultados.confirmadas }} también tienen confirmación de autoría por WhatsApp; {{ estado_resultados.anteriores }} son registros anteriores a ese control.</p></div>
+      {% if resultados_publicados and resultados_listos %}<a class="btn btn-primary" href="{% url 'rrhh:clima_resultados_pdf' campana.pk %}" target="_blank" rel="noopener">Abrir e imprimir reporte PDF</a>
+      {% elif resultados_listos and puede_decidir %}<form method="post" action="{% url 'rrhh:clima_accion' campana.pk %}#resultados" data-async-action data-confirm-message="¿Publicar los resultados agregados de los formularios completos y únicos? Los registros disputados no se incluirán.">{% csrf_token %}<input type="hidden" name="accion" value="publicar_resultados"><button class="btn btn-primary" type="submit" data-pending-label="Publicando…">Activar resultados</button></form>{% endif %}
+    </div>
+    {% if resultados %}
+      <p class="clima-progress-note">El reporte usa los mismos formularios completos. Las respuestas abiertas requieren revisión de privacidad; las áreas pequeñas se agrupan para proteger la identidad.</p>
+      {% for grupo in resultados %}<div class="clima-results-group"><h3>{{ grupo.nombre }} <small>{{ grupo.total }} respuestas</small></h3>
+        <p>Acuerdo por tema: {% for seccion in grupo.secciones %}<span class="clima-theme-score">{{ seccion.titulo }} <strong>{{ seccion.favorables }} %</strong></span>{% endfor %}</p>
+        {% for seccion in grupo.secciones %}<details class="clima-questions" {% if forloop.first and forloop.parentloop.first %}open{% endif %}><summary>{{ seccion.titulo }}</summary>
+          <ol>{% for pregunta in seccion.preguntas %}<li><strong>{{ pregunta.texto }}</strong><ul class="clima-results-options">{% for opcion in pregunta.opciones %}<li><span>{{ opcion.texto }}</span><strong>{{ opcion.total }} · {{ opcion.porcentaje }} %</strong><progress value="{{ opcion.total }}" max="{{ grupo.total }}" aria-label="{{ opcion.texto }}: {{ opcion.total }} de {{ grupo.total }}"></progress></li>{% endfor %}</ul></li>{% endfor %}</ol>
+        </details>{% endfor %}
+      </div>{% endfor %}
+    {% elif not resultados_listos %}<p>Para activar resultados se requiere cerrar la recepción, contar con al menos cinco formularios completos y únicos y no tener disputas pendientes.{% if estado_resultados.errores %} Hay {{ estado_resultados.errores }} referencia(s) de respuesta que requieren revisión técnica.{% endif %}</p>{% endif %}
   </section>
   <section class="clima-section" aria-labelledby="preguntas"><h2 id="preguntas">Preguntas guardadas</h2>
     {% for seccion in cuestionario.sections %}<details class="clima-questions"><summary>{{ seccion.title }} · {{ seccion.questions|length }} preguntas</summary><ol>{% for pregunta in seccion.questions %}<li>{{ pregunta.text }} <span>{% if pregunta.type == 'text' %}Respuesta abierta{% else %}Opciones: {{ pregunta.options|join:" · " }}{% endif %}</span></li>{% endfor %}</ol></details>{% endfor %}

@@ -167,7 +167,7 @@ class PreparacionClimaTests(TestCase):
         RespuestaClima.objects.create(campana=campana, departamento="PRODUCCION", respuestas={"q_0": "De acuerdo"})
         self.client.force_login(self.admin)
         response = self.client.get(reverse("rrhh:clima_detalle", args=[campana.pk]))
-        self.assertContains(response, "al menos cinco encuestas completas")
+        self.assertContains(response, "al menos cinco formularios completos y únicos")
         self.assertNotContains(response, "De acuerdo: 1")
 
     def test_resultados_muestran_avance_de_encuestas_completas_sin_revelar_respuestas(self):
@@ -195,17 +195,34 @@ class PreparacionClimaTests(TestCase):
             titulo="Prueba", fecha_cierre=timezone.localdate() + timedelta(days=14),
             cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True,
         )
-        for area in ["Producción"] * 5 + ["Ventas"]:
-            RespuestaClima.objects.create(campana=campana, departamento=area, respuestas={"q_0": "De acuerdo"})
+        from .services_clima_verificacion import cifrar_respuesta_ref
+        preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
+        datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
+                 for i, q in enumerate(preguntas)}
+        for indice, area in enumerate(["Producción"] * 5 + ["Ventas"]):
+            empleado = Empleado.objects.create(nombre=f"Persona {indice}")
+            respuesta = RespuestaClima.objects.create(campana=campana, departamento=area, respuestas=datos)
+            ParticipanteClima.objects.create(campana=campana, empleado=empleado, nombre=empleado.nombre,
+                                            respondio=True, autoria_confirmada_en=timezone.now(),
+                                            respuesta_ref_cifrada=cifrar_respuesta_ref(respuesta.pk))
         self.client.force_login(self.admin)
         url = reverse("rrhh:clima_detalle", args=[campana.pk])
         self.assertNotContains(self.client.get(url), "Toda la campaña · 6 respuestas")
         campana.recepcion_habilitada = False
         campana.save(update_fields=["recepcion_habilitada"])
+        self.assertContains(self.client.get(url), "Activar resultados")
+        self.assertNotContains(self.client.get(url), "Toda la campaña · 6 respuestas")
+        self.assertEqual(self.client.get(reverse("rrhh:clima_resultados_pdf", args=[campana.pk])).status_code, 404)
+        self.client.post(reverse("rrhh:clima_accion", args=[campana.pk]), {"accion": "publicar_resultados"})
         response = self.client.get(url)
-        self.assertContains(response, "Toda la campaña · 6 respuestas")
+        self.assertEqual([(grupo["nombre"], grupo["total"]) for grupo in response.context["resultados"]],
+                         [("Toda la campaña", 6)])
         self.assertNotContains(response, "Producción · 5 respuestas")
         self.assertNotContains(response, "Ventas · 1 respuesta")
+        pdf = self.client.get(reverse("rrhh:clima_resultados_pdf", args=[campana.pk]))
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
 
     def test_cobertura_actual_detecta_contactos_compartidos_sin_mostrarlos(self):
         self.active.email = "Compartido@Example.com"
@@ -512,7 +529,7 @@ class ControlCampanaClimaTests(TestCase):
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(response, "1 sin formulario")
         self.assertContains(response, "1 recibido · 0 con autoría confirmada, de 2 accesos")
-        self.assertContains(response, "1 formulario requiere confirmar autoría")
+        self.assertContains(response, "1 formulario se registró antes del control de autoría")
         self.assertNotContains(response, "Dato privado de Paula")
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertLess(tabla.index("ANA PENDIENTE"), tabla.index("LUGO ESPINOZA PAULA"))

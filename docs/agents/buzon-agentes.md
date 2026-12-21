@@ -61,6 +61,15 @@ Cada entrada lleva:
 
 ## Entradas
 
+### 2026-12-21 11:55 — Publicación de resultados de clima (America/Mazatlan)
+
+- **Quién**: Codex, tarea `clima-resultados-20261221`, rama `codex/clima-publicar-resultados`.
+- **Archivos reclamados**: `rrhh/views_clima.py`, `rrhh/urls.py`, `rrhh/templates/rrhh/clima_detalle.html`, `static/css/clima.css`, `rrhh/services_clima_resultados.py`, `rrhh/tests_clima_resultados.py`.
+- **Qué entregó**: botón explícito, agregados por tema y áreas seguras, PDF imprimible; 44 pruebas locales del módulo y flujo sintético en navegador validados. PR/CI/despliegue pendientes al registrar esta entrada.
+- **Qué espera del otro**: nada. El lote histórico sin autoría confirmada no se incorporará por inferencia.
+- **Orden de publicación**: después del CI y deploy del mismo cambio; no depende de otra rama identificada.
+
+
 ### 2026-12-07 21:30 — Compuerta de pendientes del reparto histórico
 
 - **Quién**: Claude Code (rama `codex/reportes-reparto-pendiente-parcial`) y el hilo
