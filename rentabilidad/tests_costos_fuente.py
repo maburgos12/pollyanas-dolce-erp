@@ -13,6 +13,84 @@ from .services_costos import _costos_reventa_para_periodo, asignar_costos_filas
 from .services_resultado import leer_resultado_mensual
 
 
+class IdentidadRoscaEnero2026Tests(TestCase):
+    def setUp(self):
+        self.periodo = date(2026, 1, 1)
+        nombre = "Rosca de Dulce de Leche"
+        self.nativo = PointProduct.objects.create(external_id="334", sku="0621", name=nombre)
+        self.oficial = PointProduct.objects.create(external_id="official:0621", sku="0621", name=nombre)
+        self.receta = Receta.objects.create(nombre=nombre, codigo_point="0621", hash_contenido="rosca_26")
+        self.incorrecta = Receta.objects.create(nombre="Mermelada de Arandano", codigo_point="01MDA",
+                                               hash_contenido="mermelada_26")
+        self.costo = Decimal("142.852693")
+        self.historico = RecetaCostoHistoricoMensual.objects.create(
+            receta=self.receta, periodo=self.periodo, coverage_pct=100,
+            costo_total=self.costo, costo_por_unidad_rendimiento=self.costo,
+            metadata={
+                "source": "POINT_SOLD_UNIT_VALUATION_ROSCA_2026_01",
+                "historical_product_external_id": "official:0621",
+                "point_product_external_id": "334",
+                "source_rows": [2003, 2030],
+                "stock_history_sha256": "a" * 64,
+                "incorrect_recipe_id": self.incorrecta.pk,
+            },
+        )
+
+    def fila(self, periodo=None, **cambios):
+        fila = {"product_id": self.oficial.pk, "product__sku": self.oficial.sku,
+                "product__name": self.oficial.name, "receta_id": self.incorrecta.pk}
+        fila.update(cambios)
+        periodo = periodo or self.periodo
+        asignar_costos_filas([fila], periodo, periodo.replace(day=28),
+                             aplicar_componentes_incrementales=True)
+        return fila
+
+    def test_usa_costo_fabricado_del_periodo_sin_modificar_venta(self):
+        sucursal = Sucursal.objects.create(codigo="ROSCA26", nombre="Rosca")
+        branch = PointBranch.objects.create(external_id="ROSCA26", name="Rosca", erp_branch=sucursal)
+        venta = PointDailySale.objects.create(
+            branch=branch, product=self.oficial, receta=self.incorrecta,
+            sale_date=date(2026, 1, 5), quantity=2, gross_amount=600, net_amount=600,
+        )
+
+        fila = self.fila()
+        self.assertTrue(fila["recipe_identity_corrected"])
+        self.assertEqual(fila["cost_evidence"]["cost"], self.costo)
+        self.assertFalse(fila["cost_is_resale"])
+        resultado = leer_resultado_mensual(self.periodo)["sucursales"][sucursal.pk]
+        self.assertEqual(resultado["costo_materia_prima"], 2 * self.costo)
+        self.assertEqual(resultado["costo_reventa"], 0)
+        venta.refresh_from_db()
+        self.assertEqual((venta.receta_id, venta.quantity, venta.net_amount),
+                         (self.incorrecta.pk, 2, 600))
+
+    def test_contextos_distintos_preservan_la_receta_original(self):
+        for cambios in [
+            {"product_id": self.nativo.pk},
+            {"product__name": "Otro producto con el mismo SKU"},
+            {"periodo": date(2026, 10, 1)},
+        ]:
+            with self.subTest(cambios=cambios):
+                self.assertEqual(self.fila(**cambios)["receta_id"], self.incorrecta.pk)
+        self.assertEqual(self.fila(receta_id=self.receta.pk)["receta_id"], self.receta.pk)
+
+    def test_fuente_sin_recibo_o_con_dos_recetas_no_reasigna(self):
+        meta = self.historico.metadata.copy()
+        self.historico.metadata.pop("stock_history_sha256")
+        self.historico.save(update_fields=["metadata"])
+        self.assertEqual(self.fila()["receta_id"], self.incorrecta.pk)
+
+        self.historico.metadata = meta
+        self.historico.save(update_fields=["metadata"])
+        duplicada = Receta.objects.create(nombre=self.receta.nombre, codigo_point="0621",
+                                         hash_contenido="rosca_26_duplicada")
+        RecetaCostoHistoricoMensual.objects.create(
+            receta=duplicada, periodo=self.periodo, coverage_pct=100,
+            costo_total=self.costo, costo_por_unidad_rendimiento=self.costo, metadata=meta,
+        )
+        self.assertEqual(self.fila()["receta_id"], self.incorrecta.pk)
+
+
 class IdentidadDocumentalCosto2025Tests(TestCase):
     def setUp(self):
         self.periodo = date(2025, 1, 1)
