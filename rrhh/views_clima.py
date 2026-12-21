@@ -29,7 +29,7 @@ from core.contactos import normalizar_telefono
 from .models import AvisoClima, CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
 from .services_clima_avisos import _pausa_vigente
 from .services_clima_resultados import (
-    ACCION_PUBLICAR, acceso_direccion, comparacion_2025, datos_resultados,
+    ACCION_PUBLICAR, acceso_reporte_direccion, comparacion_2025, datos_resultados,
     graficos_por_area, publicada,
 )
 from .services_clima_verificacion import (VerificacionClimaError, acceso_verificado, cifrar_respuesta_ref,
@@ -236,7 +236,7 @@ def detalle_clima(request, pk):
         0 if not persona.respondio else 1 if not persona.autoria_confirmada_en else 2,
         persona.nombre,
     ))
-    vista_direccion = acceso_direccion(request.user)
+    vista_direccion = acceso_reporte_direccion(request.user, campana)
     estado_resultados = datos_resultados(campana, separar_equipo_direccion=vista_direccion,
                                         incluir_abiertas=vista_direccion)
     pausada_verificacion = _pausa_vigente(campana)
@@ -299,7 +299,7 @@ def detalle_clima(request, pk):
         "sin_intento": sin_intento,
         "envios_habilitados": _habilitado(),
         "puede_decidir": request.user.is_superuser or campana.creada_por_id == request.user.pk,
-        "eventos": campana.eventos.select_related("actor")[:12],
+        "eventos": campana.eventos.select_related("actor", "participante")[:12],
     })
 
 

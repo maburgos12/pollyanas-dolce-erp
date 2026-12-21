@@ -21,7 +21,7 @@ from core.access import can_manage_rrhh
 from .models import CampanaClima
 from .services_clima_avisos import _pausa_vigente
 from .services_clima_resultados import (
-    acceso_direccion, comparacion_2025, datos_resultados, graficos_por_area, publicada,
+    acceso_reporte_direccion, comparacion_2025, datos_resultados, graficos_por_area, publicada,
 )
 
 
@@ -188,7 +188,7 @@ def reporte_clima_pdf(request, pk):
     if (not publicada(campana) or _pausa_vigente(campana)
             or campana.recepcion_habilitada and campana.fecha_cierre >= timezone.localdate()):
         raise Http404
-    direccion = acceso_direccion(request.user)
+    direccion = acceso_reporte_direccion(request.user, campana)
     datos = datos_resultados(campana, separar_equipo_direccion=direccion, incluir_abiertas=direccion)
     if not datos["grupos"] or datos["disputas_pendientes"]:
         raise Http404
