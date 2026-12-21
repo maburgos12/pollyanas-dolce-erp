@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.conf import settings
@@ -1804,6 +1804,39 @@ class ForecastCalibrationProfile(models.Model):
         branch_label = self.sucursal.codigo if self.sucursal_id else "GLOBAL"
         family_label = self.familia or "SIN_FAMILIA"
         return f"{self.reference_date} · {branch_label} · {family_label}"
+
+
+class WeeklySalesForecastSnapshot(models.Model):
+    """Immutable forecast captured for a Monday-to-Sunday sales week."""
+
+    week_start = models.DateField(unique=True)
+    week_end = models.DateField()
+    generated_at = models.DateTimeField(default=timezone.now, db_index=True)
+    source_cutoff_date = models.DateField(null=True, blank=True)
+    forecast_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    forecast_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    high_scenario_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    high_scenario_quantity = models.DecimalField(max_digits=18, decimal_places=3, default=0)
+    forecast_source = models.CharField(max_length=80, blank=True, default="")
+    amount_basis = models.CharField(max_length=20, default="venta_total")
+    baseline_label = models.CharField(max_length=80, blank=True, default="")
+    forecast_products = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ["-week_start"]
+        verbose_name = "Snapshot de pronóstico semanal de ventas"
+        verbose_name_plural = "Snapshots de pronóstico semanal de ventas"
+        indexes = [models.Index(fields=["week_end", "week_start"], name="rwf_week_end_start_idx")]
+
+    def save(self, *args, **kwargs):
+        if self.pk and not self._state.adding:
+            raise ValueError("Los snapshots semanales de pronóstico son inmutables.")
+        if self.week_end != self.week_start + timedelta(days=6):
+            raise ValueError("El snapshot debe cubrir de lunes a domingo.")
+        return super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.week_start}–{self.week_end} · ${self.forecast_amount} · {self.forecast_quantity} piezas"
 
 
 class AnalyticRefreshWindow(models.Model):
