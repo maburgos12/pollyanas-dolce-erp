@@ -170,8 +170,8 @@ def _pdf(campana, datos, comparacion, graficos):
                                                 [colors.white, colors.HexColor("#f9f0e8")]),
                                                ("LEFTPADDING", (0, 0), (-1, -1), 10),
                                                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                                               ("TOPPADDING", (0, 0), (-1, -1), 5),
-                                               ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+                                               ("TOPPADDING", (0, 0), (-1, -1), 3),
+                                               ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
                     contenido.append(tabla)
     contenido.extend([Spacer(1, 12), Paragraph("Fuente histórica: " + escape(comparacion["fuente"]), etiqueta)])
     documento.build(contenido, onFirstPage=_pie, onLaterPages=_pie)
