@@ -8,7 +8,10 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import CampanaClima, DisputaAccesoClima, Empleado, EventoCampanaClima, ParticipanteClima, RespuestaClima
-from .services_clima_resultados import ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, acceso_direccion, datos_resultados
+from .services_clima_resultados import (
+    ACCION_PUBLICAR, ACCION_PUBLICAR_ABIERTAS, ACCION_PUBLICAR_ABIERTAS_LIDER,
+    acceso_direccion, datos_resultados,
+)
 from .services_clima_verificacion import cifrar_respuesta_ref
 from .views_clima import QUESTIONNAIRE
 
@@ -104,7 +107,7 @@ class PublicacionResultadosClimaTests(TestCase):
         self.assertEqual(nombres, ["Toda la campaña", "Producción + RRHH", "Ventas"])
         self.assertEqual([grupo["total"] for grupo in datos_resultados(self.campana)["grupos"]], [13, 7, 6])
 
-    def test_direccion_separa_equipo_y_no_expone_preguntas_ni_abiertas_del_grupo(self):
+    def test_direccion_muestra_preguntas_y_publica_abiertas_lider_tras_revision_separada(self):
         Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
                                 nivel_organizacional=Empleado.NIVEL_DIRECCION)
         for i in range(6):
@@ -124,15 +127,26 @@ class PublicacionResultadosClimaTests(TestCase):
                          [("Toda la campaña", 16), ("PRODUCCION", 6), ("VENTAS", 6),
                           ("Equipo líder · Dirección", 4)])
         self.assertEqual(len(grupos[0]["secciones"][0]["preguntas"]), 4)
-        self.assertTrue(all(not grupo["secciones"][0]["preguntas"] for grupo in grupos[1:]))
+        self.assertTrue(all(grupo["secciones"][0]["preguntas"] for grupo in grupos[1:]))
         self.assertEqual([area["nombre"] for area in pagina.context["abiertas_por_area"]],
                          ["PRODUCCION", "VENTAS"])
         self.assertNotContains(pagina, "Texto reservado de Dirección")
+        self.assertContains(pagina, "Equipo líder · Dirección")
+        EventoCampanaClima.objects.create(campana=self.campana, actor=self.admin,
+                                         accion=ACCION_PUBLICAR_ABIERTAS_LIDER,
+                                         detalle=datos_resultados(self.campana)["huella_abiertas"])
+        pagina = self.client.get(self.url)
+        self.assertEqual([area["nombre"] for area in pagina.context["abiertas_por_area"]],
+                         ["PRODUCCION", "VENTAS", "Equipo líder · Dirección"])
+        self.assertContains(pagina, "Texto reservado de Dirección")
         self.assertContains(pagina, "Resultados por área")
         self.assertContains(pagina, "Comparación con 2025")
         pdf = self.client.get(self.pdf)
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.content.startswith(b"%PDF"))
+        otro_admin = get_user_model().objects.create_superuser("rrhh_ajeno", "ajeno@example.com", "pass")
+        self.client.force_login(otro_admin)
+        self.assertNotContains(self.client.get(self.url), "Texto reservado de Dirección")
 
     def test_alias_administrativo_de_direccion_y_otros_superusuarios(self):
         Empleado.objects.create(nombre="Dirección", usuario_erp=self.admin,
