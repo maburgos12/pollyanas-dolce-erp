@@ -196,7 +196,7 @@
         <h2 class="home-exec-title" id="weekly-forecast-heading">Semana en curso · {{ weekly.week_label }}</h2>
         <p class="home-exec-copy">
           Pronóstico guardado el {{ weekly.generated_at|date:"d M H:i" }}.
-          {% if weekly.actual_available and weekly.cutoff_date %}Venta real cerrada al {{ weekly.cutoff_date|date:"d M" }}.{% else %}Aún no hay un corte completo de ventas para esta semana.{% endif %}
+          {% if weekly.actual_available and weekly.cutoff_date %}Venta real acumulada hasta el {{ weekly.cutoff_date|date:"d M" }}.{% elif weekly.cutoff_date %}El último corte disponible es el {{ weekly.cutoff_date|date:"d M" }} y todavía no incluye esta semana.{% else %}No hay un corte de ventas disponible para comparar esta semana.{% endif %}
         </p>
       <p class="home-exec-subtle">Los importes se comparan como {{ weekly.amount_basis_label }}.</p>
       </div>
@@ -209,12 +209,12 @@
         <strong>${{ weekly.forecast_amount|floatformat:2|intcomma }}</strong>
       </div>
       <div class="home-exec-mini">
-        <span class="home-exec-subtle">Venta real al corte</span>
-        <strong>{% if weekly.actual_available %}${{ weekly.actual_amount|floatformat:2|intcomma }}{% else %}N/D{% endif %}</strong>
+        <span class="home-exec-subtle">Venta real acumulada</span>
+        <strong>{% if weekly.actual_available %}${{ weekly.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</strong>
       </div>
       <div class="home-exec-mini">
         <span class="home-exec-subtle">Avance en pesos</span>
-        <strong>{% if weekly.progress_amount_pct is not None %}{{ weekly.progress_amount_pct|floatformat:1 }}%{% else %}N/D{% endif %}</strong>
+        <strong>{% if weekly.progress_amount_pct is not None %}{{ weekly.progress_amount_pct|floatformat:1 }}%{% else %}Pendiente{% endif %}</strong>
       </div>
     </div>
     <div class="home-exec-mini-grid mt-2">
@@ -223,12 +223,12 @@
         <strong>{{ weekly.forecast_quantity|floatformat:0|intcomma }}</strong>
       </div>
       <div class="home-exec-mini">
-        <span class="home-exec-subtle">Piezas reales al corte</span>
-        <strong>{% if weekly.actual_available %}{{ weekly.actual_quantity|floatformat:0|intcomma }}{% else %}N/D{% endif %}</strong>
+        <span class="home-exec-subtle">Piezas reales acumuladas</span>
+        <strong>{% if weekly.actual_available %}{{ weekly.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</strong>
       </div>
       <div class="home-exec-mini">
         <span class="home-exec-subtle">Avance en piezas</span>
-        <strong>{% if weekly.progress_quantity_pct is not None %}{{ weekly.progress_quantity_pct|floatformat:1 }}%{% else %}N/D{% endif %}</strong>
+        <strong>{% if weekly.progress_quantity_pct is not None %}{{ weekly.progress_quantity_pct|floatformat:1 }}%{% else %}Pendiente{% endif %}</strong>
       </div>
     </div>
 
@@ -238,8 +238,8 @@
     </div>
     {% if weekly.closed_week_count %}
       <p class="home-exec-note">
-        Acierto en pesos: {% if weekly.accuracy_amount_pct is not None %}{{ weekly.accuracy_amount_pct|floatformat:1 }}%{% else %}N/D{% endif %}
-        · Acierto en piezas: {% if weekly.accuracy_quantity_pct is not None %}{{ weekly.accuracy_quantity_pct|floatformat:1 }}%{% else %}N/D{% endif %}.
+        Acierto en pesos: {% if weekly.accuracy_amount_pct is not None %}{{ weekly.accuracy_amount_pct|floatformat:1 }}%{% else %}No evaluable{% endif %}
+        · Acierto en piezas: {% if weekly.accuracy_quantity_pct is not None %}{{ weekly.accuracy_quantity_pct|floatformat:1 }}%{% else %}No evaluable{% endif %}.
         Se calcula con la desviación absoluta acumulada de las semanas con pronóstico guardado.
       </p>
       <div class="table-responsive">
@@ -255,11 +255,11 @@
             <tr>
               <th scope="row">{{ row.week_label }}</th>
               <td class="text-end">${{ row.forecast_amount|floatformat:2|intcomma }}</td>
-              <td class="text-end">{% if row.actual_available %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}N/D{% endif %}</td>
-              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}N/D{% endif %}</td>
+              <td class="text-end">{% if row.actual_available %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
+              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
               <td class="text-end">{{ row.forecast_quantity|floatformat:0|intcomma }}</td>
-              <td class="text-end">{% if row.actual_available %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}N/D{% endif %}</td>
-              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}N/D{% endif %}</td>
+              <td class="text-end">{% if row.actual_available %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
+              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -290,12 +290,15 @@
       </details>
       {% endif %}
     {% else %}
-      <p class="home-exec-note">La precisión aparecerá al cerrar una semana que tenga un pronóstico original guardado.</p>
+      <p class="home-exec-note">Sin precisión histórica todavía: no hay semanas cerradas con un pronóstico original guardado. Esta métrica se calculará al cerrar una semana pronosticada aquí.</p>
     {% endif %}
 
     {% if weekly.current_product_rows %}
     <details class="mt-3">
       <summary>Ver avance por producto de esta semana</summary>
+      <p class="home-exec-note mt-2">
+        {% if weekly.actual_available and weekly.cutoff_date %}La venta real por producto está acumulada hasta el {{ weekly.cutoff_date|date:"d M" }}.{% elif weekly.cutoff_date %}Las ventas reales por producto todavía no están disponibles: el último corte llega al {{ weekly.cutoff_date|date:"d M" }} y no abarca esta semana.{% else %}Las ventas reales por producto aparecerán cuando haya un corte de ventas para esta semana.{% endif %}
+      </p>
       <div class="table-responsive mt-2">
         <table class="home-exec-table">
           <thead><tr><th>Producto</th><th class="text-end">Pronóstico pzas</th><th class="text-end">Real pzas</th><th class="text-end">Dif. pzas</th><th class="text-end">Pronóstico $</th><th class="text-end">Real $</th><th class="text-end">Dif. $</th></tr></thead>
@@ -304,11 +307,11 @@
             <tr>
               <th scope="row">{{ row.name }}</th>
               <td class="text-end">{{ row.forecast_quantity|floatformat:0|intcomma }}</td>
-              <td class="text-end">{% if row.actual_quantity is not None %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}N/D{% endif %}</td>
-              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}N/D{% endif %}</td>
+              <td class="text-end">{% if row.actual_quantity is not None %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
+              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
               <td class="text-end">${{ row.forecast_amount|floatformat:2|intcomma }}</td>
-              <td class="text-end">{% if row.actual_amount is not None %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}N/D{% endif %}</td>
-              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}N/D{% endif %}</td>
+              <td class="text-end">{% if row.actual_amount is not None %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
+              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>

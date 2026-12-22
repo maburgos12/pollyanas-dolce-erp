@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 import re
@@ -756,6 +756,49 @@ class DashboardForecastRobustnessTests(TestCase):
         builder.assert_called_once_with(forecast_panel=forecast_panel, sales_cutoff_date=cutoff_date)
         self.assertEqual(render.call_args.args[1], "core/dashboard_executive.html")
         self.assertEqual(render.call_args.args[2]["weekly_forecast_tracking"], tracking_context)
+
+    def test_dashboard_explains_unavailable_weekly_actuals_and_accuracy(self):
+        from django.contrib.auth.models import AnonymousUser
+        from django.template.loader import render_to_string
+
+        request = RequestFactory().get("/dashboard/")
+        request.user = AnonymousUser()
+        weekly = {
+            "available": True,
+            "week_label": "21 Dec – 27 Dec",
+            "generated_at": timezone.make_aware(datetime(2026, 12, 21, 21, 12)),
+            "cutoff_date": date(2026, 12, 20),
+            "actual_available": False,
+            "amount_basis_label": "venta neta",
+            "baseline_label": "Proyección operativa",
+            "forecast_amount": Decimal("100.00"),
+            "forecast_quantity": Decimal("10"),
+            "progress_amount_pct": None,
+            "progress_quantity_pct": None,
+            "closed_week_count": 0,
+            "current_product_rows": [
+                {
+                    "name": "Pastel de prueba",
+                    "forecast_quantity": Decimal("10"),
+                    "forecast_amount": Decimal("100.00"),
+                }
+            ],
+            "current_products_total": 1,
+            "forecast_source": "forecast-operativo-test",
+        }
+
+        html = render_to_string(
+            "core/dashboard_executive.html",
+            {"weekly_forecast_tracking": weekly},
+            request=request,
+        )
+
+        self.assertIn("todavía no incluye esta semana", html)
+        self.assertIn("Las ventas reales por producto todavía no están disponibles", html)
+        self.assertIn("Sin precisión histórica todavía", html)
+        weekly_section_start = html.index('aria-labelledby="weekly-forecast-heading"')
+        weekly_section_end = html.index("</section>", weekly_section_start)
+        self.assertNotIn("N/D", html[weekly_section_start:weekly_section_end])
 
 
 class BranchCatalogTests(TestCase):
