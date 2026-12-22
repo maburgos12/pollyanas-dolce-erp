@@ -103,47 +103,111 @@ def _actuals_for_snapshot(
 ) -> dict[str, object]:
     actual_end = min(snapshot.week_end, cutoff_date)
     if actual_end < snapshot.week_start:
-        return {"available": False, "amount": None, "quantity": None, "products": {}}
+        return {
+            "available": False,
+            "amount": None,
+            "quantity": None,
+            "point_total_amount": None,
+            "point_total_quantity": None,
+            "products": {},
+            "unforecasted_products": [],
+        }
 
     queryset = FactVentaDiaria.objects.filter(
         fecha__range=(snapshot.week_start, actual_end),
         sucursal_id__isnull=False,
     )
-    if snapshot.forecast_source.startswith("forecast-operativo"):
-        queryset = queryset.filter(
-            receta_id__isnull=False,
-            receta__tipo=Receta.TIPO_PRODUCTO_FINAL,
-        )
-
     amount_field = snapshot.amount_basis
-    rows = list(
-        queryset.values("receta_id", "receta__nombre")
-        .annotate(quantity=Sum("cantidad"), amount=Sum(amount_field))
-    )
-    products = {
-        int(row["receta_id"]): {
-            "name": row.get("receta__nombre") or "Producto",
-            "quantity": _decimal(row.get("quantity")),
-            "amount": _decimal(row.get("amount")),
-        }
-        for row in rows
-        if row.get("receta_id")
+    forecasted_recipe_ids = {
+        int(row["recipe_id"])
+        for row in (snapshot.forecast_products or [])
+        if row.get("recipe_id")
     }
+    rows = list(
+        queryset.values(
+            "receta_id",
+            "receta__nombre",
+            "receta__tipo",
+            "point_product_id",
+            "producto_clave",
+            "producto_nombre",
+            "categoria",
+        ).annotate(
+            quantity=Sum("cantidad"),
+            amount=Sum(amount_field),
+            point_amount=Sum("venta_total"),
+        )
+    )
+    operational_forecast = snapshot.forecast_source.startswith("forecast-operativo")
+    products: dict[int, dict[str, object]] = {}
+    unforecasted: dict[tuple[str, object], dict[str, object]] = {}
+    tracked_rows = []
+    for row in rows:
+        recipe_id = row.get("receta_id")
+        is_final_product = bool(
+            recipe_id and row.get("receta__tipo") == Receta.TIPO_PRODUCTO_FINAL
+        )
+        if is_final_product:
+            if int(recipe_id) in forecasted_recipe_ids:
+                tracked_rows.append(row)
+            product = products.setdefault(
+                int(recipe_id),
+                {
+                    "name": row.get("receta__nombre") or "Producto",
+                    "quantity": ZERO,
+                    "amount": ZERO,
+                },
+            )
+            product["quantity"] = _decimal(product["quantity"]) + _decimal(row.get("quantity"))
+            product["amount"] = _decimal(product["amount"]) + _decimal(row.get("amount"))
+            continue
+
+        key = (
+            "point_product",
+            row.get("point_product_id"),
+        ) if row.get("point_product_id") else (
+            "product_key",
+            row.get("producto_clave") or row.get("producto_nombre") or "Producto",
+        )
+        product = unforecasted.setdefault(
+            key,
+            {
+                "name": row.get("producto_nombre") or row.get("producto_clave") or "Producto",
+                "category": row.get("categoria") or "Sin categoría",
+                "quantity": ZERO,
+                "amount": ZERO,
+            },
+        )
+        product["quantity"] = _decimal(product["quantity"]) + _decimal(row.get("quantity"))
+        product["amount"] = _decimal(product["amount"]) + _decimal(row.get("amount"))
+
+    if not operational_forecast:
+        tracked_rows = rows
     return {
         "available": True,
-        "amount": sum((_decimal(row.get("amount")) for row in rows), ZERO),
-        "quantity": sum((_decimal(row.get("quantity")) for row in rows), ZERO),
+        "amount": sum((_decimal(row.get("amount")) for row in tracked_rows), ZERO),
+        "quantity": sum((_decimal(row.get("quantity")) for row in tracked_rows), ZERO),
+        "point_total_amount": sum((_decimal(row.get("point_amount")) for row in rows), ZERO),
+        "point_total_quantity": sum((_decimal(row.get("quantity")) for row in rows), ZERO),
         "products": products,
+        "unforecasted_products": list(unforecasted.values()),
     }
 
 
-def _product_rows(snapshot: WeeklySalesForecastSnapshot, actuals: dict[str, object]) -> list[dict[str, object]]:
+def _product_rows(
+    snapshot: WeeklySalesForecastSnapshot,
+    actuals: dict[str, object],
+    *,
+    include_unforecasted: bool = False,
+) -> list[dict[str, object]]:
     actual_products = actuals.get("products") or {}
     rows = []
+    forecasted_recipe_ids = set()
     for forecast in snapshot.forecast_products or []:
         recipe_id = forecast.get("recipe_id")
         if not recipe_id:
             continue
+        forecasted_recipe_ids.add(int(recipe_id))
         actual = actual_products.get(int(recipe_id)) or {}
         forecast_quantity = _decimal(forecast.get("quantity"))
         forecast_amount = _decimal(forecast.get("amount"))
@@ -159,9 +223,48 @@ def _product_rows(snapshot: WeeklySalesForecastSnapshot, actuals: dict[str, obje
                 "actual_amount": actual_amount,
                 "quantity_delta": actual_quantity - forecast_quantity if actual_quantity is not None else None,
                 "amount_delta": actual_amount - forecast_amount if actual_amount is not None else None,
+                "forecasted": True,
             }
         )
-    rows.sort(key=lambda row: (-row["forecast_amount"], str(row["name"]).casefold()))
+    if include_unforecasted and actuals.get("available"):
+        actual_only = [
+            {
+                "name": actual.get("name") or "Producto",
+                "category": actual.get("category") or "Sin categoría",
+                "forecast_quantity": None,
+                "forecast_amount": None,
+                "actual_quantity": _decimal(actual.get("quantity")),
+                "actual_amount": _decimal(actual.get("amount")),
+                "quantity_delta": None,
+                "amount_delta": None,
+                "forecasted": False,
+            }
+            for recipe_id, actual in actual_products.items()
+            if int(recipe_id) not in forecasted_recipe_ids
+        ]
+        actual_only.extend(
+            {
+                "name": actual.get("name") or "Producto",
+                "category": actual.get("category") or "Sin categoría",
+                "forecast_quantity": None,
+                "forecast_amount": None,
+                "actual_quantity": _decimal(actual.get("quantity")),
+                "actual_amount": _decimal(actual.get("amount")),
+                "quantity_delta": None,
+                "amount_delta": None,
+                "forecasted": False,
+            }
+            for actual in actuals.get("unforecasted_products") or []
+        )
+        actual_only.sort(key=lambda row: (-row["actual_amount"], str(row["name"]).casefold()))
+        rows.extend(actual_only)
+    rows.sort(
+        key=lambda row: (
+            not row["forecasted"],
+            -(_decimal(row["forecast_amount"]) if row["forecasted"] else row["actual_amount"]),
+            str(row["name"]).casefold(),
+        )
+    )
     return rows
 
 
@@ -216,7 +319,7 @@ def build_weekly_forecast_tracking(
         if has_current_actuals and sales_cutoff_date
         else {"available": False, "amount": None, "quantity": None, "products": {}}
     )
-    current_products = _product_rows(current_snapshot, current_actuals)
+    current_products = _product_rows(current_snapshot, current_actuals, include_unforecasted=True)
 
     closed_snapshots = list(
         WeeklySalesForecastSnapshot.objects.filter(
@@ -246,6 +349,8 @@ def build_weekly_forecast_tracking(
         "forecast_high_quantity": current_snapshot.high_scenario_quantity,
         "actual_amount": current_actuals.get("amount"),
         "actual_quantity": current_actuals.get("quantity"),
+        "point_total_amount": current_actuals.get("point_total_amount"),
+        "point_total_quantity": current_actuals.get("point_total_quantity"),
         "actual_available": bool(current_actuals.get("available")),
         "progress_amount_pct": (
             (_decimal(current_actuals.get("amount")) / current_snapshot.forecast_amount * HUNDRED).quantize(Q1)
@@ -261,7 +366,7 @@ def build_weekly_forecast_tracking(
         "amount_basis_label": "venta neta" if current_snapshot.amount_basis == "venta_neta" else "venta total",
         "forecast_source": current_snapshot.forecast_source,
         "baseline_label": current_snapshot.baseline_label,
-        "current_product_rows": current_products[:20],
+        "current_product_rows": current_products,
         "current_products_total": len(current_products),
         "closed_weeks": closed_rows,
         "closed_week_count": len(closed_rows),

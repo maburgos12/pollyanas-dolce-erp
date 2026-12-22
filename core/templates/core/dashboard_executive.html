@@ -8,7 +8,7 @@
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/sales_confidence.css?v=20261004-v1">
 <link rel="stylesheet" href="{% static 'css/bi_dashboard.css' %}?v=20260526-word-guard-v1">
-<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261218-confirmacion-operacion">
+<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261222-forecast-reales">
 {% endblock %}
 
 {% block content %}
@@ -209,7 +209,7 @@
         <strong>${{ weekly.forecast_amount|floatformat:2|intcomma }}</strong>
       </div>
       <div class="home-exec-mini">
-        <span class="home-exec-subtle">Venta real acumulada</span>
+        <span class="home-exec-subtle">Venta neta real en productos pronosticados</span>
         <strong>{% if weekly.actual_available %}${{ weekly.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</strong>
       </div>
       <div class="home-exec-mini">
@@ -223,7 +223,7 @@
         <strong>{{ weekly.forecast_quantity|floatformat:0|intcomma }}</strong>
       </div>
       <div class="home-exec-mini">
-        <span class="home-exec-subtle">Piezas reales acumuladas</span>
+        <span class="home-exec-subtle">Piezas reales en productos pronosticados</span>
         <strong>{% if weekly.actual_available %}{{ weekly.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</strong>
       </div>
       <div class="home-exec-mini">
@@ -268,8 +268,8 @@
       {% if weekly.latest_closed_product_rows %}
       <details class="mt-2">
         <summary>Ver acierto por producto · semana {{ weekly.latest_closed_product_week_label }}</summary>
-        <div class="table-responsive mt-2">
-          <table class="home-exec-table">
+        <div class="table-responsive mt-2" tabindex="0" role="region" aria-label="Acierto por producto de la semana cerrada">
+          <table class="home-exec-table weekly-forecast-products">
             <thead><tr><th>Producto</th><th class="text-end">Pronóstico pzas</th><th class="text-end">Real pzas</th><th class="text-end">Dif. pzas</th><th class="text-end">Pronóstico $</th><th class="text-end">Real $</th><th class="text-end">Dif. $</th></tr></thead>
             <tbody>
               {% for row in weekly.latest_closed_product_rows %}
@@ -297,27 +297,30 @@
     <details class="mt-3">
       <summary>Ver avance por producto de esta semana</summary>
       <p class="home-exec-note mt-2">
-        {% if weekly.actual_available and weekly.cutoff_date %}La venta real por producto está acumulada hasta el {{ weekly.cutoff_date|date:"d M" }}.{% elif weekly.cutoff_date %}Las ventas reales por producto todavía no están disponibles: el último corte llega al {{ weekly.cutoff_date|date:"d M" }} y no abarca esta semana.{% else %}Las ventas reales por producto aparecerán cuando haya un corte de ventas para esta semana.{% endif %}
+        {% if weekly.actual_available and weekly.cutoff_date %}Las ventas reales por producto llegan al {{ weekly.cutoff_date|date:"d M" }}. El avance superior compara sólo productos pronosticados y usa venta neta.{% elif weekly.cutoff_date %}Las ventas reales por producto todavía no están disponibles: el último corte llega al {{ weekly.cutoff_date|date:"d M" }} y no abarca esta semana.{% else %}Las ventas reales por producto aparecerán cuando haya un corte de ventas para esta semana.{% endif %}
       </p>
-      <div class="table-responsive mt-2">
-        <table class="home-exec-table">
-          <thead><tr><th>Producto</th><th class="text-end">Pronóstico pzas</th><th class="text-end">Real pzas</th><th class="text-end">Dif. pzas</th><th class="text-end">Pronóstico $</th><th class="text-end">Real $</th><th class="text-end">Dif. $</th></tr></thead>
+      {% if weekly.point_total_amount is not None %}
+      <p class="home-exec-note">Venta total real del corte: <strong>${{ weekly.point_total_amount|floatformat:2|intcomma }}</strong> · <strong>{{ weekly.point_total_quantity|floatformat:0|intcomma }} piezas</strong>. Incluye productos sin pronóstico.</p>
+      {% endif %}
+      <div class="table-responsive mt-2" tabindex="0" role="region" aria-label="Pronóstico y ventas reales por producto de esta semana">
+        <table class="home-exec-table weekly-forecast-products">
+          <thead><tr><th>Producto</th><th class="text-end">Pronóstico pzas</th><th class="text-end">Real pzas</th><th class="text-end">Dif. pzas</th><th class="text-end">Pronóstico neto $</th><th class="text-end">Real neto $</th><th class="text-end">Dif. neta $</th></tr></thead>
           <tbody>
             {% for row in weekly.current_product_rows %}
             <tr>
-              <th scope="row">{{ row.name }}</th>
-              <td class="text-end">{{ row.forecast_quantity|floatformat:0|intcomma }}</td>
+              <th scope="row">{{ row.name }}{% if not row.forecasted %}<span class="home-exec-subtle d-block">Sin pronóstico esta semana</span>{% endif %}</th>
+              <td class="text-end">{% if row.forecast_quantity is not None %}{{ row.forecast_quantity|floatformat:0|intcomma }}{% else %}Sin pronóstico{% endif %}</td>
               <td class="text-end">{% if row.actual_quantity is not None %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
-              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</td>
-              <td class="text-end">${{ row.forecast_amount|floatformat:2|intcomma }}</td>
+              <td class="text-end">{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}—{% endif %}</td>
+              <td class="text-end">{% if row.forecast_amount is not None %}${{ row.forecast_amount|floatformat:2|intcomma }}{% else %}Sin pronóstico{% endif %}</td>
               <td class="text-end">{% if row.actual_amount is not None %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
-              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</td>
+              <td class="text-end">{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}—{% endif %}</td>
             </tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      {% if weekly.current_products_total > 20 %}<p class="home-exec-subtle">Se muestran los 20 productos con mayor venta pronosticada; el total incluye todos los productos.</p>{% endif %}
+      <p class="home-exec-subtle">Incluye todos los productos con venta real del corte y los productos pronosticados. “Sin pronóstico” indica que no existe una predicción guardada para ese producto; sus piezas e importe reales sí se muestran.</p>
     </details>
     {% elif weekly.forecast_source == "historical_weekly_average" %}
     <p class="home-exec-note mt-2">Esta semana no tiene desglose por producto porque el sistema usó el promedio histórico semanal como respaldo.</p>

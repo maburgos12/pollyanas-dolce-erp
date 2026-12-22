@@ -459,7 +459,17 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Archivos reclamados:** `core/views.py` (contexto del dashboard ejecutivo), `core/templates/core/dashboard_executive.html` (sección de pronóstico), `reportes/executive_panels.py`, `reportes/models.py` (nuevo snapshot semanal), `reportes/weekly_forecast_tracking.py`, nueva migración de `reportes` y `reportes/tests_weekly_forecast_tracking.py`.
 - **Resultado esperado:** conservar una predicción semanal original con su desglose de producto y mostrarla frente a ventas reales del corte correspondiente; precisión sólo para semanas completas con snapshot guardado. No reconstruir semanas históricas sin pronóstico original ni tocar el presupuesto mensual por producto.
 - **Coordinación:** revisión de Claude Code en modo lectura después del diff; validación aritmética local por el router existente si un nodo está disponible. Sin cambios a `ventas`, Point, permisos, navegación, servicios de producción o producción operativa.
-- **Estado:** en curso. No hay dependencia de publicación identificada; sin despliegue ni activación de datos operativos en esta tarea local.
+- **Estado:** resuelto por publicación posterior del seguimiento semanal. Continuidad para corregir cobertura de ventas reales y su presentación registrada abajo.
+
+### 2026-12-22 08:51 MST — Cobertura de ventas reales del pronóstico semanal
+
+- **Quién:** Codex, tarea `forecast-reales-productos`, rama `codex/reportes-forecast-reales-productos`.
+- **Archivos reclamados:** `reportes/weekly_forecast_tracking.py`, `reportes/tests_weekly_forecast_tracking.py`, `core/templates/core/dashboard_executive.html`.
+- **Qué entrega:** mostrar todas las ventas reales por producto del corte, distinguir productos con pronóstico de los que sólo registraron venta y exponer el total de venta del corte; mantener el cálculo de avance comparable con el importe neto usado por el pronóstico. Mantener visible la columna Producto en móvil.
+- **Recursos locales:** propietario Codex; proyecto Compose único `codex_forecast_reales_productos_20261222`; contenedor de PostgreSQL 16 `codex_forecast_reales_productos_20261222-db-1`; volumen `codex_forecast_reales_productos_20261222_postgres_data`; puerto local 55491. El Compose principal no pudo crear su red porque Docker agotó los pools; la base de prueba usa el bridge estándar de Docker sin crear otra red. Sin datos operativos ni bases de otras tareas.
+- **Qué espera del otro:** nada; sin integración ajena identificada. Publicar después de revisión y CI del SHA vigente, conforme al flujo oficial.
+- **Orden de publicación:** corrección de la vista de seguimiento ya publicada; no altera ventas ni snapshots guardados.
+- **Estado:** en curso.
 
 ### 2026-12-21 11:29 — Identidad de la rosca de enero 2026
 
