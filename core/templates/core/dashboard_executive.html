@@ -8,7 +8,7 @@
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/sales_confidence.css?v=20261004-v1">
 <link rel="stylesheet" href="{% static 'css/bi_dashboard.css' %}?v=20260526-word-guard-v1">
-<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261222-forecast-reales">
+<link rel="stylesheet" href="/static/css/template_modules/core-templates-core-dashboard-executive.css?v=20261222-forecast-product-cards">
 {% endblock %}
 
 {% block content %}
@@ -302,7 +302,7 @@
       {% if weekly.point_total_amount is not None %}
       <p class="home-exec-note">Venta total real del corte: <strong>${{ weekly.point_total_amount|floatformat:2|intcomma }}</strong> · <strong>{{ weekly.point_total_quantity|floatformat:0|intcomma }} piezas</strong>. Incluye productos sin pronóstico.</p>
       {% endif %}
-      <div class="table-responsive mt-2" tabindex="0" role="region" aria-label="Pronóstico y ventas reales por producto de esta semana">
+      <div class="table-responsive mt-2 weekly-products-desktop" tabindex="0" role="region" aria-label="Pronóstico y ventas reales por producto de esta semana">
         <table class="home-exec-table weekly-forecast-products">
           <thead><tr><th>Producto</th><th class="text-end">Pronóstico pzas</th><th class="text-end">Real pzas</th><th class="text-end">Dif. pzas</th><th class="text-end">Pronóstico neto $</th><th class="text-end">Real neto $</th><th class="text-end">Dif. neta $</th></tr></thead>
           <tbody>
@@ -319,6 +319,21 @@
             {% endfor %}
           </tbody>
         </table>
+      </div>
+      <div class="weekly-products-mobile mt-2" tabindex="0" role="region" aria-label="Pronóstico y ventas reales por producto de esta semana">
+        {% for row in weekly.current_product_rows %}
+        <article class="weekly-product-card">
+          <h3>{{ row.name }}{% if not row.forecasted %}<span class="home-exec-subtle d-block">Sin pronóstico esta semana</span>{% endif %}</h3>
+          <dl>
+            <div><dt>Pronóstico en piezas</dt><dd>{% if row.forecast_quantity is not None %}{{ row.forecast_quantity|floatformat:0|intcomma }}{% else %}Sin pronóstico{% endif %}</dd></div>
+            <div><dt>Piezas reales</dt><dd>{% if row.actual_quantity is not None %}{{ row.actual_quantity|floatformat:0|intcomma }}{% else %}Pendiente{% endif %}</dd></div>
+            <div><dt>Diferencia en piezas</dt><dd>{% if row.quantity_delta is not None %}{{ row.quantity_delta|floatformat:0|intcomma }}{% else %}—{% endif %}</dd></div>
+            <div><dt>Pronóstico neto</dt><dd>{% if row.forecast_amount is not None %}${{ row.forecast_amount|floatformat:2|intcomma }}{% else %}Sin pronóstico{% endif %}</dd></div>
+            <div><dt>Venta real neta</dt><dd>{% if row.actual_amount is not None %}${{ row.actual_amount|floatformat:2|intcomma }}{% else %}Pendiente{% endif %}</dd></div>
+            <div><dt>Diferencia neta</dt><dd>{% if row.amount_delta is not None %}${{ row.amount_delta|floatformat:2|intcomma }}{% else %}—{% endif %}</dd></div>
+          </dl>
+        </article>
+        {% endfor %}
       </div>
       <p class="home-exec-subtle">Incluye todos los productos con venta real del corte y los productos pronosticados. “Sin pronóstico” indica que no existe una predicción guardada para ese producto; sus piezas e importe reales sí se muestran.</p>
     </details>
