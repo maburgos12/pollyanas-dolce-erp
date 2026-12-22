@@ -87,6 +87,14 @@ CATALOG = [
         "google_location_id": "7869510697191819884",
         "google_profile_fid": "2942644759849906896",
     },
+    {
+        "codigo": "NARANJO",
+        "aliases": ["naranjo", "estacion naranjo"],
+        "google_address": "Calle Bruno Beltrán García 158, 81980 Estación Naranjo, Sinaloa",
+        "google_group_account_id": "113534506057208552108",
+        "google_location_id": "8053400773032026472",
+        "google_profile_fid": "3253074742302797796",
+    },
 ]
 
 
@@ -94,6 +102,7 @@ class Command(BaseCommand):
     help = "Crea alias operativos y configuraciones base de Google Business Profile para horarios especiales."
 
     def add_arguments(self, parser):
+        parser.add_argument("--branch", choices=[row["codigo"] for row in CATALOG])
         parser.add_argument(
             "--apply",
             action="store_true",
@@ -112,6 +121,8 @@ class Command(BaseCommand):
 
         for item in CATALOG:
             codigo = item["codigo"]
+            if options["branch"] and options["branch"] != codigo:
+                continue
             branch = Sucursal.objects.filter(codigo=codigo).first()
             if not branch:
                 missing_branches.append(codigo)

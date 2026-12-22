@@ -9,6 +9,8 @@ from datetime import date
 PRECEDENCE = {"weekly": 1, "range": 2, "date": 3}
 
 
+MAX_BRANCHES = 11
+
 def rule_revision(payload):
     content = {key: payload[key] for key in ("schema_version", "locations", "rules", "reason", "source_channel")}
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
@@ -88,7 +90,7 @@ def validate_rules(rules, *, branch_ids=None):
 def validate_rule_payload(payload):
     try:
         locations = payload.get("locations")
-        if (not isinstance(locations, list) or not 1 <= len(locations) <= 10
+        if (not isinstance(locations, list) or not 1 <= len(locations) <= MAX_BRANCHES
                 or any(not isinstance(row, dict) or type(row.get("branch_id")) is not int for row in locations)
                 or len({row["branch_id"] for row in locations}) != len(locations)):
             raise ValueError("Se requieren sucursales únicas identificadas por su ID ERP.")
