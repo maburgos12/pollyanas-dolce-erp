@@ -453,6 +453,14 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Archivos:** `rrhh/api_views.py` (sólo filtro del historial personal), `rrhh/views_equipo.py`, `rrhh/templates/rrhh/mi_equipo.html` y `rrhh/tests_mi_equipo.py`.
 - **Coordinación:** alcance validado localmente. El ajuste de fechas de la rama `codex/rrhh-saldo-fechas-movil` toca la validación del saldo en otra parte de la vista API y puede publicarse de manera independiente.
 
+### 2026-12-21 11:35 MST — Seguimiento semanal del pronóstico de ventas
+
+- **Quién:** Codex, tarea `forecast-semanal-dashboard`, rama `codex/reportes-forecast-semanal`.
+- **Archivos reclamados:** `core/views.py` (contexto del dashboard ejecutivo), `core/templates/core/dashboard_executive.html` (sección de pronóstico), `reportes/executive_panels.py`, `reportes/models.py` (nuevo snapshot semanal), `reportes/weekly_forecast_tracking.py`, nueva migración de `reportes` y `reportes/tests_weekly_forecast_tracking.py`.
+- **Resultado esperado:** conservar una predicción semanal original con su desglose de producto y mostrarla frente a ventas reales del corte correspondiente; precisión sólo para semanas completas con snapshot guardado. No reconstruir semanas históricas sin pronóstico original ni tocar el presupuesto mensual por producto.
+- **Coordinación:** revisión de Claude Code en modo lectura después del diff; validación aritmética local por el router existente si un nodo está disponible. Sin cambios a `ventas`, Point, permisos, navegación, servicios de producción o producción operativa.
+- **Estado:** en curso. No hay dependencia de publicación identificada; sin despliegue ni activación de datos operativos en esta tarea local.
+
 ### 2026-12-21 11:29 — Identidad de la rosca de enero 2026
 
 - **Quién**: Codex, rama `codex/rentabilidad-costos-historicos-2026`.

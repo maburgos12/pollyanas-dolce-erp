@@ -39,6 +39,7 @@ from ventas.services.sales_canonical_source import canonical_point_sales_range_t
 ZERO = Decimal("0")
 ONE = Decimal("1")
 Q2 = Decimal("0.01")
+Q3 = Decimal("0.001")
 OFFICIAL_POINT_SOURCE = "/Report/PrintReportes?idreporte=3"
 RECENT_POINT_SOURCE = "/Report/VentasCategorias"
 OFFICIAL_PARTIAL_CACHE_PATH = Path("storage/pos_bridge/reports/official_partial_sales_cache.json")
@@ -863,6 +864,18 @@ def _operational_projection_for_week(
         "high_quantity": high_quantity if high_quantity > ZERO else quantity,
         "method": summary.get("metodo") or "forecast-operativo",
         "products": int(summary.get("productos") or 0),
+        "product_rows": [
+            {
+                "recipe_id": int(row.get("receta_id") or 0) or None,
+                "name": str(row.get("nombre") or "Producto"),
+                "category": str(row.get("categoria") or "Sin categoría"),
+                "quantity": _to_decimal(row.get("total_piezas")),
+                "amount": _to_decimal(row.get("total_ingreso")),
+                "high_quantity": _to_decimal((row.get("escenarios") or {}).get("agresivo")),
+            }
+            for row in projection.get("por_producto") or []
+            if _to_decimal(row.get("total_piezas")) > ZERO
+        ],
     }
 
 
@@ -980,6 +993,17 @@ def build_sales_forecast_panel(
         "forecast_source": forecast_source,
         "forecast_amount": base_amount.quantize(Q2),
         "forecast_quantity": base_quantity.quantize(Q2),
+        "target_week_start": next_week_start,
+        "target_week_end": next_week_end,
+        "forecast_product_rows": [
+            {
+                **row,
+                "quantity": _to_decimal(row.get("quantity")).quantize(Q3),
+                "amount": _to_decimal(row.get("amount")).quantize(Q2),
+                "high_quantity": _to_decimal(row.get("high_quantity")).quantize(Q3),
+            }
+            for row in (operational_projection or {}).get("product_rows", [])
+        ],
         "forecast_tickets": base_tickets,
         "forecast_avg_ticket": base_avg_ticket.quantize(Q2),
         "high_scenario_amount": high_scenario_amount.quantize(Q2),
