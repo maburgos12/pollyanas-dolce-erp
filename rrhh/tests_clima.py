@@ -188,18 +188,25 @@ class PreparacionClimaTests(TestCase):
         self.assertNotContains(response, "De acuerdo: 1")
 
     def test_resultados_muestran_avance_de_encuestas_completas_sin_revelar_respuestas(self):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+
         campana = CampanaClima.objects.create(
             titulo="Diciembre", fecha_cierre=timezone.localdate() + timedelta(days=14),
             cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True,
         )
         for indice in range(57):
             empleado = Empleado.objects.create(nombre=f"Persona {indice}")
-            ParticipanteClima.objects.create(
+            persona = ParticipanteClima.objects.create(
                 campana=campana, empleado=empleado, nombre=empleado.nombre,
                 respondio=indice < 9,
             )
             if indice < 9:
-                RespuestaClima.objects.create(campana=campana, departamento="Producción", respuestas={"q_0": "De acuerdo"})
+                datos = {f"q_{i}": pregunta["options"][0] if pregunta["type"] == "choice" else "Sin comentarios"
+                         for i, pregunta in enumerate(q for s in QUESTIONNAIRE["sections"] for q in s["questions"])}
+                respuesta = RespuestaClima.objects.create(campana=campana, departamento=persona.departamento,
+                                                          respuestas=datos)
+                persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+                persona.save(update_fields=["respuesta_ref_cifrada"])
         self.client.force_login(self.admin)
         response = self.client.get(reverse("rrhh:clima_detalle", args=[campana.pk]))
         self.assertContains(response, "9 de 57")
@@ -534,34 +541,38 @@ class ControlCampanaClimaTests(TestCase):
         return self.client.post(self.url, {"accion": accion, **datos}, HTTP_ACCEPT="application/json")
 
     def test_tabla_seguimiento_prioriza_pendientes_sin_mostrar_respuestas(self):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+
         pendiente = Empleado.objects.create(nombre="ANA PENDIENTE")
         ParticipanteClima.objects.create(campana=self.campana, empleado=pendiente, nombre=pendiente.nombre)
         self.persona.respondio = True
-        self.persona.save(update_fields=["respondio"])
-        RespuestaClima.objects.create(
-            campana=self.campana, departamento="Producción", respuestas={"q_0": "Dato privado de Paula"},
-        )
+        datos = {f"q_{i}": pregunta["options"][0] if pregunta["type"] == "choice" else "Dato privado de Paula"
+                 for i, pregunta in enumerate(q for s in QUESTIONNAIRE["sections"] for q in s["questions"])}
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas=datos)
+        self.persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+        self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
         self.campana.recepcion_habilitada = True
         self.campana.save(update_fields=["recepcion_habilitada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(response, "1 sin formulario")
-        self.assertContains(response, "1 recibido · 0 con autoría confirmada, de 2 accesos")
-        self.assertContains(response, "1 formulario se registró antes del control de autoría")
+        self.assertContains(response, "1 formulario completo")
+        self.assertContains(response, "El QR y el mensaje de WhatsApp abren la misma liga individual")
         self.assertNotContains(response, "Dato privado de Paula")
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertLess(tabla.index("ANA PENDIENTE"), tabla.index("LUGO ESPINOZA PAULA"))
-        self.assertIn("Formulario recibido · autoría por confirmar", tabla)
+        self.assertIn("Formulario completo de liga individual", tabla)
+        self.assertIn("Sin código registrado", tabla)
         self.assertIn("Sin formulario", tabla)
 
-    def test_recibo_cifrado_no_prueba_autoria(self):
+    def test_registro_sin_respuesta_ligada_requiere_revision(self):
         self.persona.respondio = True
         self.persona.respuesta_ref_cifrada = "referencia-cifrada"
         self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Formulario recibido", tabla)
-        self.assertIn("autoría por confirmar", tabla)
-        self.assertNotIn("Respondió", tabla)
+        self.assertIn("Vínculo por revisar", tabla)
+        self.assertContains(response, "0 formularios completos")
 
     def test_envio_inmediato_va_a_cola_de_notificaciones(self):
         from config.celery import app

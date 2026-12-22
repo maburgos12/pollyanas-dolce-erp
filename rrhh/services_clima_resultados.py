@@ -214,8 +214,9 @@ def datos_resultados(campana, *, separar_equipo_direccion=False, incluir_abierta
         "total": len(participantes),
         "recibidas": sum(p.respondio for p in participantes),
         "validas": len(validas),
-        "confirmadas": sum(p.respondio and bool(p.autoria_confirmada_en) for p in participantes),
-        "anteriores": sum(p.respondio and not p.autoria_confirmada_en for p in participantes),
+        "participantes_validos": {p.pk for p, _ in validas},
+        "confirmadas": sum(bool(p.autoria_confirmada_en) for p, _ in validas),
+        "anteriores": sum(not p.autoria_confirmada_en for p, _ in validas),
         "excluidas": campana.respuestas.filter(excluida_de_resultados=True).count(),
         "errores": errores,
         "disputas_pendientes": DisputaAccesoClima.objects.filter(
