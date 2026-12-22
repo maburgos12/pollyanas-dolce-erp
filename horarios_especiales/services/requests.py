@@ -155,12 +155,12 @@ def cancel_request(*, request_obj: SolicitudHorarioEspecial, actor=None, reason:
 @transaction.atomic
 def create_request_from_rules(*, raw_text, branch_ids, rules, actor=None, reason="", source_channel=SolicitudHorarioEspecial.SOURCE_API):
     from core.models import sucursales_operativas
-    from horarios_especiales.services.rules import rule_revision, validate_rules
+    from horarios_especiales.services.rules import MAX_BRANCHES, rule_revision, validate_rules
 
-    if (not isinstance(branch_ids, list) or not 1 <= len(branch_ids) <= 10
+    if (not isinstance(branch_ids, list) or not 1 <= len(branch_ids) <= MAX_BRANCHES
             or any(type(value) is not int or value <= 0 for value in branch_ids)
             or len(set(branch_ids)) != len(branch_ids)):
-        raise ValueError("Se requieren entre 1 y 10 IDs de sucursal únicos.")
+        raise ValueError(f"Se requieren entre 1 y {MAX_BRANCHES} IDs de sucursal únicos.")
     if (not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > 10000
             or not isinstance(reason, str) or len(reason) > 255
             or source_channel not in dict(SolicitudHorarioEspecial.SOURCE_CHOICES)):

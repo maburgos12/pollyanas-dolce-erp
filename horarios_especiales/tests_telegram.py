@@ -16,7 +16,7 @@ from horarios_especiales.services.telegram_parser import parse_grouped_instructi
 from horarios_especiales.services.requests import approve_request, create_request_from_rules
 
 STAMP = int(datetime(2026, 11, 22, 23, 30, tzinfo=ZoneInfo('America/Mazatlan')).timestamp())
-CODES = ['MATRIZ', 'PAYAN', 'LAS_GLORIAS', 'PLAZA_NIO', 'COLOSIO', 'LEYVA', 'EL_TUNEL', 'BAMOA', 'GUAMUCHIL', 'SINALOA_LEYVA']
+CODES = ['MATRIZ', 'PAYAN', 'LAS_GLORIAS', 'PLAZA_NIO', 'COLOSIO', 'LEYVA', 'EL_TUNEL', 'BAMOA', 'GUAMUCHIL', 'SINALOA_LEYVA', 'NARANJO']
 
 
 class FakeTelegram:
@@ -151,7 +151,7 @@ class TelegramHoursTests(TestCase):
         self.assertEqual(row.state, 'DONE')
         self.assertEqual(client.sent, [])
 
-    def test_parser_relative_date_frozen_in_mazatlan_and_all_ten(self):
+    def test_parser_relative_date_frozen_in_mazatlan_and_all_branches(self):
         ids, rules = parse_instruction('Todas hoy cerradas', STAMP)
         self.assertEqual(set(ids), {b.pk for b in self.branches.values()})
         self.assertEqual(rules[0]['start_date'], '2026-11-22')
@@ -159,6 +159,26 @@ class TelegramHoursTests(TestCase):
         self.assertEqual(ids, [self.branches['PLAZA_NIO'].pk])
         self.assertEqual(rules[0]['start_date'], '2026-11-23')
         self.assertEqual(rules[0]['time_windows'], [{'open': '13:00', 'close': '21:00'}])
+
+    def test_natural_christmas_closure_includes_naranjo_for_one_day(self):
+        ids, rules = parse_instruction('Todas las sucursales cerradas el 25 de diciembre', STAMP)
+        self.assertEqual(set(ids), {branch.pk for branch in self.branches.values()})
+        self.assertIn(self.branches['NARANJO'].pk, ids)
+        self.assertEqual(rules, [{
+            'kind': 'date', 'start_date': '2026-12-25',
+            'closed_all_day': True, 'time_windows': [],
+        }])
+
+    def test_christmas_closure_sends_one_unapproved_telegram_card(self):
+        client = FakeTelegram([self.update('Todas las sucursales cerradas el 25 de diciembre')])
+        poll_once(self.config, client)
+        poll_once(self.config, client)
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(row.request.status, 'BORRADOR')
+        self.assertEqual(len(row.request.canonical_payload['locations']), 11)
+        self.assertEqual(len(client.sent), 1)
+        self.assertTrue(row.preview_message_id)
+        self.assertIn('NARANJO', client.sent[0]['text'])
 
     def test_parser_date_range_weekly_multiple_branches_and_weekdays(self):
         for text, kind, start, end in [
@@ -614,7 +634,7 @@ Seguimos atendiendo sus pedidos con el gusto de siempre dentro de este horario. 
             'Todas de 9 am a 7 pm excepto BAMOA de 9 am a 6 pm por esta semana del día 23 al 29 de noviembre',
             STAMP,
         )
-        self.assertEqual(len(ids), 10)
+        self.assertEqual(len(ids), 11)
         self.assertEqual(rules[1]['branch_ids'], [self.branches['BAMOA'].pk])
         self.assertEqual(rules[1]['start_date'], '2026-11-23')
         self.assertEqual(rules[1]['end_date'], '2026-11-29')
