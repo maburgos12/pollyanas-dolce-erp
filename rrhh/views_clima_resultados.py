@@ -82,19 +82,19 @@ def _pdf(campana, datos, comparacion, graficos):
                            if datos["equipo_direccion"] else
                            "Informe interno · corte " + timezone.localtime().strftime("%d/%m/%Y %H:%M"), normal),
                  Spacer(1, 36),
-                 Paragraph(f"{datos['recibidas']} de {datos['total']} formularios completos recibidos · "
-                           f"{round(100 * datos['recibidas'] / datos['total']) if datos['total'] else 0} % de participación", seccion),
-                 Paragraph("Sólo se incluyen formularios completos, únicos y no disputados.", normal),
+                 Paragraph(f"{datos['validas']} de {datos['total']} formularios completos recibidos · "
+                           f"{round(100 * datos['validas'] / datos['total']) if datos['total'] else 0} % de participación", seccion),
+                 Paragraph("Cada formulario incluido está vinculado a una liga individual, abierta desde WhatsApp o QR. Sólo se incluyen formularios completos, únicos y no disputados.", normal),
                  PageBreak(),
                  Paragraph("Panorama de la campaña", titulo),
                  Paragraph(f"2025: {comparacion['respuestas_2025']} de {comparacion['participantes_2025']} personas "
                            f"({100 * comparacion['respuestas_2025'] / comparacion['participantes_2025']:.1f} %). "
-                           f"{campana.fecha_cierre.year}: {datos['recibidas']} de {datos['total']} "
-                           f"({round(100 * datos['recibidas'] / datos['total']) if datos['total'] else 0} %).", normal),
+                           f"{campana.fecha_cierre.year}: {datos['validas']} de {datos['total']} "
+                           f"({round(100 * datos['validas'] / datos['total']) if datos['total'] else 0} %).", normal),
                  Spacer(1, 10),
-                 Paragraph(f"Base estadística {campana.fecha_cierre.year}: {datos['validas']} respuestas completas; "
-                           f"{datos['confirmadas']} con autoría confirmada por WhatsApp y "
-                           f"{datos['anteriores']} anteriores a ese control. "
+                 Paragraph(f"Base estadística {campana.fecha_cierre.year}: {datos['validas']} respuestas completas de ligas individuales; "
+                           f"{datos['confirmadas']} tienen comprobación adicional por WhatsApp y "
+                           f"{datos['anteriores']} no la tienen, pero también cuentan. "
                            f"{datos['excluidas']} registros disputados excluidos.", normal),
                  Spacer(1, 10),
                  Paragraph("La fuente de 2025 contiene interpretaciones por tema, sin conteos comparables "

@@ -228,17 +228,18 @@ def detalle_clima(request, pk):
     avisos_resumen = Counter(a.estado for a in avisos.values())
     entrega_resumen = Counter(a.entrega_estado for a in avisos.values() if a.estado == "ENVIADO")
     sin_intento = sum(p.autorizacion_vigente and not p.respondio and p.pk not in avisos for p in participantes)
-    respondieron = len(participantes) - cobertura["total"]
-    registros_anteriores = sum(p.respondio and not p.autoria_confirmada_en for p in participantes)
-    autorias_confirmadas = sum(p.respondio and bool(p.autoria_confirmada_en) for p in participantes)
-    porcentaje_avance = round(respondieron * 100 / len(participantes)) if participantes else 0
-    seguimiento = sorted(participantes, key=lambda persona: (
-        0 if not persona.respondio else 1 if not persona.autoria_confirmada_en else 2,
-        persona.nombre,
-    ))
     vista_direccion = acceso_reporte_direccion(request.user, campana)
     estado_resultados = datos_resultados(campana, separar_equipo_direccion=vista_direccion,
                                         incluir_abiertas=vista_direccion)
+    for persona in participantes:
+        persona.formulario_valido = persona.pk in estado_resultados["participantes_validos"]
+    respondieron = estado_resultados["validas"]
+    sin_confirmacion_adicional = estado_resultados["anteriores"]
+    porcentaje_avance = round(respondieron * 100 / len(participantes)) if participantes else 0
+    seguimiento = sorted(participantes, key=lambda persona: (
+        0 if not persona.respondio else 1 if not persona.formulario_valido else 2,
+        persona.nombre,
+    ))
     pausada_verificacion = _pausa_vigente(campana)
     cerrada = (not campana.recepcion_habilitada and not pausada_verificacion) or campana.fecha_cierre < timezone.localdate()
     resultados_publicados = publicada(campana)
@@ -257,9 +258,9 @@ def detalle_clima(request, pk):
         "participantes": participantes,
         "cobertura": cobertura,
         "respondieron": respondieron,
-        "registros_anteriores": registros_anteriores,
-        "autorias_confirmadas": autorias_confirmadas,
-        "pendientes_respuesta": len(participantes) - respondieron,
+        "sin_confirmacion_adicional": sin_confirmacion_adicional,
+        "pendientes_respuesta": sum(not p.respondio for p in participantes),
+        "vinculos_por_revisar": estado_resultados["errores"],
         "seguimiento": seguimiento,
         "candidatos_reenvio_sin_entrega": candidatos_reenvio_sin_entrega,
         "disputas_pendientes": list(DisputaAccesoClima.objects.filter(
