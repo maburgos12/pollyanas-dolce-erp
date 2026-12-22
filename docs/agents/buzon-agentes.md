@@ -495,3 +495,12 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Alcance:** leer tratamientos aprobados de SANFRESAR y 03SPFREB en el primer tramo de 2026. Separar insumos incrementales y empaque ya acreditado. Octubre #46 queda fuera del alcance.
 - **Orden:** revisión, PostgreSQL, CI y despliegue del lector antes de registrar tratamientos históricos en producción.
 - **Consumidores adicionales:** `reportes/sales_confidence.py` y `rentabilidad/views_rentabilidad.py` para mantener el costo por sucursal y reconciliar detalle, panel y total. Se conservan las rutas existentes.
+
+### 2026-12-22 · ISN noviembre y reparto histórico Matriz/Bamoa
+
+- **Tarea:** `rentabilidad-isn-reparto-20261222`, rama `codex/rentabilidad-isn-reparto`, Codex con implementación Claude Sonnet.
+- **Archivos:** `reportes/services_isn.py`, `reportes/services_reparto_nomina_documentado.py`, modelo `DistribucionISNEmpleado`, migración nueva y regresiones ISN/reparto/presupuesto real.
+- **Alcance:** reutilizar el reparto histórico autorizado y firmado para distribuir el ISN sin modificar nóminas originales. Un solo expediente aplicado por periodo, suma exacta e idempotencia.
+- **Límites:** octubre revisión #46 se conserva inmutable. No interviene el paquete de costos enero-agosto ni sus worktrees.
+- **Recursos:** Compose local `rentabilidad_isn_20261222`, puerto55473, volumen exclusivo `rentabilidad_isn_20261222_isn_pg`, propietario Codex. Sólo pruebas sintéticas PostgreSQL16.
+- **Orden:** revisión, pruebas, CI vigente, publicación oficial, captura nativa del CFDI y verificación del cierre noviembre.

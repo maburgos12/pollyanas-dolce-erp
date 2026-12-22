@@ -131,7 +131,7 @@ def leer_repartos_nomina_documentados(periodo, nominas) -> dict:
     """
     periodo = periodo.replace(day=1)
     mes_str = f"{periodo:%Y-%m}"
-    resultado = {"percepciones": {}, "rcv": {}, "soportes": {}}
+    resultado = {"percepciones": {}, "rcv": {}, "soportes": {}, "porcentajes": {}}
 
     lineas_por_empleado = defaultdict(list)
     for linea in nominas:
@@ -212,5 +212,6 @@ def leer_repartos_nomina_documentados(periodo, nominas) -> dict:
         for sid in porcentajes:
             soporte = resultado["soportes"].setdefault(sid, {"lineas": []})
             soporte["lineas"].extend(linea.pk for linea in lineas_mes)
+        resultado["porcentajes"][empleado_id] = dict(porcentajes)
 
     return resultado

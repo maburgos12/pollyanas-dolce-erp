@@ -3546,8 +3546,8 @@ class DistribucionISNEmpleado(models.Model):
                 name="isn_dist_monto_gte_0",
             ),
             models.UniqueConstraint(
-                fields=["expediente", "empleado"],
-                name="uniq_isn_expediente_empleado",
+                fields=["expediente", "empleado", "sucursal"],
+                name="uniq_isn_expediente_empleado_sucursal",
             )
         ]
 
