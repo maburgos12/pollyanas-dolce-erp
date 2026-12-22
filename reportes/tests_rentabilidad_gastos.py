@@ -39,9 +39,9 @@ class LectorGastosMensualesTests(TestCase):
         cls.compartido = CentroCosto.objects.create(codigo="LECTOR-COM", nombre="Compartido", tipo="COMPARTIDO")
         cls.rubro = RubroPresupuesto.objects.create(area=cls.area, concepto="Arrendamiento local", tipo="EGRESO", sucursal=cls.sucursal)
 
-    def leer(self, mes=None, **opciones):
+    def leer(self, mes=None):
         from .services_rentabilidad_gastos import leer_gastos_mensuales
-        return leer_gastos_mensuales(mes or self.mes, **opciones)
+        return leer_gastos_mensuales(mes or self.mes)
 
     def gasto(self, **extra):
         datos = dict(periodo=self.mes, centro_costo=self.centro, categoria_gasto=self.categoria,
@@ -81,9 +81,9 @@ class LectorGastosMensualesTests(TestCase):
         self._verificar_empaque_point_capturado(date(2026, 11, 1))
 
     def test_empaque_point_agosto_valida_recibo_en_lector_historico(self):
-        self._verificar_empaque_point_capturado(date(2026, 8, 1), usar_reparto_consolidado=True)
+        self._verificar_empaque_point_capturado(date(2026, 8, 1))
 
-    def _verificar_empaque_point_capturado(self, periodo, **opciones):
+    def _verificar_empaque_point_capturado(self, periodo):
         categoria = CategoriaGasto.objects.create(
             codigo="EMPAQUE", nombre="Empaques", capa_objetivo="FABRICACION", bucket="EMPAQUE_PROD",
         )
@@ -110,7 +110,7 @@ class LectorGastosMensualesTests(TestCase):
             patch("reportes.services_rentabilidad_gastos.default_storage.open", side_effect=lambda *a: BytesIO(contenido)),
             patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
         ):
-            filas = self.leer(periodo, **opciones)["filas"]
+            filas = self.leer(periodo)["filas"]
         self.assertEqual([(f["monto_mensual"], f["estado"], f["soporte"]["lineas_point_empaque"])
                           for f in filas], [(Decimal("25.00"), "COMPLETO", [100])])
         regla.delete()
@@ -120,16 +120,15 @@ class LectorGastosMensualesTests(TestCase):
             patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)),
             patch("reportes.services_rentabilidad_gastos._archivo_disponible", return_value=True),
         ):
-            fila, = self.leer(periodo, **opciones)["filas"]
+            fila, = self.leer(periodo)["filas"]
         self.assertEqual((fila["monto_mensual"], fila["estado"], fila["sucursal_id"]),
                          (Decimal("25.00"), "COMPLETO", self.sucursal.pk))
         with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
-            self.assertFalse(self.leer(periodo, **opciones)["filas"])
-        if periodo.month == 11:
-            gasto.archivo_soporte = gasto.archivo_soporte.replace("2026-11", "2026-10")
-            gasto.save(update_fields=["archivo_soporte"])
-            with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
-                self.assertFalse(self.leer(periodo, **opciones)["filas"])
+            self.assertFalse(self.leer(periodo)["filas"])
+        gasto.archivo_soporte = gasto.archivo_soporte.replace(f"{periodo:%Y-%m}", f"{periodo.year - 1}-{periodo:%m}")
+        gasto.save(update_fields=["archivo_soporte"])
+        with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
+            self.assertFalse(self.leer(periodo)["filas"])
 
     def test_recibo_compartido_20_80_conserva_centavos_y_area(self):
         self.gasto(centro_costo=self.compartido, monto=Decimal("66210.12"))
