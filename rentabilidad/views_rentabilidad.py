@@ -98,7 +98,7 @@ def _build_productos_panel(periodo, fecha_inicio, fecha_fin):
     rows = list(ventas_para_costeo(fecha_inicio, fecha_fin).values(
         "product_id", "product__name", "product__category", "product__sku", "receta_id"
     ).annotate(venta=Sum("gross_amount") - Sum("tax_amount") - Sum("discount_amount"),
-               cantidad=Sum("quantity"), sucursales=Count("branch", distinct=True)))
+               neto=Sum("net_amount"), cantidad=Sum("quantity"), sucursales=Count("branch", distinct=True)))
     asignar_costos_filas(rows, periodo, fecha_fin, aplicar_componentes_incrementales=True)
     consolidated_rows = []
     incremental_rows = {}
@@ -140,8 +140,10 @@ def _build_productos_panel(periodo, fecha_inicio, fecha_fin):
 
         costo_total = (costo_unitario * cantidad).quantize(Decimal("0.01"))
         if evidence and evidence.get("treatment") == "INCREMENTAL_COMPONENTS":
-            sucursales = list(ventas_para_costeo(fecha_inicio, fecha_fin).filter(product_id=row["product_id"]).values(
-                "sucursal_historica_id").annotate(cantidad=Sum("quantity")))
+            ventas_complemento = ventas_para_costeo(fecha_inicio, fecha_fin).filter(product_id=row["product_id"])
+            if evidence.get("zero_net_only"):
+                ventas_complemento = ventas_complemento.filter(receta_id=row["receta_id"])
+            sucursales = list(ventas_complemento.values("sucursal_historica_id").annotate(cantidad=Sum("quantity")))
             row["sucursales"] = len(sucursales)
             costo_total = sum(((s["cantidad"] * costo_unitario).quantize(Decimal("0.01"))
                                for s in sucursales), Decimal("0"))
