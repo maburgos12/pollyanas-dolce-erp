@@ -469,6 +469,16 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Recursos locales:** propietario Codex; proyecto Compose único `codex_forecast_reales_productos_20261222`; contenedor de PostgreSQL 16 `codex_forecast_reales_productos_20261222-db-1`; volumen `codex_forecast_reales_productos_20261222_postgres_data`; puerto local 55491. El Compose principal no pudo crear su red porque Docker agotó los pools; la base de prueba usa el bridge estándar de Docker sin crear otra red. Sin datos operativos ni bases de otras tareas.
 - **Qué espera del otro:** nada; sin integración ajena identificada. Publicar después de revisión y CI del SHA vigente, conforme al flujo oficial.
 - **Orden de publicación:** corrección de la vista de seguimiento ya publicada; no altera ventas ni snapshots guardados.
+- **Estado:** resuelto · 22/dic/2026. PR #1981 desplegado y cifras del corte verificadas en Dashboard (Point: $147,020.00 · 1,077 piezas). La corrección incluyó filas de productos sin pronóstico; la siguiente tarea de presentación móvil continúa abajo.
+
+### 2026-12-22 11:08 MST — Presentación móvil del detalle semanal por producto
+
+- **Quién:** Codex, tarea `forecast-tabla-movil`, rama `codex/reportes-forecast-tabla-movil`.
+- **Archivos reclamados:** `core/templates/core/dashboard_executive.html`, `static/css/template_modules/core-templates-core-dashboard-executive.css`.
+- **Qué entrega:** en ancho móvil, cada producto muestra su nombre, pronóstico y real de piezas, diferencias y valores netos etiquetados; se conserva la tabla comparativa en pantalla amplia. No cambia ventas, snapshots ni fórmulas.
+- **Recursos locales:** propietario Codex; proyecto Compose `codex_forecast_tabla_movil_20261222`, contenedor `codex_forecast_tabla_movil_20261222-db-1`, volumen exclusivo `codex_forecast_tabla_movil_20261222_postgres_data`, puerto local 55492; PostgreSQL 16 de pruebas sin datos operativos.
+- **Qué espera del otro:** nada. Sin archivos ni publicación ajenos identificados.
+- **Orden de publicación:** revisión, pruebas y CI del SHA vigente, merge y despliegue oficial; después validar detalle en viewport móvil y conciliación de totales.
 - **Estado:** en curso.
 
 ### 2026-12-21 11:29 — Identidad de la rosca de enero 2026
