@@ -459,3 +459,11 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Archivos**: `rentabilidad/services_costos.py` y `rentabilidad/tests_costos_fuente.py`.
 - **Alcance**: acreditar el costo unitario de Point del SKU 0621 sólo en enero de 2026, con el corte mensual de la receta identificada y sus movimientos comprobados.
 - **Orden de publicación**: la lectura se publica tras revisión y CI. La captura documentada se verifica en el consumidor del cambio antes de completar el registro. La revisión de octubre #46 se conserva.
+
+### 2026-12-21 · Costos incrementales de fresa en rebanada
+
+- **Tarea:** `rentabilidad-componentes-fresa-20261221`, rama `codex/rentabilidad-componentes-fresa`, Codex con revisión Claude.
+- **Reserva:** `rentabilidad/services_componentes_incrementales.py`, `rentabilidad/services_costos.py` y `rentabilidad/tests_componentes_incrementales.py`. La corrección de rosca ya integrada conserva su tratamiento.
+- **Alcance:** leer tratamientos aprobados de SANFRESAR y 03SPFREB en el primer tramo de 2026. Separar insumos incrementales y empaque ya acreditado. Octubre #46 queda fuera del alcance.
+- **Orden:** revisión, PostgreSQL, CI y despliegue del lector antes de registrar tratamientos históricos en producción.
+- **Consumidores adicionales:** `reportes/sales_confidence.py` y `rentabilidad/views_rentabilidad.py` para mantener el costo por sucursal y reconciliar detalle, panel y total. Se conservan las rutas existentes.

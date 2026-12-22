@@ -161,9 +161,13 @@ def build_sales_confidence(*, start_date, end_date, aplicar_componentes_incremen
         from django.db.models import CharField
         from django.db.models.functions import Cast, JSONObject
 
+        aggregations["neto"] = Sum("venta_neta")
         aggregations["incremental_quantities"] = JSONBAgg(
             JSONObject(branch=F("sucursal_id"), quantity=Cast("cantidad", CharField())),
-            filter=Q(point_product_id=186) | Q(point_product_id__isnull=True, producto_clave="961"),
+            filter=(
+                Q(point_product_id__in=(186, 270, 275))
+                | Q(point_product_id__isnull=True, producto_clave__in=("961", "836", "929"))
+            ),
         )
     groups = list(facts.annotate(
         month=TruncMonth("fecha"),

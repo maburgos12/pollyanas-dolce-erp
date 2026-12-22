@@ -328,3 +328,68 @@ class IncrementalLabelsCommandTests(TransactionTestCase):
             self.command(apply=True)
         self.rule.refresh_from_db()
         self.assertEqual(self.rule.metadata, {"preserved": "previous context"})
+
+
+class StrawberryComplementsTests(TestCase):
+    period = date(2026, 1, 1)
+    through = date(2026, 1, 31)
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.base = Receta.objects.create(pk=115, codigo_point="0103", nombre="Pastel Fresas R", hash_contenido="pastel-fresa")
+        cls.addon = Receta.objects.create(pk=489, codigo_point="SANFRESAR", nombre="Topping Fresa R", hash_contenido="topping-fresa")
+        cls.product = PointProduct.objects.create(pk=275, external_id="929", sku="SANFRESAR", name=cls.addon.nombre)
+        cls.other_product = PointProduct.objects.create(external_id="92901", sku="SANFRESAR", name=cls.addon.nombre)
+        hist = RecetaCostoHistoricoMensual.objects.create(
+            periodo=cls.period, receta=cls.base, costo_total=22, coverage_pct=100,
+        )
+        cls.treatment = {
+            "contract": "FRESA_REBANADA_2026_V1", "scope": "RENTABILIDAD_SOLD_MATERIAL",
+            "period": cls.period.isoformat(), "rule_id": 35, "product_id": 275, "sku": "SANFRESAR",
+            "recipe_id": 489, "base_recipe_id": 115, "base_cost_source_id": hist.pk,
+            "unit": "PZA", "unit_cost": "1.600000", "authorization": "Decisión de prueba",
+            "packaging_treatment": "BASE_ACREDITADA",
+            "components": [
+                {"insumo_id": 78, "quantity": "20", "unit": "g", "monthly_unit_cost": "0.08", "source_rows": [5]},
+            ],
+            "excluded_packaging": [
+                {"insumo_id": 419, "quantity": "1", "unit": "PZA"},
+                {"insumo_id": 421, "quantity": "1", "unit": "PZA"},
+            ],
+        }
+        cls.rule = RecetaAgrupacionAddon.objects.create(
+            pk=35, base_receta=cls.base, addon_receta=cls.addon, addon_codigo_point="SANFRESAR",
+            addon_nombre_point=cls.addon.nombre, activo=True, status="APPROVED",
+            metadata={"monthly_sold_material_treatments": {cls.period.isoformat(): cls.treatment}},
+        )
+
+    def row(self, **changes):
+        return {
+            "product_id": self.product.pk, "product__sku": self.product.sku, "product__name": self.product.name,
+            "receta_id": self.addon.pk, "neto": Decimal(0), "cantidad": Decimal(3), **changes,
+        }
+
+    def test_uses_recipe_increment_only_for_exact_zero_price_row(self):
+        row = self.row()
+        paid = self.row(neto=Decimal("12"))
+        collision = self.row(product_id=self.other_product.pk)
+        asignar_costos_filas([row, paid, collision], self.period, self.through, aplicar_componentes_incrementales=True)
+        self.assertEqual(row["cost_evidence"]["cost"], Decimal("1.60"))
+        self.assertEqual(row["cost_evidence"]["components"][0]["insumo_id"], 78)
+        self.assertFalse(row["cost_is_resale"])
+        self.assertIsNone(paid["cost_evidence"])
+        self.assertIsNone(collision["cost_evidence"])
+        opt_out = self.row()
+        asignar_costos_filas([opt_out], self.period, self.through)
+        self.assertIsNone(opt_out["cost_evidence"])
+
+    def test_requires_valid_breakdown_and_month(self):
+        from rentabilidad.services_componentes_incrementales import sold_material_treatments
+
+        self.assertEqual(sold_material_treatments({275}, PERIOD), {})
+        metadata = deepcopy(self.rule.metadata)
+        treatment = metadata["monthly_sold_material_treatments"][self.period.isoformat()]
+        treatment["components"][0]["monthly_unit_cost"] = "0.13"
+        self.rule.metadata = metadata
+        self.rule.save(update_fields=["metadata"])
+        self.assertEqual(sold_material_treatments({275}, self.period), {})

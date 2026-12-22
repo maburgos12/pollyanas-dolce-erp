@@ -280,8 +280,17 @@ def asignar_costos_filas(filas, periodo, fin_periodo, *, aplicar_componentes_inc
                 and row["product__name"] == native["historical_name"]):
             row["cost_evidence"] = native
             row["cost_is_resale"] = False
-        if row["product_id"] in incremental and row["product__sku"] == "1254":
+        treatment = incremental.get(row["product_id"])
+        if not treatment:
+            continue
+        if treatment.get("zero_net_only"):
+            if (row["product__sku"] != treatment["sku"] or row["receta_id"] != treatment["recipe_id"]
+                    or row.get("neto") != 0 or fin_periodo < treatment["through"]):
+                continue
+        elif row["product__sku"] == "1254":
             row["recipe_identity_corrected"] = row["receta_id"] != 516
             row["receta_id"] = 516
-            row["cost_evidence"] = incremental[row["product_id"]]
-            row["cost_is_resale"] = False
+        else:
+            continue
+        row["cost_evidence"] = treatment
+        row["cost_is_resale"] = False
