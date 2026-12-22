@@ -80,6 +80,9 @@ class LectorGastosMensualesTests(TestCase):
     def test_empaque_point_noviembre_reutiliza_la_validacion_del_recibo(self):
         self._verificar_empaque_point_capturado(date(2026, 11, 1))
 
+    def test_empaque_point_agosto_valida_recibo_en_lector_historico(self):
+        self._verificar_empaque_point_capturado(date(2026, 8, 1))
+
     def _verificar_empaque_point_capturado(self, periodo):
         categoria = CategoriaGasto.objects.create(
             codigo="EMPAQUE", nombre="Empaques", capa_objetivo="FABRICACION", bucket="EMPAQUE_PROD",
@@ -122,11 +125,10 @@ class LectorGastosMensualesTests(TestCase):
                          (Decimal("25.00"), "COMPLETO", self.sucursal.pk))
         with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(b"alterado")):
             self.assertFalse(self.leer(periodo)["filas"])
-        if periodo.month == 11:
-            gasto.archivo_soporte = gasto.archivo_soporte.replace("2026-11", "2026-10")
-            gasto.save(update_fields=["archivo_soporte"])
-            with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
-                self.assertFalse(self.leer(periodo)["filas"])
+        gasto.archivo_soporte = gasto.archivo_soporte.replace(f"{periodo:%Y-%m}", f"{periodo.year - 1}-{periodo:%m}")
+        gasto.save(update_fields=["archivo_soporte"])
+        with patch("reportes.services_rentabilidad_gastos.default_storage.open", return_value=BytesIO(contenido)):
+            self.assertFalse(self.leer(periodo)["filas"])
 
     def test_recibo_compartido_20_80_conserva_centavos_y_area(self):
         self.gasto(centro_costo=self.compartido, monto=Decimal("66210.12"))

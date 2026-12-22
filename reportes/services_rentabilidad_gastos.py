@@ -687,7 +687,6 @@ def leer_gastos_mensuales(periodo, *, usar_reparto_consolidado=False, incluir_in
             and _vigente(r, periodo) and _coincide(r, centro, categoria.pk, obligacion)
             for r in reglas) if categoria.bucket == 'INDIRECTO_PROD' else False
         es_empaque_point = bool(gasto and categoria.codigo == "EMPAQUE"
-                               and periodo in (date(2026, 10, 1), date(2026, 11, 1))
                                and (gasto.external_key or "").startswith(f"POINT-EMPAQUE-{periodo:%Y-%m}-SUC-"))
         empaque = _empaque_point_documentado(gasto, periodo) if es_empaque_point else None
         if not es_empaque_point and (categoria.codigo in PERSONAL_CODIGOS | {"INVERSION", "CAPEX"}
