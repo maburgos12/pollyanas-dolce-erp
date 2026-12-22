@@ -3560,6 +3560,16 @@ def dashboard(request: HttpRequest) -> HttpResponse:
                     "dashboard_exec_ready": bool(ctx.get("can_view_reportes")),
                 }
             )
+            try:
+                from reportes.weekly_forecast_tracking import build_weekly_forecast_tracking
+
+                ctx["weekly_forecast_tracking"] = build_weekly_forecast_tracking(
+                    forecast_panel=executive_panels["forecast_panel"],
+                    sales_cutoff_date=executive_panels.get("sales_closed_cutoff_date"),
+                )
+            except Exception:
+                logger.exception("Dashboard weekly forecast tracking failed")
+                ctx["weekly_forecast_tracking"] = {"available": False}
         except Exception:
             logger.exception("Dashboard executive panels failed")
 
