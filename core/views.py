@@ -157,6 +157,21 @@ def _dashboard_cached_value(
     )
 
 
+def _build_dashboard_weekly_forecast_tracking(
+    *, forecast_panel: dict[str, object], sales_cutoff_date: date | None
+) -> dict[str, object]:
+    try:
+        from reportes.weekly_forecast_tracking import build_weekly_forecast_tracking
+
+        return build_weekly_forecast_tracking(
+            forecast_panel=forecast_panel,
+            sales_cutoff_date=sales_cutoff_date,
+        )
+    except Exception:
+        logger.exception("Dashboard weekly forecast tracking failed")
+        return {"available": False}
+
+
 def _dashboard_materialized_executive_context(months_window: object) -> dict[str, object] | None:
     normalized_months = normalize_dashboard_months_window(months_window)
     payload = get_materialized_dashboard_full_payload(months_window=normalized_months)
@@ -3013,6 +3028,11 @@ def dashboard(request: HttpRequest) -> HttpResponse:
             materialized_ctx = _dashboard_materialized_executive_context(request.GET.get("months"))
             if materialized_ctx:
                 ctx.update(materialized_ctx)
+                materialized_panels = ctx.get("executive_panels") or {}
+                ctx["weekly_forecast_tracking"] = _build_dashboard_weekly_forecast_tracking(
+                    forecast_panel=ctx.get("forecast_panel") or materialized_panels.get("forecast_panel") or {},
+                    sales_cutoff_date=materialized_panels.get("sales_closed_cutoff_date"),
+                )
                 ctx["branch_operation_questions"] = _dashboard_operation_questions(u, ctx["daily_sales_snapshot"])
                 return render(request, "core/dashboard_executive.html", ctx)
         except Exception:
@@ -3560,16 +3580,10 @@ def dashboard(request: HttpRequest) -> HttpResponse:
                     "dashboard_exec_ready": bool(ctx.get("can_view_reportes")),
                 }
             )
-            try:
-                from reportes.weekly_forecast_tracking import build_weekly_forecast_tracking
-
-                ctx["weekly_forecast_tracking"] = build_weekly_forecast_tracking(
-                    forecast_panel=executive_panels["forecast_panel"],
-                    sales_cutoff_date=executive_panels.get("sales_closed_cutoff_date"),
-                )
-            except Exception:
-                logger.exception("Dashboard weekly forecast tracking failed")
-                ctx["weekly_forecast_tracking"] = {"available": False}
+            ctx["weekly_forecast_tracking"] = _build_dashboard_weekly_forecast_tracking(
+                forecast_panel=executive_panels["forecast_panel"],
+                sales_cutoff_date=executive_panels.get("sales_closed_cutoff_date"),
+            )
         except Exception:
             logger.exception("Dashboard executive panels failed")
 
