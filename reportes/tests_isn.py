@@ -17,7 +17,7 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTes
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from core.models import Sucursal
+from core.models import AuditLog, Sucursal
 from reportes.models import DistribucionISNEmpleado, ExpedienteISN
 from reportes.services_isn import (
     MAX_CFDI_XML_BYTES,
@@ -32,6 +32,7 @@ from reportes.services_isn import (
 from rrhh.models import (
     Empleado,
     NominaConceptoLinea,
+    NominaImportacion,
     NominaLinea,
     NominaPeriodo,
 )
@@ -1968,3 +1969,411 @@ class ISNModelTests(TestCase):
 
         with self.assertRaises(ProtectedError):
             cfdi.delete()
+
+
+# ---------------------------------------------------------------------------
+# Tests de reparto histórico en ISN
+# ---------------------------------------------------------------------------
+
+import hashlib as _hashlib
+
+from reportes.services_reparto_nomina_documentado import firma_linea_reparto as _firma
+
+
+PERIODO_NOV = date(2026, 11, 1)
+_XML_NOV = """<?xml version="1.0" encoding="UTF-8"?>
+<cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4">
+  <cfdi:Conceptos>
+    <cfdi:Concepto NoIdentificacion="202611 2-003"
+      Descripcion="Impuesto sobre nomina" Importe="{importe}" />
+  </cfdi:Conceptos>
+</cfdi:Comprobante>
+"""
+
+
+def _cfdi_nov(uuid, importe="17245.00"):
+    xml = _XML_NOV.format(importe=importe)
+    return CfdiDescargado.objects.create(
+        uuid=uuid, rfc_emisor="GES8101015I7", rfc_receptor="GEF211230KR2",
+        subtotal=D(importe), total=D(importe), tipo_comprobante="I",
+        tipo_cfdi=CfdiDescargado.TIPO_RECIBIDO,
+        fecha_emision=datetime(2026, 12, 5, tzinfo=UTC),
+        estatus="VIGENTE", xml_raw=xml,
+    )
+
+
+def _periodos_nov():
+    p1 = NominaPeriodo.objects.create(
+        fecha_inicio=date(2026, 11, 1), fecha_fin=date(2026, 11, 15),
+        estatus=NominaPeriodo.ESTATUS_CERRADA, tipo_periodo=NominaPeriodo.TIPO_QUINCENAL,
+    )
+    p2 = NominaPeriodo.objects.create(
+        fecha_inicio=date(2026, 11, 16), fecha_fin=date(2026, 11, 30),
+        estatus=NominaPeriodo.ESTATUS_PAGADA, tipo_periodo=NominaPeriodo.TIPO_QUINCENAL,
+    )
+    return p1, p2
+
+
+def _linea_normal(periodo, empleado, importe):
+    linea = NominaLinea.objects.create(periodo=periodo, empleado=empleado, salario_base=importe)
+    NominaConceptoLinea.objects.create(
+        linea=linea, tipo=NominaConceptoLinea.TIPO_PERCEPCION,
+        codigo_concepto="1", nombre="Sueldo", importe=importe,
+    )
+    return linea
+
+
+def _linea_historica(periodo, empleado, importe):
+    linea = NominaLinea.objects.create(
+        periodo=periodo, empleado=empleado, salario_base=importe,
+        sucursal_snapshot=None, departamento_snapshot="VENTAS",
+        puesto_operativo_snapshot="CAJAS", nivel_organizacional_snapshot="COLABORADOR",
+        snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA,
+    )
+    NominaConceptoLinea.objects.create(
+        linea=linea, tipo=NominaConceptoLinea.TIPO_PERCEPCION,
+        codigo_concepto="1", nombre="Sueldo", importe=importe,
+    )
+    return linea
+
+
+def _cargas_rcv(linea, prefijo="M202611:"):
+    for col, imp in (("AV", D("10")), ("AX", D("5")), ("BB", D("3"))):
+        NominaConceptoLinea.objects.create(
+            linea=linea, tipo="OBLIGACION",
+            codigo_concepto=f"{prefijo}{col}", nombre=col, importe=imp,
+        )
+
+
+def _soporte_reparto(lineas, porcentajes, *, user, empleado_id):
+    contenido = f"soporte-{empleado_id}".encode("utf-8")
+    archivo_hash = _hashlib.sha256(contenido).hexdigest()
+    importacion = NominaImportacion.objects.create(
+        archivo_nombre=f"soporte-{empleado_id}.pdf", archivo_hash=archivo_hash,
+        archivo_contenido=contenido, periodo=lineas[-1].periodo,
+        estatus=NominaImportacion.ESTATUS_SOPORTE, resumen={},
+    )
+    for linea in lineas:
+        linea.refresh_from_db()
+    datos = {
+        "version": 1, "periodo": "2026-11", "empleado_id": empleado_id,
+        "lineas": {str(l.pk): _firma(l) for l in lineas},
+        "sucursales": {str(sid): str(pct) for sid, pct in porcentajes.items()},
+        "autorizacion": {
+            "source": "mcp__codex_app__read_thread",
+            "thread_id": "t-isn-test", "turn_id": "turno-isn",
+            "message_id": "m-isn", "answer": "autorizado",
+            "scope": "reparto_isn_noviembre",
+        },
+    }
+    audit = AuditLog.objects.create(
+        action="DOCUMENT", model="rrhh.NominaImportacion",
+        object_id=str(importacion.pk), user=user,
+        payload={"reparto": datos, "source_sha256": archivo_hash},
+    )
+    importacion.resumen = {"repartos_historicos_sucursal": [
+        {"soporte_audit_id": audit.pk, "datos": datos},
+    ]}
+    importacion.save(update_fields=["resumen"])
+    return importacion, audit
+
+
+class ISNRepartoHistoricoTests(TestCase):
+    """ISN con reparto histórico documentado (empleado sin sucursal_snapshot)."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="dg-isn-reparto")
+        self.matriz = Sucursal.objects.create(codigo="MATRIZ-ISN", nombre="Matriz ISN")
+        self.bamoa = Sucursal.objects.create(codigo="BAMOA-ISN", nombre="Bamoa ISN")
+        # Empleado normal (ancla): tiene sucursal snapshot
+        self.emp_normal = Empleado.objects.create(
+            codigo="E-NORMAL-ISN", nombre="Normal", departamento="VENTAS",
+            sucursal_ref=self.matriz,
+        )
+        # Empleado con reparto histórico 50/50
+        self.emp_reparto = Empleado.objects.create(
+            codigo="E-REPARTO-ISN", nombre="Luis Daniel", departamento="VENTAS",
+            sucursal_ref=self.matriz,
+        )
+        self.p1, self.p2 = _periodos_nov()
+
+    def _preparar_nomina_con_reparto(self, base_normal=D("100.00"), base_reparto=D("100.01")):
+        """Nómina de noviembre con un empleado normal y uno con reparto 50/50."""
+        _linea_normal(self.p1, self.emp_normal, base_normal)
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        l1 = _linea_historica(self.p1, self.emp_reparto, base_reparto)
+        l2 = _linea_historica(self.p2, self.emp_reparto, D("0.00"))
+        _cargas_rcv(l2)
+        pcts = {self.matriz.pk: D("0.5"), self.bamoa.pk: D("0.5")}
+        _soporte_reparto([l1, l2], pcts, user=self.user, empleado_id=self.emp_reparto.pk)
+        return l1, l2
+
+    def test_split_50_50_base_e_isn_suman_exactamente_al_empleado(self):
+        base_normal = D("100.00")
+        base_reparto = D("100.01")
+        self._preparar_nomina_con_reparto(base_normal, base_reparto)
+        cfdi = _cfdi_nov("CFDI-ISN-SPLIT50", importe="4.80")
+
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        expediente = aplicar_expediente_isn(preview)
+
+        distribuciones = list(
+            expediente.distribuciones.order_by("empleado_id", "sucursal_id")
+        )
+        # 1 fila para el empleado normal + 2 para el reparto
+        self.assertEqual(len(distribuciones), 3)
+
+        # Las dos filas del empleado con reparto deben sumar exactamente su base e ISN.
+        filas_rep = [d for d in distribuciones if d.empleado_id == self.emp_reparto.pk]
+        self.assertEqual(len(filas_rep), 2)
+        self.assertSetEqual(
+            {d.sucursal_id for d in filas_rep}, {self.matriz.pk, self.bamoa.pk}
+        )
+        suma_base = sum(d.base_gravada for d in filas_rep)
+        suma_isn = sum(d.monto_isn for d in filas_rep)
+        # Buscar las filas del empleado normal para derivar el total.
+        filas_nor = [d for d in distribuciones if d.empleado_id == self.emp_normal.pk]
+        total_base = sum(d.base_gravada for d in distribuciones)
+        total_isn = sum(d.monto_isn for d in distribuciones)
+        # El total cuadra con el CFDI.
+        self.assertEqual(total_isn, D("4.80"))
+        self.assertEqual(total_base, base_normal + base_reparto)
+        # Suma exacta por empleado de reparto.
+        # La base del empleado de reparto en el preview es la suma de las dos filas.
+        self.assertEqual(
+            suma_base + filas_nor[0].base_gravada,
+            total_base,
+        )
+        # Cada fila del reparto tiene la misma sucursal que se documentó.
+        for fila in filas_rep:
+            self.assertIn(fila.sucursal_id, {self.matriz.pk, self.bamoa.pk})
+            self.assertEqual(fila.area_codigo, "VENTAS")
+        # Suma de ISN de las dos filas + normal = total CFDI
+        self.assertEqual(suma_isn + filas_nor[0].monto_isn, D("4.80"))
+        # El expediente es idempotente
+        self.assertEqual(ExpedienteISN.objects.count(), 1)
+
+    def test_sin_reparto_historico_bloquea_linea_historica(self):
+        """Sin evidencia de reparto, una línea SNAPSHOT_HISTORICA debe bloquear."""
+        # Solo lineas históricas sin soporte creado
+        l1 = _linea_historica(self.p1, self.emp_reparto, D("5000.00"))
+        l2 = _linea_historica(self.p2, self.emp_reparto, D("5000.00"))
+        _linea_normal(self.p1, self.emp_normal, D("1000.00"))
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        _cfdi_nov("CFDI-ISN-SIN-REPARTO")
+
+        with self.assertRaisesMessage(ValueError, "reparto documentado y autorizado"):
+            preparar_expediente_isn(PERIODO_NOV, uuid="CFDI-ISN-SIN-REPARTO")
+
+    def test_no_fallback_a_sucursal_actual_del_empleado(self):
+        """La sucursal de reparto nunca cae al sucursal_ref actual del empleado."""
+        # El empleado tiene sucursal_ref=Matriz; el reparto autoriza Bamoa solamente.
+        # Si el código cayera a sucursal_ref, la fila apuntaría a Matriz.
+        bamoa_exclusiva = Sucursal.objects.create(codigo="BAMOA-EX", nombre="Bamoa Excl")
+        emp = Empleado.objects.create(
+            codigo="E-NOFALL", nombre="No Fallback", departamento="VENTAS",
+            sucursal_ref=self.matriz,
+        )
+        _linea_normal(self.p1, self.emp_normal, D("1000.00"))
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        l1 = _linea_historica(self.p1, emp, D("2000.00"))
+        l2 = _linea_historica(self.p2, emp, D("0.00"))
+        _cargas_rcv(l2)
+        pcts = {self.bamoa.pk: D("0.5"), bamoa_exclusiva.pk: D("0.5")}
+        _soporte_reparto([l1, l2], pcts, user=self.user, empleado_id=emp.pk)
+        cfdi = _cfdi_nov("CFDI-ISN-NOFALL")
+
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+
+        filas_emp = [f for f in preview.filas if f.empleado_id == emp.pk]
+        self.assertEqual(len(filas_emp), 2)
+        sucursales_usadas = {f.sucursal_id for f in filas_emp}
+        # Debe usar Bamoa y bamoa_exclusiva, NOT self.matriz (sucursal_ref)
+        self.assertNotIn(self.matriz.pk, sucursales_usadas)
+        self.assertSetEqual(sucursales_usadas, {self.bamoa.pk, bamoa_exclusiva.pk})
+
+    def test_reintento_mismo_uuid_no_duplica_con_reparto(self):
+        self._preparar_nomina_con_reparto()
+        cfdi = _cfdi_nov("CFDI-ISN-IDEMP-REPARTO")
+
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        exp1 = aplicar_expediente_isn(preview)
+        exp2 = aplicar_expediente_isn(preview)
+
+        self.assertEqual(exp1.pk, exp2.pk)
+        self.assertEqual(ExpedienteISN.objects.count(), 1)
+        # 1 normal + 2 split = 3 filas, no hay duplicados
+        self.assertEqual(DistribucionISNEmpleado.objects.count(), 3)
+
+    def test_evidencia_cambia_entre_preview_y_aplicacion_rechaza(self):
+        """Si la evidencia de reparto cambia tras el preview, la aplicación debe fallar."""
+        self._preparar_nomina_con_reparto()
+        cfdi = _cfdi_nov("CFDI-ISN-EVIDENCIA-CAMBIA")
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+
+        # Invalidar la evidencia: borrar el NominaImportacion
+        NominaImportacion.objects.filter(estatus=NominaImportacion.ESTATUS_SOPORTE).delete()
+
+        with self.assertRaisesMessage(ValueError, "reparto documentado y autorizado"):
+            aplicar_expediente_isn(preview)
+
+        self.assertEqual(ExpedienteISN.objects.count(), 0)
+
+    def test_expediente_antiguo_una_sola_sucursal_mantiene_resultados(self):
+        """Empleados con snapshot normal (una sucursal) siguen produciendo una sola fila."""
+        emp_a = Empleado.objects.create(
+            codigo="E-ANCLA-A", nombre="Ancla A", departamento="VENTAS",
+            sucursal_ref=self.matriz,
+        )
+        emp_b = Empleado.objects.create(
+            codigo="E-ANCLA-B", nombre="Ancla B", departamento="PRODUCCION",
+            sucursal_ref=self.bamoa,
+        )
+        _linea_normal(self.p1, emp_a, D("4000.00"))
+        _linea_normal(self.p2, emp_a, D("0.00"))
+        _linea_normal(self.p1, emp_b, D("0.00"))
+        _linea_normal(self.p2, emp_b, D("0.00"))
+        cfdi = _cfdi_nov("CFDI-ISN-ANCLA", importe="96.00")
+
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        expediente = aplicar_expediente_isn(preview)
+
+        distribuciones = list(expediente.distribuciones.order_by("empleado_id"))
+        self.assertEqual(len(distribuciones), 2)
+        # Cada empleado tiene exactamente una fila
+        for dist in distribuciones:
+            self.assertIn(dist.empleado_id, {emp_a.pk, emp_b.pk})
+        dist_a = next(d for d in distribuciones if d.empleado_id == emp_a.pk)
+        dist_b = next(d for d in distribuciones if d.empleado_id == emp_b.pk)
+        # La sucursal es la del snapshot, no la actual
+        self.assertEqual(dist_a.sucursal_id, self.matriz.pk)
+        self.assertEqual(dist_b.sucursal_id, self.bamoa.pk)
+        # Totales cuadran
+        self.assertEqual(dist_a.base_gravada + dist_b.base_gravada, D("4000.00"))
+        self.assertEqual(dist_a.monto_isn + dist_b.monto_isn, D("96.00"))
+
+    def test_cfdi_sustitucion_preserva_unico_aplicado(self):
+        """La sustitución por un CFDI nuevo deja sólo uno APLICADO."""
+        self._preparar_nomina_con_reparto()
+        cfdi_a = _cfdi_nov("CFDI-ISN-SUST-A", importe="4.80")
+        cfdi_b = _cfdi_nov("CFDI-ISN-SUST-B", importe="4.80")
+
+        preview_a = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi_a.uuid)
+        exp_a = aplicar_expediente_isn(preview_a)
+        self.assertEqual(exp_a.estado, ExpedienteISN.ESTADO_APLICADO)
+
+        # Marcar el primer CFDI como cancelado para que no sea candidato auto-detectado
+        CfdiDescargado.objects.filter(pk=cfdi_a.pk).update(estatus="CANCELADO")
+        preview_b = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi_b.uuid)
+        exp_b = aplicar_expediente_isn(preview_b)
+
+        self.assertEqual(exp_b.estado, ExpedienteISN.ESTADO_APLICADO)
+        exp_a.refresh_from_db()
+        self.assertEqual(exp_a.estado, ExpedienteISN.ESTADO_REEMPLAZADO)
+        self.assertEqual(
+            ExpedienteISN.objects.filter(estado=ExpedienteISN.ESTADO_APLICADO).count(), 1
+        )
+
+    def test_evidencia_duplicada_bloquea(self):
+        """Dos soportes contradictorios para el mismo empleado deben bloquear."""
+        _linea_normal(self.p1, self.emp_normal, D("100.00"))
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        l1 = _linea_historica(self.p1, self.emp_reparto, D("100.01"))
+        l2 = _linea_historica(self.p2, self.emp_reparto, D("0.00"))
+        _cargas_rcv(l2)
+        pcts = {self.matriz.pk: D("0.5"), self.bamoa.pk: D("0.5")}
+        # Crear dos soportes para el mismo empleado
+        _soporte_reparto([l1, l2], pcts, user=self.user, empleado_id=self.emp_reparto.pk)
+        # Segundo soporte con porcentajes distintos (duplicado contradictorio)
+        contenido2 = b"soporte-duplicado-2"
+        hash2 = _hashlib.sha256(contenido2).hexdigest()
+        pcts2 = {self.matriz.pk: D("0.6"), self.bamoa.pk: D("0.4")}
+        datos2 = {
+            "version": 1, "periodo": "2026-11", "empleado_id": self.emp_reparto.pk,
+            "lineas": {str(l1.pk): _firma(l1), str(l2.pk): _firma(l2)},
+            "sucursales": {str(sid): str(pct) for sid, pct in pcts2.items()},
+            "autorizacion": {
+                "source": "mcp__codex_app__read_thread",
+                "thread_id": "t-dup", "turn_id": "t-dup", "message_id": "m-dup",
+                "answer": "autorizado", "scope": "reparto_isn_noviembre",
+            },
+        }
+        imp2 = NominaImportacion.objects.create(
+            archivo_nombre="soporte-dup.pdf", archivo_hash=hash2,
+            archivo_contenido=contenido2, periodo=l2.periodo,
+            estatus=NominaImportacion.ESTATUS_SOPORTE, resumen={},
+        )
+        audit2 = AuditLog.objects.create(
+            action="DOCUMENT", model="rrhh.NominaImportacion",
+            object_id=str(imp2.pk), user=self.user,
+            payload={"reparto": datos2, "source_sha256": hash2},
+        )
+        imp2.resumen = {"repartos_historicos_sucursal": [
+            {"soporte_audit_id": audit2.pk, "datos": datos2},
+        ]}
+        imp2.save(update_fields=["resumen"])
+        _cfdi_nov("CFDI-ISN-DUPLICADO")
+
+        with self.assertRaisesMessage(ValueError, "reparto documentado y autorizado"):
+            preparar_expediente_isn(PERIODO_NOV, uuid="CFDI-ISN-DUPLICADO")
+
+    def test_evidencia_alterada_bloquea(self):
+        """Un soporte cuyo hash no cuadra no debe asignar reparto."""
+        _linea_normal(self.p1, self.emp_normal, D("100.00"))
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        l1 = _linea_historica(self.p1, self.emp_reparto, D("100.01"))
+        l2 = _linea_historica(self.p2, self.emp_reparto, D("0.00"))
+        _cargas_rcv(l2)
+        pcts = {self.matriz.pk: D("0.5"), self.bamoa.pk: D("0.5")}
+        importacion, _ = _soporte_reparto(
+            [l1, l2], pcts, user=self.user, empleado_id=self.emp_reparto.pk
+        )
+        # Alterar el contenido sin actualizar el hash → falla de verificación
+        NominaImportacion.objects.filter(pk=importacion.pk).update(
+            archivo_contenido=b"contenido-alterado"
+        )
+        _cfdi_nov("CFDI-ISN-ALTERADO")
+
+        with self.assertRaisesMessage(ValueError, "reparto documentado y autorizado"):
+            preparar_expediente_isn(PERIODO_NOV, uuid="CFDI-ISN-ALTERADO")
+
+    def test_historicos_con_sucursal_valida_conservan_snapshot(self):
+        # En producción sólo dos líneas de noviembre carecen de sucursal;
+        # los demás históricos ya la tienen y no requieren otro soporte.
+        self._preparar_nomina_con_reparto()
+        normales = NominaLinea.objects.filter(empleado=self.emp_normal)
+        normales.update(snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA)
+        cfdi = _cfdi_nov("ISN-MIXTO-HISTORICO", importe="4.80")
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        expediente = aplicar_expediente_isn(preview)
+        self.assertEqual(expediente.distribuciones.count(), 3)
+        self.assertEqual(expediente.metadata["empleados"], 2)
+        self.assertIn("empleados=2", preview.render())
+        normal = expediente.distribuciones.get(empleado=self.emp_normal)
+        self.assertEqual(normal.sucursal_id, self.matriz.pk)
+        self.assertEqual(normal.base_gravada, D("100.00"))
+        self.assertEqual(normal.monto_isn, D("2.40"))
+
+    def test_preview_no_puede_redistribuir_impuesto_conservando_total(self):
+        from dataclasses import replace
+        self._preparar_nomina_con_reparto()
+        cfdi = _cfdi_nov("ISN-PREVIEW-MONTO", importe="4.80")
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        filas = list(preview.filas)
+        filas[0] = replace(filas[0], monto_isn=filas[0].monto_isn + D("0.01"))
+        filas[1] = replace(filas[1], monto_isn=filas[1].monto_isn - D("0.01"))
+        adulterado = replace(preview, filas=tuple(filas))
+        with self.assertRaisesMessage(ValueError, "nomina cambio"):
+            aplicar_expediente_isn(adulterado)
+        self.assertFalse(ExpedienteISN.objects.exists())
+
+    def test_split_50_50_cierra_centavo_impar_del_impuesto(self):
+        self._preparar_nomina_con_reparto()
+        cfdi = _cfdi_nov("ISN-CENTAVO-IMPAR", importe="4.81")
+        preview = preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid)
+        expediente = aplicar_expediente_isn(preview)
+        destinos = list(expediente.distribuciones.filter(
+            empleado=self.emp_reparto).order_by("sucursal_id"))
+        self.assertEqual([d.monto_isn for d in destinos], [D("1.20"), D("1.21")])
+        self.assertEqual([d.base_gravada for d in destinos], [D("50.00"), D("50.01")])
+        self.assertEqual(expediente.distribuciones.aggregate(t=Sum("monto_isn"))["t"], cfdi.total)

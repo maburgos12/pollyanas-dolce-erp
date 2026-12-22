@@ -14,6 +14,8 @@ from django.utils import timezone
 
 from reportes.models import DistribucionISNEmpleado, ExpedienteISN
 from rrhh.models import NominaConceptoLinea, NominaLinea, NominaPeriodo
+
+from .services_reparto_nomina_documentado import leer_repartos_nomina_documentados
 from sat_client.models import CfdiDescargado
 
 
@@ -81,7 +83,7 @@ class PreviewExpedienteISN:
             f"base_declarada={base_declarada} diferencia={diferencia} "
             f"isn_calculado={self.isn_calculado:.2f} "
             f"diferencia_isn={self.diferencia_isn:.2f} "
-            f"estado_previsto={self.estado_previsto} empleados={len(self.filas)} "
+            f"estado_previsto={self.estado_previsto} empleados={len({fila.empleado_id for fila in self.filas})} "
             "exenciones="
             + ",".join(
                 f"{codigo}:{proporcion}"
@@ -296,7 +298,20 @@ def _bases_gravadas_y_snapshots(
     periodo: date,
     *,
     politica_exenciones: dict[str, Decimal] | None = None,
-) -> tuple[dict[int, Decimal], dict[int, tuple[str, int]], dict[str, Decimal]]:
+) -> tuple[
+    dict[int, Decimal],
+    dict[int, list[tuple[str, int]]],
+    dict[int, dict[int, Decimal]],
+    dict[str, Decimal],
+]:
+    """Devuelve (bases, snapshots, porcentajes_reparto, politica).
+
+    ``snapshots[emp_id]`` es una lista de (area_codigo, sucursal_id).  Para
+    empleados sin reparto tiene un único elemento; para empleados con reparto
+    histórico documentado tiene uno por sucursal autorizada.
+    ``porcentajes_reparto[emp_id]`` sólo está presente para empleados con
+    reparto y contiene ``{sucursal_id: porcentaje}``.
+    """
     fecha_mes = date(periodo.year, periodo.month, 1)
     uma_diaria = _uma_diaria_vigente(fecha_mes)
     politica = _normalizar_politica_exenciones(politica_exenciones)
@@ -325,24 +340,86 @@ def _bases_gravadas_y_snapshots(
     bases = {}
     empleado_ids = set()
     snapshots_por_empleado = defaultdict(set)
+    historicas_por_empleado: dict[int, set[bool]] = defaultdict(set)
     for linea in lineas:
-        if not linea.sucursal_snapshot_id or not linea.departamento_snapshot:
-            raise ValueError(
-                f"La linea de nomina {linea.pk} requiere snapshot de sucursal y departamento."
-            )
+        es_historica = (
+            linea.snapshot_origen == NominaLinea.SNAPSHOT_HISTORICA
+            and linea.sucursal_snapshot_id is None
+        )
+        historicas_por_empleado[linea.empleado_id].add(es_historica)
+        if es_historica:
+            # Línea histórica: no tiene sucursal pero debe tener departamento.
+            if not linea.departamento_snapshot:
+                raise ValueError(
+                    f"La linea historica {linea.pk} requiere snapshot de departamento."
+                )
+        else:
+            if not linea.sucursal_snapshot_id or not linea.departamento_snapshot:
+                raise ValueError(
+                    f"La linea de nomina {linea.pk} requiere snapshot de sucursal y departamento."
+                )
         empleado_ids.add(linea.empleado_id)
         bases[linea.empleado_id] = ZERO
         snapshots_por_empleado[linea.empleado_id].add(
             (linea.departamento_snapshot, linea.sucursal_snapshot_id)
         )
 
-    snapshots = {}
-    for empleado_id in sorted(empleado_ids):
-        if len(snapshots_por_empleado[empleado_id]) != 1:
+    # Empleados que mezclan líneas históricas y normales no están permitidos.
+    for emp_id, tipos in historicas_por_empleado.items():
+        if len(tipos) > 1:
+            raise ValueError(
+                f"El empleado {emp_id} mezcla lineas con snapshot historico y normal."
+            )
+
+    historicas = {
+        emp_id for emp_id, tipos in historicas_por_empleado.items() if True in tipos
+    }
+
+    porcentajes_reparto: dict[int, dict[int, Decimal]] = {}
+    snapshots: dict[int, list[tuple[str, int]]] = {}
+
+    # Empleados normales: snapshot único y consistente entre quincenas.
+    for empleado_id in sorted(empleado_ids - historicas):
+        snaps = snapshots_por_empleado[empleado_id]
+        if len(snaps) != 1:
             raise ValueError(
                 f"El empleado {empleado_id} tiene snapshot inconsistente entre quincenas."
             )
-        snapshots[empleado_id] = next(iter(snapshots_por_empleado[empleado_id]))
+        area_codigo, sucursal_id = next(iter(snaps))
+        snapshots[empleado_id] = [(area_codigo, sucursal_id)]
+
+    # Empleados históricos: busca reparto documentado y autorizado.
+    if historicas:
+        lineas_hist = list(
+            NominaLinea.objects.filter(
+                pk__in=[l.pk for l in lineas if l.empleado_id in historicas],
+            )
+            .select_related("periodo")
+            .prefetch_related("conceptos")
+        )
+        repartos_nomina = leer_repartos_nomina_documentados(periodo, lineas_hist)
+        pcts_por_empleado = repartos_nomina.get("porcentajes", {})
+        for emp_id in sorted(historicas):
+            snaps = snapshots_por_empleado[emp_id]
+            if len(snaps) != 1:
+                raise ValueError(
+                    f"El empleado {emp_id} historico tiene snapshot inconsistente entre quincenas."
+                )
+            area_codigo, suc_id = next(iter(snaps))
+            if suc_id is not None:
+                raise ValueError(
+                    f"El empleado {emp_id} historico tiene sucursal en snapshot; use linea normal."
+                )
+            pcts = pcts_por_empleado.get(emp_id)
+            if not pcts:
+                raise ValueError(
+                    f"El empleado {emp_id} tiene linea de nomina historica sin sucursal "
+                    f"pero no tiene reparto documentado y autorizado para el mes."
+                )
+            porcentajes_reparto[emp_id] = pcts
+            snapshots[emp_id] = [
+                (area_codigo, dest_id) for dest_id in sorted(pcts)
+            ]
 
     conceptos_mes = list(
         NominaConceptoLinea.objects.filter(
@@ -453,7 +530,7 @@ def _bases_gravadas_y_snapshots(
         empleado_id: money(base)
         for empleado_id, base in sorted(bases.items())
     }
-    return bases_normalizadas, snapshots, politica
+    return bases_normalizadas, snapshots, porcentajes_reparto, politica
 
 
 def bases_gravadas_empleados(
@@ -461,7 +538,7 @@ def bases_gravadas_empleados(
     *,
     politica_exenciones: dict[str, Decimal] | None = None,
 ) -> dict[int, Decimal]:
-    bases, _, _ = _bases_gravadas_y_snapshots(
+    bases, _, _, _ = _bases_gravadas_y_snapshots(
         periodo,
         politica_exenciones=politica_exenciones,
     )
@@ -510,6 +587,36 @@ def _resolver_cfdi_isn(periodo: date, uuid: str | None) -> CfdiDescargado:
     return candidatos[0]
 
 
+def _filas_isn(bases, snapshots, porcentajes_reparto, montos):
+    """Desglosa cada persona sin alterar su base ni su cuota mensual de ISN."""
+    filas_list = []
+    for empleado_id, base in sorted(bases.items()):
+        suc_entradas = snapshots[empleado_id]
+        if len(suc_entradas) == 1:
+            area_codigo, sucursal_id = suc_entradas[0]
+            filas_list.append(FilaPreviewISN(
+                empleado_id=empleado_id,
+                base_gravada=money(base),
+                monto_isn=money(montos[empleado_id]),
+                area_codigo=area_codigo,
+                sucursal_id=sucursal_id,
+            ))
+        else:
+            # Reparto histórico: prorratea base e ISN de esta persona por sucursal.
+            pcts = porcentajes_reparto[empleado_id]
+            bases_suc = prorratear_isn(pcts, base)
+            isns_suc = prorratear_isn(pcts, montos[empleado_id])
+            for area_codigo, sucursal_id in sorted(suc_entradas, key=lambda x: x[1]):
+                filas_list.append(FilaPreviewISN(
+                    empleado_id=empleado_id,
+                    base_gravada=bases_suc[sucursal_id],
+                    monto_isn=isns_suc[sucursal_id],
+                    area_codigo=area_codigo,
+                    sucursal_id=sucursal_id,
+                ))
+    return tuple(filas_list)
+
+
 def preparar_expediente_isn(
     periodo: date,
     *,
@@ -526,7 +633,7 @@ def preparar_expediente_isn(
     if periodo_cfdi != periodo:
         raise ValueError("El periodo del CFDI no coincide con el periodo solicitado.")
 
-    bases, snapshots, politica_exenciones = _bases_gravadas_y_snapshots(
+    bases, snapshots, porcentajes_reparto, politica_exenciones = _bases_gravadas_y_snapshots(
         periodo,
         politica_exenciones=politica_exenciones,
     )
@@ -542,16 +649,7 @@ def preparar_expediente_isn(
     if abs(diferencia_isn) > TOLERANCIA_ISN_CALCULADO:
         estado_previsto = ExpedienteISN.ESTADO_DISCREPANCIA
 
-    filas = tuple(
-        FilaPreviewISN(
-            empleado_id=empleado_id,
-            base_gravada=money(base),
-            monto_isn=money(montos[empleado_id]),
-            area_codigo=snapshots[empleado_id][0],
-            sucursal_id=snapshots[empleado_id][1],
-        )
-        for empleado_id, base in sorted(bases.items())
-    )
+    filas = _filas_isn(bases, snapshots, porcentajes_reparto, montos)
     return PreviewExpedienteISN(
         cfdi=cfdi,
         cfdi_uuid=cfdi.uuid,
@@ -573,9 +671,9 @@ def _validar_preview(preview: PreviewExpedienteISN) -> None:
         raise ValueError("El periodo de ISN debe ser el primer dia del mes.")
     if not preview.filas:
         raise ValueError("El preview de ISN no contiene empleados.")
-    empleado_ids = [fila.empleado_id for fila in preview.filas]
-    if len(empleado_ids) != len(set(empleado_ids)):
-        raise ValueError("El preview de ISN contiene empleados duplicados.")
+    pares_emp_suc = [(fila.empleado_id, fila.sucursal_id) for fila in preview.filas]
+    if len(pares_emp_suc) != len(set(pares_emp_suc)):
+        raise ValueError("El preview de ISN contiene pares empleado/sucursal duplicados.")
     if any(
         fila.base_gravada < ZERO or fila.monto_isn < ZERO
         for fila in preview.filas
@@ -749,7 +847,7 @@ def _validar_o_enriquecer_existente(
 
     snapshots_guardados = tuple(
         existente.distribuciones.select_for_update()
-        .order_by("empleado_id")
+        .order_by("empleado_id", "sucursal_id")
         .values_list(
             "empleado_id",
             "base_gravada",
@@ -814,32 +912,18 @@ def _aplicar_expediente_isn_una_vez(
         ):
             raise ValueError("El CFDI cambio despues de preparar el preview de ISN.")
 
-        bases_actuales, snapshots_actuales, politica_actual = (
+        bases_actuales, snapshots_actuales, porcentajes_reparto_actuales, politica_actual = (
             _bases_gravadas_y_snapshots(
                 preview.periodo,
                 politica_exenciones=dict(preview.politica_exenciones),
             )
         )
-        filas_actuales = tuple(
-            (
-                empleado_id,
-                money(base),
-                snapshots_actuales[empleado_id][0],
-                snapshots_actuales[empleado_id][1],
-            )
-            for empleado_id, base in sorted(bases_actuales.items())
-        )
-        filas_preview = tuple(
-            (
-                fila.empleado_id,
-                money(fila.base_gravada),
-                fila.area_codigo,
-                fila.sucursal_id,
-            )
-            for fila in preview.filas
+        filas_actuales = _filas_isn(
+            bases_actuales, snapshots_actuales, porcentajes_reparto_actuales,
+            prorratear_isn(bases_actuales, importe_cfdi),
         )
         if (
-            filas_actuales != filas_preview
+            filas_actuales != preview.filas
             or tuple(politica_actual.items()) != preview.politica_exenciones
         ):
             raise ValueError("La nomina cambio despues de preparar el preview de ISN.")
@@ -886,7 +970,7 @@ def _aplicar_expediente_isn_una_vez(
             ),
             aplicado_en=None,
             metadata={
-                "empleados": len(preview.filas),
+                "empleados": len({fila.empleado_id for fila in preview.filas}),
                 "diferencia_base": (
                     str(diferencia_base) if diferencia_base is not None else None
                 ),
