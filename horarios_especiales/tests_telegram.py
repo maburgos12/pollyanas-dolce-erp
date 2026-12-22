@@ -291,7 +291,7 @@ Seguimos atendiendo sus pedidos con el gusto de siempre dentro de este horario. 
         with patch('horarios_especiales.services.consumer_receipts.timezone.now', return_value=monday):
             consumer_receipts(row.request)
         checked = row.request.execution_summary_json['consumer_readback']['pairs']
-        self.assertEqual(len(checked), 67)
+        self.assertEqual(len(checked), 74)
         self.assertNotIn('EL_TUNEL:2026-11-25', checked)
 
     def test_local_ai_keeps_wednesday_and_replaces_only_the_approval_button(self):
