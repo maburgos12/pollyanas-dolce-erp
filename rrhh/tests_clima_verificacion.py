@@ -158,7 +158,7 @@ class VerificacionClimaTests(TestCase):
         self.persona.save(update_fields=["respondio"])
         self.client.force_login(self.admin)
         detalle = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
-        self.assertContains(detalle, "Formulario recibido · autoría por confirmar")
+        self.assertContains(detalle, "Vínculo por revisar")
         self.assertNotContains(detalle, "valor privado")
 
     @patch("rrhh.services_clima_verificacion.whatsapp.configuracion_faltante", return_value=[])
@@ -182,7 +182,7 @@ class VerificacionClimaTests(TestCase):
         self.assertIsNotNone(ParticipanteClima.objects.get(pk=self.persona.pk).autoria_confirmada_en)
         self.client.force_login(self.admin)
         self.assertContains(self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk])),
-                            "Formulario y autoría confirmados")
+                            "Formulario completo de liga individual")
 
     def test_migracion_conserva_referencia_cifrada_sin_leer_respuestas(self):
         from importlib import import_module

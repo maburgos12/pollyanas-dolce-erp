@@ -39,6 +39,23 @@ class PreparacionClimaTests(TestCase):
         self.assertEqual(sum(q["type"] == "choice" for s in campana.cuestionario["sections"] for q in s["questions"]), 23)
         self.assertEqual(sum(q["type"] == "text" for s in campana.cuestionario["sections"] for q in s["questions"]), 3)
 
+    def test_campana_guarda_foto_del_equipo_directo_de_direccion(self):
+        director = Empleado.objects.create(nombre="Director de prueba",
+                                           nivel_organizacional=Empleado.NIVEL_DIRECCION)
+        self.active.jefe_directo = director
+        self.active.nivel_organizacional = Empleado.NIVEL_JEFATURA
+        self.active.save()
+        self.client.force_login(self.admin)
+        self.client.post(self.url, {
+            "titulo": "Clima dirección", "fecha_cierre": (timezone.localdate() + timedelta(days=14)).isoformat(),
+            "empleados": [str(self.active.pk), str(director.pk)],
+        })
+        participante = ParticipanteClima.objects.get(empleado=self.active)
+        self.assertTrue(participante.es_equipo_direccion)
+        director.jefe_directo = None
+        director.save()
+        self.assertTrue(ParticipanteClima.objects.get(pk=participante.pk).es_equipo_direccion)
+
     def test_listado_distingue_campana_activa_de_borrador(self):
         fecha = timezone.localdate() + timedelta(days=14)
         CampanaClima.objects.create(
@@ -167,22 +184,29 @@ class PreparacionClimaTests(TestCase):
         RespuestaClima.objects.create(campana=campana, departamento="PRODUCCION", respuestas={"q_0": "De acuerdo"})
         self.client.force_login(self.admin)
         response = self.client.get(reverse("rrhh:clima_detalle", args=[campana.pk]))
-        self.assertContains(response, "al menos cinco encuestas completas")
+        self.assertContains(response, "al menos cinco formularios completos y únicos")
         self.assertNotContains(response, "De acuerdo: 1")
 
     def test_resultados_muestran_avance_de_encuestas_completas_sin_revelar_respuestas(self):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+
         campana = CampanaClima.objects.create(
             titulo="Diciembre", fecha_cierre=timezone.localdate() + timedelta(days=14),
             cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True,
         )
         for indice in range(57):
             empleado = Empleado.objects.create(nombre=f"Persona {indice}")
-            ParticipanteClima.objects.create(
+            persona = ParticipanteClima.objects.create(
                 campana=campana, empleado=empleado, nombre=empleado.nombre,
                 respondio=indice < 9,
             )
             if indice < 9:
-                RespuestaClima.objects.create(campana=campana, departamento="Producción", respuestas={"q_0": "De acuerdo"})
+                datos = {f"q_{i}": pregunta["options"][0] if pregunta["type"] == "choice" else "Sin comentarios"
+                         for i, pregunta in enumerate(q for s in QUESTIONNAIRE["sections"] for q in s["questions"])}
+                respuesta = RespuestaClima.objects.create(campana=campana, departamento=persona.departamento,
+                                                          respuestas=datos)
+                persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+                persona.save(update_fields=["respuesta_ref_cifrada"])
         self.client.force_login(self.admin)
         response = self.client.get(reverse("rrhh:clima_detalle", args=[campana.pk]))
         self.assertContains(response, "9 de 57")
@@ -195,17 +219,34 @@ class PreparacionClimaTests(TestCase):
             titulo="Prueba", fecha_cierre=timezone.localdate() + timedelta(days=14),
             cuestionario=QUESTIONNAIRE, creada_por=self.admin, recepcion_habilitada=True,
         )
-        for area in ["Producción"] * 5 + ["Ventas"]:
-            RespuestaClima.objects.create(campana=campana, departamento=area, respuestas={"q_0": "De acuerdo"})
+        from .services_clima_verificacion import cifrar_respuesta_ref
+        preguntas = [q for s in QUESTIONNAIRE["sections"] for q in s["questions"]]
+        datos = {f"q_{i}": q["options"][0] if q["type"] == "choice" else "Sin comentarios"
+                 for i, q in enumerate(preguntas)}
+        for indice, area in enumerate(["Producción"] * 5 + ["Ventas"]):
+            empleado = Empleado.objects.create(nombre=f"Persona {indice}")
+            respuesta = RespuestaClima.objects.create(campana=campana, departamento=area, respuestas=datos)
+            ParticipanteClima.objects.create(campana=campana, empleado=empleado, nombre=empleado.nombre,
+                                            respondio=True, autoria_confirmada_en=timezone.now(),
+                                            respuesta_ref_cifrada=cifrar_respuesta_ref(respuesta.pk))
         self.client.force_login(self.admin)
         url = reverse("rrhh:clima_detalle", args=[campana.pk])
         self.assertNotContains(self.client.get(url), "Toda la campaña · 6 respuestas")
         campana.recepcion_habilitada = False
         campana.save(update_fields=["recepcion_habilitada"])
+        self.assertContains(self.client.get(url), "Activar resultados")
+        self.assertNotContains(self.client.get(url), "Toda la campaña · 6 respuestas")
+        self.assertEqual(self.client.get(reverse("rrhh:clima_resultados_pdf", args=[campana.pk])).status_code, 404)
+        self.client.post(reverse("rrhh:clima_accion", args=[campana.pk]), {"accion": "publicar_resultados"})
         response = self.client.get(url)
-        self.assertContains(response, "Toda la campaña · 6 respuestas")
+        self.assertEqual([(grupo["nombre"], grupo["total"]) for grupo in response.context["resultados"]],
+                         [("Toda la campaña", 6)])
         self.assertNotContains(response, "Producción · 5 respuestas")
         self.assertNotContains(response, "Ventas · 1 respuesta")
+        pdf = self.client.get(reverse("rrhh:clima_resultados_pdf", args=[campana.pk]))
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
 
     def test_cobertura_actual_detecta_contactos_compartidos_sin_mostrarlos(self):
         self.active.email = "Compartido@Example.com"
@@ -500,34 +541,38 @@ class ControlCampanaClimaTests(TestCase):
         return self.client.post(self.url, {"accion": accion, **datos}, HTTP_ACCEPT="application/json")
 
     def test_tabla_seguimiento_prioriza_pendientes_sin_mostrar_respuestas(self):
+        from .services_clima_verificacion import cifrar_respuesta_ref
+
         pendiente = Empleado.objects.create(nombre="ANA PENDIENTE")
         ParticipanteClima.objects.create(campana=self.campana, empleado=pendiente, nombre=pendiente.nombre)
         self.persona.respondio = True
-        self.persona.save(update_fields=["respondio"])
-        RespuestaClima.objects.create(
-            campana=self.campana, departamento="Producción", respuestas={"q_0": "Dato privado de Paula"},
-        )
+        datos = {f"q_{i}": pregunta["options"][0] if pregunta["type"] == "choice" else "Dato privado de Paula"
+                 for i, pregunta in enumerate(q for s in QUESTIONNAIRE["sections"] for q in s["questions"])}
+        respuesta = RespuestaClima.objects.create(campana=self.campana, departamento=self.persona.departamento,
+                                                  respuestas=datos)
+        self.persona.respuesta_ref_cifrada = cifrar_respuesta_ref(respuesta.pk)
+        self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
         self.campana.recepcion_habilitada = True
         self.campana.save(update_fields=["recepcion_habilitada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         self.assertContains(response, "1 sin formulario")
-        self.assertContains(response, "1 recibido · 0 con autoría confirmada, de 2 accesos")
-        self.assertContains(response, "1 formulario requiere confirmar autoría")
+        self.assertContains(response, "1 formulario completo")
+        self.assertContains(response, "El QR y el mensaje de WhatsApp abren la misma liga individual")
         self.assertNotContains(response, "Dato privado de Paula")
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
         self.assertLess(tabla.index("ANA PENDIENTE"), tabla.index("LUGO ESPINOZA PAULA"))
-        self.assertIn("Formulario recibido · autoría por confirmar", tabla)
+        self.assertIn("Formulario completo de liga individual", tabla)
+        self.assertIn("Sin código registrado", tabla)
         self.assertIn("Sin formulario", tabla)
 
-    def test_recibo_cifrado_no_prueba_autoria(self):
+    def test_registro_sin_respuesta_ligada_requiere_revision(self):
         self.persona.respondio = True
         self.persona.respuesta_ref_cifrada = "referencia-cifrada"
         self.persona.save(update_fields=["respondio", "respuesta_ref_cifrada"])
         response = self.client.get(reverse("rrhh:clima_detalle", args=[self.campana.pk]))
         tabla = response.content.decode().split('id="seguimiento-clima"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Formulario recibido", tabla)
-        self.assertIn("autoría por confirmar", tabla)
-        self.assertNotIn("Respondió", tabla)
+        self.assertIn("Vínculo por revisar", tabla)
+        self.assertContains(response, "0 formularios completos")
 
     def test_envio_inmediato_va_a_cola_de_notificaciones(self):
         from config.celery import app

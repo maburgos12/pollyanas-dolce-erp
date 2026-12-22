@@ -61,6 +61,15 @@ Cada entrada lleva:
 
 ## Entradas
 
+### 2026-12-21 11:55 — Publicación de resultados de clima (America/Mazatlan)
+
+- **Quién**: Codex, tarea `clima-resultados-20261221`, rama `codex/clima-publicar-resultados`.
+- **Archivos reclamados**: `rrhh/views_clima.py`, `rrhh/urls.py`, `rrhh/templates/rrhh/clima_detalle.html`, `static/css/clima.css`, `rrhh/services_clima_resultados.py`, `rrhh/tests_clima_resultados.py`.
+- **Qué entregó**: botón explícito, agregados por tema y áreas seguras, PDF imprimible; 44 pruebas locales del módulo y flujo sintético en navegador validados. PR/CI/despliegue pendientes al registrar esta entrada.
+- **Qué espera del otro**: nada. El lote histórico sin autoría confirmada no se incorporará por inferencia.
+- **Orden de publicación**: después del CI y deploy del mismo cambio; no depende de otra rama identificada.
+
+
 ### 2026-12-07 21:30 — Compuerta de pendientes del reparto histórico
 
 - **Quién**: Claude Code (rama `codex/reportes-reparto-pendiente-parcial`) y el hilo
@@ -451,3 +460,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Resultado esperado:** conservar una predicción semanal original con su desglose de producto y mostrarla frente a ventas reales del corte correspondiente; precisión sólo para semanas completas con snapshot guardado. No reconstruir semanas históricas sin pronóstico original ni tocar el presupuesto mensual por producto.
 - **Coordinación:** revisión de Claude Code en modo lectura después del diff; validación aritmética local por el router existente si un nodo está disponible. Sin cambios a `ventas`, Point, permisos, navegación, servicios de producción o producción operativa.
 - **Estado:** en curso. No hay dependencia de publicación identificada; sin despliegue ni activación de datos operativos en esta tarea local.
+
+### 2026-12-21 11:29 — Identidad de la rosca de enero 2026
+
+- **Quién**: Codex, rama `codex/rentabilidad-costos-historicos-2026`.
+- **Archivos**: `rentabilidad/services_costos.py` y `rentabilidad/tests_costos_fuente.py`.
+- **Alcance**: acreditar el costo unitario de Point del SKU 0621 sólo en enero de 2026, con el corte mensual de la receta identificada y sus movimientos comprobados.
+- **Orden de publicación**: la lectura se publica tras revisión y CI. La captura documentada se verifica en el consumidor del cambio antes de completar el registro. La revisión de octubre #46 se conserva.

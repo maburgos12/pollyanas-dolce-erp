@@ -2936,6 +2936,7 @@ class ParticipanteClima(models.Model):
     nombre = models.CharField(max_length=180)
     departamento = models.CharField(max_length=40, blank=True)
     sucursal = models.CharField(max_length=120, blank=True)
+    es_equipo_direccion = models.BooleanField(default=False)
     respondio = models.BooleanField(default=False)
     acceso_version = models.PositiveIntegerField(default=1)
     liga_consultada_en = models.DateTimeField(null=True, blank=True)
