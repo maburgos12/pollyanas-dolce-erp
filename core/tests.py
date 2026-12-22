@@ -724,6 +724,39 @@ class DashboardForecastRobustnessTests(TestCase):
         self.assertEqual(result["recetas_con_desviacion"], 0)
         self.assertTrue(result["data_unavailable"])
 
+    def test_materialized_dashboard_path_includes_weekly_forecast_tracking(self):
+        from django.http import HttpResponse
+        from core.views import dashboard
+
+        user = get_user_model().objects.create_superuser(
+            username="weekly_forecast_materialized",
+            email="weekly_forecast_materialized@example.com",
+            password="test12345",
+        )
+        request = RequestFactory().get("/dashboard/")
+        request.user = user
+        cutoff_date = date(2026, 12, 20)
+        forecast_panel = {"forecast_amount": Decimal("100.00")}
+        tracking_context = {"available": True, "week_label": "21 Dec – 27 Dec"}
+
+        with (
+            patch("core.views.is_branch_capture_only", return_value=False),
+            patch("core.views._can_open_dashboard", return_value=True),
+            patch("core.views._dashboard_materialized_executive_context", return_value={
+                "daily_sales_snapshot": {"date": cutoff_date},
+                "forecast_panel": forecast_panel,
+                "executive_panels": {"sales_closed_cutoff_date": cutoff_date},
+            }),
+            patch("core.views._dashboard_operation_questions", return_value=[]),
+            patch("core.views._build_dashboard_weekly_forecast_tracking", return_value=tracking_context) as builder,
+            patch("core.views.render", return_value=HttpResponse("ok")) as render,
+        ):
+            dashboard(request)
+
+        builder.assert_called_once_with(forecast_panel=forecast_panel, sales_cutoff_date=cutoff_date)
+        self.assertEqual(render.call_args.args[1], "core/dashboard_executive.html")
+        self.assertEqual(render.call_args.args[2]["weekly_forecast_tracking"], tracking_context)
+
 
 class BranchCatalogTests(TestCase):
     def test_sinaloa_leyva_enters_network_on_opening_and_preserves_leyva(self):
