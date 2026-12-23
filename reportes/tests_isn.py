@@ -854,6 +854,52 @@ class ISNSourceTests(TestCase):
         with self.assertRaises(ValueError):
             bases_gravadas_empleados(date(2026, 8, 1))
 
+    def test_normal_total_incluye_32_sigue_rechazada(self):
+        """Línea normal con total_percepciones = suma incluyendo 32 → sigue rechazada."""
+        empleado = self._crear_empleado(codigo="E-NORMAL-32-TOTAL")
+        periodos = self._crear_mes_valido(
+            empleado=empleado,
+            anio=2026,
+            mes=8,
+            conceptos_primera=(("1", D("1000.00")), ("32", D("300.00"))),
+            conceptos_segunda=(("1", D("500.00")),),
+        )
+        # Fijamos total_percepciones incluyendo 32 (convención incorrecta para línea normal)
+        NominaLinea.objects.filter(periodo=periodos[0], empleado=empleado).update(
+            total_percepciones=D("1300.00")
+        )
+
+        with self.assertRaisesMessage(ValueError, "total_percepciones"):
+            bases_gravadas_empleados(date(2026, 8, 1))
+
+
+    def test_historica_con_sucursal_acepta_32_incluido_sin_cambiar_base(self):
+        empleado = self._crear_empleado(codigo="E-HIST-SUC-32")
+        periodos = self._crear_mes_valido(
+            empleado=empleado, anio=2026, mes=8,
+            conceptos_primera=(("1", D("1000.00")), ("32", D("300.00"))),
+            conceptos_segunda=(("1", D("500.00")),),
+        )
+        base_original = bases_gravadas_empleados(date(2026, 8, 1))
+        lineas = NominaLinea.objects.filter(periodo__in=periodos, empleado=empleado)
+        self.assertFalse(lineas.filter(sucursal_snapshot__isnull=True).exists())
+        lineas.update(snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA)
+        lineas.filter(periodo=periodos[0]).update(total_percepciones=D("1300.00"))
+        self.assertEqual(bases_gravadas_empleados(date(2026, 8, 1)), base_original)
+
+    def test_historica_con_sucursal_rechaza_diferencia_no_explicada(self):
+        empleado = self._crear_empleado(codigo="E-HIST-SUC-ERROR")
+        periodos = self._crear_mes_valido(
+            empleado=empleado, anio=2026, mes=8,
+            conceptos_primera=(("1", D("1000.00")), ("32", D("300.00"))),
+            conceptos_segunda=(("1", D("500.00")),),
+        )
+        lineas = NominaLinea.objects.filter(periodo__in=periodos, empleado=empleado)
+        lineas.update(snapshot_origen=NominaLinea.SNAPSHOT_HISTORICA)
+        lineas.filter(periodo=periodos[0]).update(total_percepciones=D("1305.00"))
+        with self.assertRaisesMessage(ValueError, "total_percepciones"):
+            bases_gravadas_empleados(date(2026, 8, 1))
+
 
 class ISNApplicationTests(TestCase):
     PERIODO = date(2026, 8, 1)
@@ -2377,3 +2423,81 @@ class ISNRepartoHistoricoTests(TestCase):
         self.assertEqual([d.monto_isn for d in destinos], [D("1.20"), D("1.21")])
         self.assertEqual([d.base_gravada for d in destinos], [D("50.00"), D("50.01")])
         self.assertEqual(expediente.distribuciones.aggregate(t=Sum("monto_isn"))["t"], cfdi.total)
+
+    # --- Validación de doble convención de total_percepciones (concepto 32) ---
+
+    def _nomina_historica_con_32(self, total_percepcion, importe_base=D("100.01"), importe_32=D("300.00")):
+        """Nómina de noviembre: empleado normal + empleado histórico con concepto 32.
+
+        La firma del soporte se calcula con ``total_percepcion`` ya aplicado, de
+        modo que la verificación de integridad pasa independientemente del valor
+        elegido.  Devuelve (l1, l2) del empleado con reparto histórico.
+        """
+        _linea_normal(self.p1, self.emp_normal, D("100.00"))
+        _linea_normal(self.p2, self.emp_normal, D("0.00"))
+        l1 = _linea_historica(self.p1, self.emp_reparto, importe_base)
+        l2 = _linea_historica(self.p2, self.emp_reparto, D("0.00"))
+        NominaConceptoLinea.objects.create(
+            linea=l1, tipo=NominaConceptoLinea.TIPO_PERCEPCION,
+            codigo_concepto="32", nombre="Despensa", importe=importe_32,
+        )
+        # El lector firmado requiere las tres obligaciones mensuales de RCV.
+        _cargas_rcv(l2)
+        # Fijar total_percepciones ANTES de calcular la firma del soporte.
+        NominaLinea.objects.filter(pk=l1.pk).update(total_percepciones=total_percepcion)
+        pcts = {self.matriz.pk: D("0.5"), self.bamoa.pk: D("0.5")}
+        _soporte_reparto([l1, l2], pcts, user=self.user, empleado_id=self.emp_reparto.pk)
+        return l1, l2
+
+    def test_historica_total_incluye_32_pasa_validacion(self):
+        """HISTORICA con total_percepciones = base + 32 (convención histórica) → válido."""
+        importe_base = D("100.01")
+        importe_32 = D("300.00")
+        self._nomina_historica_con_32(
+            total_percepcion=importe_base + importe_32,
+            importe_base=importe_base, importe_32=importe_32,
+        )
+
+        bases = bases_gravadas_empleados(PERIODO_NOV)
+
+        self.assertIn(self.emp_reparto.id, bases)
+
+    def test_historica_total_excluye_32_pasa_validacion(self):
+        """HISTORICA con total_percepciones = base sin 32 (convención normal) → válido."""
+        importe_base = D("100.01")
+        importe_32 = D("300.00")
+        self._nomina_historica_con_32(
+            total_percepcion=importe_base,
+            importe_base=importe_base, importe_32=importe_32,
+        )
+
+        bases = bases_gravadas_empleados(PERIODO_NOV)
+
+        self.assertIn(self.emp_reparto.id, bases)
+
+    def test_historica_diferencia_ajena_a_32_rechazada(self):
+        """HISTORICA con total_percepciones ≠ base±32 en más de 1 centavo → rechazada."""
+        importe_base = D("100.01")
+        importe_32 = D("300.00")
+        # Total que no coincide ni sin-32 ni con-32
+        self._nomina_historica_con_32(
+            total_percepcion=importe_base + D("50.00"),
+            importe_base=importe_base, importe_32=importe_32,
+        )
+
+        with self.assertRaisesMessage(ValueError, "total_percepciones"):
+            bases_gravadas_empleados(PERIODO_NOV)
+
+    def test_base_e_impuesto_identicos_independiente_de_convencion_total(self):
+        bases, filas = [], []
+        for total in (D("400.01"), D("100.01")):
+            # Cada representación conserva evidencia firmada coherente y se revierte
+            # antes del siguiente caso; no se modifica un soporte ya validado.
+            with transaction.atomic():
+                self._nomina_historica_con_32(total_percepcion=total)
+                bases.append(bases_gravadas_empleados(PERIODO_NOV))
+                cfdi = _cfdi_nov("ISN-DOS-CONVENCIONES", importe="4.81")
+                filas.append(preparar_expediente_isn(PERIODO_NOV, uuid=cfdi.uuid).filas)
+                transaction.set_rollback(True)
+        self.assertEqual(bases[0], bases[1])
+        self.assertEqual(filas[0], filas[1])

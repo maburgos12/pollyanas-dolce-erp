@@ -446,13 +446,22 @@ def _bases_gravadas_y_snapshots(
             raise ValueError(
                 f"La linea de nomina {linea.pk} no tiene conceptos de percepcion."
             )
-        if abs(
-            money(percepciones_pagadas_por_linea[linea.pk])
-            - money(linea.total_percepciones or ZERO)
-        ) > CENT:
-            raise ValueError(
-                f"La linea de nomina {linea.pk} no cuadra total_percepciones contra sus conceptos."
-            )
+        total_tp = money(linea.total_percepciones or ZERO)
+        sin_32 = money(percepciones_pagadas_por_linea[linea.pk])
+        if abs(sin_32 - total_tp) > CENT:
+            # Líneas HISTORICA: aceptar también la convención que incluye el
+            # concepto 32 en total_percepciones.
+            # Las líneas normales sólo admiten la convención sin 32.
+            if linea.snapshot_origen == NominaLinea.SNAPSHOT_HISTORICA:
+                con_32 = money(percepciones_por_linea[linea.pk])
+                if abs(con_32 - total_tp) > CENT:
+                    raise ValueError(
+                        f"La linea de nomina {linea.pk} no cuadra total_percepciones contra sus conceptos."
+                    )
+            else:
+                raise ValueError(
+                    f"La linea de nomina {linea.pk} no cuadra total_percepciones contra sus conceptos."
+                )
     aguinaldos_previos = defaultdict(lambda: ZERO)
     aguinaldos_mes = defaultdict(lambda: ZERO)
     for concepto in conceptos_mes:

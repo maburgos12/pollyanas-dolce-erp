@@ -504,3 +504,10 @@ Comisiones documentales: se añade únicamente `/storage/controles_financieros/`
 - **Límites:** octubre revisión #46 se conserva inmutable. No interviene el paquete de costos enero-agosto ni sus worktrees.
 - **Recursos:** Compose local `rentabilidad_isn_20261222`, puerto55473, volumen exclusivo `rentabilidad_isn_20261222_isn_pg`, propietario Codex. Sólo pruebas sintéticas PostgreSQL16.
 - **Orden:** revisión, pruebas, CI vigente, publicación oficial, captura nativa del CFDI y verificación del cierre noviembre.
+
+### 2026-12-22 · Continuidad ISN: totales históricos con despensa
+
+- **Tarea:** `rentabilidad-isn-percepciones-20261222`, rama `codex/rentabilidad-isn-percepciones`, continuación del #1983 instalado; propietario Codex Rentabilidad, implementación Claude Sonnet y revisión Opus/Codex.
+- **Reserva:** `reportes/services_isn.py` y `reportes/tests_isn.py`; reconocer las dos convenciones exactas del total en nóminas históricas, incluidas las que ya tienen sucursal. La base fiscal y las exenciones conservan sus cálculos existentes.
+- **Evidencia:** 158 pruebas locales aprobadas y previsualización transaccional revertida sobre los 143 registros reales de noviembre: 75 personas, 76 destinos, ISN $17,245.00, reparto Matriz/Bamoa firmado y cero pendientes. Resultado noviembre $399,824.57. Falta CI y captura definitiva.
+- **Octubre #46:** conserva sus actos y resultado $541,701.33. Se documentó la diferencia preexistente de $18.22 del control no sumable de merma (consolidación 21-dic); esta tarea no modifica sus registros ni solicita reapertura.
