@@ -20,6 +20,9 @@ from reportes.services_inventory_traceability import InventoryAuditMaterializer
 
 logger = logging.getLogger(__name__)
 
+AUDIT_REFRESH_BATCH_SECONDS = 180
+AUDIT_REFRESH_QUEUE_TIMEOUT = AUDIT_REFRESH_BATCH_SECONDS + 300
+
 
 def _month(value):
     return month_start(date.fromisoformat(value + "-01") if isinstance(value, str) else value)
@@ -161,10 +164,17 @@ def enqueue_inventory_audit_months(months):
             token = uuid4().hex
             try:
                 cache.set(f"inventory-audit:dirty:{month}", token, timeout=86400)
-                if cache.add(key, token, timeout=300):
+                # Keep the deadline set by the first change. A continuous Point
+                # feed joins the same batch without postponing it indefinitely.
+                if cache.add(key, token, timeout=AUDIT_REFRESH_QUEUE_TIMEOUT):
                     # Kombu also applies this policy to the initial connection;
                     # retry=False alone still waits for broker connection retries.
-                    refresh_inventory_audit_month_task.apply_async(kwargs={"month": month.strftime("%Y-%m"), "token": token}, countdown=15, retry=True, retry_policy={"max_retries": 0})
+                    refresh_inventory_audit_month_task.apply_async(
+                        kwargs={"month": month.strftime("%Y-%m"), "token": token},
+                        countdown=AUDIT_REFRESH_BATCH_SECONDS,
+                        retry=True,
+                        retry_policy={"max_retries": 0},
+                    )
             except Exception:
                 try:
                     if cache.get(key) == token:

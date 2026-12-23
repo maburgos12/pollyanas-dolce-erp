@@ -37,8 +37,37 @@ class InventoryAuditRefreshTests(TestCase):
                 service.enqueue_inventory_audit_months([date(2026, 8, 1)])
                 send.assert_not_called()
             self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.kwargs["countdown"], 180)
+            self.assertEqual(cache.get("inventory-audit:queued:2026-08-01"), send.call_args.kwargs["kwargs"]["token"])
+            self.assertNotEqual(cache.get("inventory-audit:dirty:2026-08-01"), send.call_args.kwargs["kwargs"]["token"])
             self.assertTrue(send.call_args.kwargs["retry"])
             self.assertEqual(send.call_args.kwargs["retry_policy"]["max_retries"], 0)
+
+    def test_refresh_requeues_changes_received_during_the_rebuild(self):
+        from reportes.tasks import refresh_inventory_audit_month_task
+
+        service = self.service()
+        month = date(2026, 8, 1)
+
+        def rebuild(_month):
+            service.enqueue_inventory_audit_months([month])
+            service.enqueue_inventory_audit_months([month])
+            send.assert_called_once()
+
+        with (
+            patch.object(transaction, "on_commit", side_effect=lambda callback: callback()),
+            patch.object(refresh_inventory_audit_month_task, "apply_async") as send,
+        ):
+            service.enqueue_inventory_audit_months([month])
+            first_job = send.call_args.kwargs["kwargs"]
+            with patch.object(service, "refresh_inventory_audit_month", side_effect=rebuild):
+                refresh_inventory_audit_month_task.run(**first_job)
+
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.kwargs["countdown"], 180)
+            next_job = send.call_args.kwargs["kwargs"]
+            self.assertEqual(next_job["month"], first_job["month"])
+            self.assertNotEqual(next_job["token"], first_job["token"])
 
     def test_rollback_does_not_enqueue(self):
         service = self.service()
