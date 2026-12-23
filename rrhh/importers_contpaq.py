@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal
 
 import pandas as pd
+from django.db import transaction
 
 from recetas.utils.normalizacion import normalizar_nombre
 
@@ -84,52 +85,53 @@ def importar_lista_raya_contpaq(
             sin_match += 1
             continue
 
-        prestamo = (
-            Prestamo.objects.filter(empleado=empleado, estado=Prestamo.ESTADO_ACTIVO)
-            .order_by("fecha_solicitud")
-            .first()
-        )
-
-        if not prestamo:
-            log_lines.append(f"[SIN PRESTAMO] {empleado} - cobro CONTPAQ ${monto_contpaq} sin préstamo activo")
-            sin_match += 1
-            continue
-
-        cuota = (
-            prestamo.cuotas.filter(
-                estado__in=[PrestamoCuota.ESTADO_PENDIENTE, PrestamoCuota.ESTADO_PARCIAL],
-                fecha_quincena__lte=periodo_fin,
-            )
-            .order_by("numero_quincena")
-            .first()
-        )
-
-        if not cuota:
-            cuota = PrestamoCuota.objects.create(
-                prestamo=prestamo,
-                numero_quincena=quincena_num,
-                fecha_quincena=periodo_fin,
-                monto_esperado=prestamo.descuento_quincenal,
-                estado=PrestamoCuota.ESTADO_PENDIENTE,
-            )
-            log_lines.append(f"[CUOTA CREADA] {empleado} Q{quincena_num} - no había cuota proyectada")
-
-        if monto_contpaq != cuota.monto_esperado:
-            diferencias += 1
-            log_lines.append(
-                f"[DIFERENCIA] {empleado} Q{cuota.numero_quincena} - "
-                f"esperado ${cuota.monto_esperado}, CONTPAQ ${monto_contpaq}"
+        with transaction.atomic():
+            prestamo = (
+                Prestamo.objects.select_for_update().filter(empleado=empleado, estado=Prestamo.ESTADO_ACTIVO)
+                .order_by("fecha_solicitud")
+                .first()
             )
 
-        aplicar_cobro_manual(
-            cuota,
-            monto_contpaq,
-            user,
-            nota=f"CONTPAQ Q{quincena_num}/{periodo_fin}",
-            fuente=PrestamoCuota.FUENTE_CONTPAQ,
-        )
-        aplicados += 1
-        log_lines.append(f"[OK] {empleado} - ${monto_contpaq} aplicado en Q{cuota.numero_quincena}")
+            if not prestamo:
+                log_lines.append(f"[SIN PRESTAMO] {empleado} - cobro CONTPAQ ${monto_contpaq} sin préstamo activo")
+                sin_match += 1
+                continue
+
+            cuota = (
+                prestamo.cuotas.filter(
+                    estado__in=[PrestamoCuota.ESTADO_PENDIENTE, PrestamoCuota.ESTADO_PARCIAL],
+                    fecha_quincena__lte=periodo_fin,
+                )
+                .order_by("numero_quincena")
+                .first()
+            )
+
+            if not cuota:
+                cuota = PrestamoCuota.objects.create(
+                    prestamo=prestamo,
+                    numero_quincena=quincena_num,
+                    fecha_quincena=periodo_fin,
+                    monto_esperado=prestamo.descuento_quincenal,
+                    estado=PrestamoCuota.ESTADO_PENDIENTE,
+                )
+                log_lines.append(f"[CUOTA CREADA] {empleado} Q{quincena_num} - no había cuota proyectada")
+
+            if monto_contpaq != cuota.monto_esperado:
+                diferencias += 1
+                log_lines.append(
+                    f"[DIFERENCIA] {empleado} Q{cuota.numero_quincena} - "
+                    f"esperado ${cuota.monto_esperado}, CONTPAQ ${monto_contpaq}"
+                )
+
+            aplicar_cobro_manual(
+                cuota,
+                monto_contpaq,
+                user,
+                nota=f"CONTPAQ Q{quincena_num}/{periodo_fin}",
+                fuente=PrestamoCuota.FUENTE_CONTPAQ,
+            )
+            aplicados += 1
+            log_lines.append(f"[OK] {empleado} - ${monto_contpaq} aplicado en Q{cuota.numero_quincena}")
 
     if hasattr(archivo, "seek"):
         archivo.seek(0)
