@@ -1686,7 +1686,7 @@ if (JSON.stringify(prepare(v60)) !== JSON.stringify(v60)) throw new Error("paylo
             set(REQUIRED_TEMPLATE_MARKERS),
             {"route-control-v112-regreso-contexto"},
         )
-        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", REQUIRED_SERVICE_WORKER_MARKERS)
+        self.assertIn("pollyanas-logistica-pwa-v113-rutas-paginadas", REQUIRED_SERVICE_WORKER_MARKERS)
         self.assertNotIn("route-control-v57", REQUIRED_TEMPLATE_MARKERS)
 
 
@@ -3293,6 +3293,49 @@ class LogisticaViewsTests(TestCase):
         self.assertNotContains(resp_post, "Centro de mando ERP")
         self.assertNotContains(resp_post, "Cadena documental ERP")
         self.assertNotContains(resp_post, "Mesa de gobierno ERP")
+
+    def test_rutas_pagina_recientes_y_permite_consultar_todo_el_historial(self):
+        hoy = timezone.localdate()
+        fecha_historica = hoy - timedelta(days=90)
+        recientes = RutaEntrega.objects.bulk_create([
+            RutaEntrega(folio=f"RECIENTE-{index}", nombre="Ruta reciente", fecha_ruta=hoy)
+            for index in range(201)
+        ])
+        historicas = RutaEntrega.objects.bulk_create([
+            RutaEntrega(
+                folio=f"HISTORICA-{index}",
+                nombre="Ruta histórica",
+                fecha_ruta=fecha_historica,
+                estatus=RutaEntrega.ESTATUS_COMPLETADA,
+            )
+            for index in range(26)
+        ])
+        url = reverse("logistica:rutas")
+
+        respuesta = self.client.get(url)
+        self.assertEqual(respuesta.status_code, 200)
+        recientes_ordenadas = [ruta.pk for ruta in reversed(recientes)]
+        self.assertEqual([ruta.pk for ruta in respuesta.context["rutas"]], recientes_ordenadas[:25])
+        self.assertContains(respuesta, "Página 1 de 10 · 227 rutas")
+
+        segunda = self.client.get(url, {"page": 2})
+        self.assertEqual([ruta.pk for ruta in segunda.context["rutas"]], recientes_ordenadas[25:50])
+
+        filtros = {
+            "q": "Ruta histórica",
+            "estatus": RutaEntrega.ESTATUS_COMPLETADA,
+            "date_from": fecha_historica.isoformat(),
+            "date_to": fecha_historica.isoformat(),
+        }
+        historial = self.client.get(url, filtros)
+        self.assertContains(historial, "Página 1 de 2 · 26 rutas")
+        self.assertContains(
+            historial,
+            f"?q=Ruta+hist%C3%B3rica&amp;estatus=COMPLETADA&amp;date_from={fecha_historica}"
+            f"&amp;date_to={fecha_historica}&amp;page=2#rutas-entrega",
+        )
+        ultimo = self.client.get(url, {**filtros, "page": 2})
+        self.assertEqual([ruta.pk for ruta in ultimo.context["rutas"]], [historicas[0].pk])
 
     @tag("performance")
     def test_rutas_view_no_crece_queries_por_fila(self):
@@ -5537,7 +5580,7 @@ class LogisticaControlRutasTests(TestCase):
         self.assertIn("logistica:pwa_sw", pwa_html)
         self.assertIn("?v=route-control-v112-regreso-contexto", pwa_html)
         self.assertIn('scope: "/logistica/"', pwa_html)
-        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", sw_js)
+        self.assertIn("pollyanas-logistica-pwa-v113-rutas-paginadas", sw_js)
         self.assertIn("operationalModalHtml", pwa_html)
         self.assertIn("function operationalErrorTitle(error, fallback = \"No se puede continuar\")", pwa_html)
         self.assertIn("Falta obligatorio", pwa_html)
@@ -5700,7 +5743,7 @@ class LogisticaControlRutasTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-cache", response["Cache-Control"])
         self.assertIn("no-store", response["Cache-Control"])
-        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", response.content.decode("utf-8"))
+        self.assertIn("pollyanas-logistica-pwa-v113-rutas-paginadas", response.content.decode("utf-8"))
 
     def test_pwa_mi_ruta_declara_prototipo_operativo(self):
         from pathlib import Path
