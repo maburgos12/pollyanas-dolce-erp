@@ -65,5 +65,5 @@ class LogisticaPwaTicketPhotoTemplateTests(SimpleTestCase):
         sw_path = Path(settings.BASE_DIR) / "logistica" / "static" / "logistica" / "pwa" / "sw.js"
         sw_source = sw_path.read_text(encoding="utf-8")
 
-        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", sw_source)
+        self.assertIn("pollyanas-logistica-pwa-v113-rutas-paginadas", sw_source)
         self.assertIn("route-control-v112-regreso-contexto", source)

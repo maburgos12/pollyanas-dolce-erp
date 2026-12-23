@@ -18,6 +18,7 @@
   .ops-focus-card strong { display:block; font-size:24px; color:var(--vino); }
   .ops-chip-row { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
   .ops-chip { display:inline-flex; align-items:center; padding:5px 10px; border-radius:999px; background:rgba(139,34,82,.08); color:var(--vino); font-size:12px; font-weight:600; }
+  .route-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:12px; }
   .route-create-form { display:grid; gap:12px; }
   .route-create-grid { display:grid; gap:10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .route-point-list { display:grid; gap:8px; max-height:260px; overflow:auto; padding:8px; border:1px solid var(--rosa); border-radius:10px; background:#fff; }
@@ -188,8 +189,19 @@
     </article>
   </section>
 
-  <section class="card">
+  <section class="card" id="rutas-entrega">
     <div class="card-header">{% if enterprise_focus == 'PROXIMAS' %}Próximas rutas{% else %}Rutas de entrega{% endif %}</div>
+    {% if rutas_page.has_other_pages %}
+    <nav class="route-pagination" aria-label="Paginación de rutas">
+      <span>Página {{ rutas_page.number }} de {{ rutas_page.paginator.num_pages }} · {{ rutas_page.paginator.count }} rutas</span>
+      {% if rutas_page.has_previous %}
+      <a class="btn btn-secondary btn-small" href="?{% if rutas_page_query %}{{ rutas_page_query }}&amp;{% endif %}page={{ rutas_page.previous_page_number }}#rutas-entrega">Anterior</a>
+      {% endif %}
+      {% if rutas_page.has_next %}
+      <a class="btn btn-secondary btn-small" href="?{% if rutas_page_query %}{{ rutas_page_query }}&amp;{% endif %}page={{ rutas_page.next_page_number }}#rutas-entrega">Siguiente</a>
+      {% endif %}
+    </nav>
+    {% endif %}
     <div class="table-responsive">
       <table class="table table-striped">
         <thead>

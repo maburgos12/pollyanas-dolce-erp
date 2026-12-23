@@ -1,4 +1,4 @@
-const CACHE_NAME = "pollyanas-logistica-pwa-v112-regreso-contexto";
+const CACHE_NAME = "pollyanas-logistica-pwa-v113-rutas-paginadas";
 const SHELL_ASSETS = [
   "/static/logistica/pwa/regreso_draft.js?v=1",
   "/logistica/app/",

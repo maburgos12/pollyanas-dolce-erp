@@ -2143,12 +2143,17 @@ def rutas(request):
     )
     orden_rutas = ("fecha_ruta", "id") if enterprise_focus == "PROXIMAS" else ("-fecha_ruta", "-id")
 
+    rutas_ids = rutas_qs.order_by(*orden_rutas).values_list("pk", flat=True)
+    rutas_page = Paginator(rutas_ids, 25).get_page(request.GET.get("page"))
+    page_filters = request.GET.copy()
+    page_filters.pop("page", None)
+
     context = {
         "module_tabs": _module_tabs("rutas", request.user),
         "revisiones_globales_count": _revisiones_globales_count(),
         "can_manage_logistica": can_manage_submodule(request.user, "logistica", "rutas"),
         "discrepancias_vencidas": discrepancias_vencidas,
-        "rutas": rutas_qs.annotate(
+        "rutas": rutas_qs.filter(pk__in=list(rutas_page.object_list)).annotate(
             paradas_entrega_total=Count("paradas", filter=~Q(paradas__punto__tipo=PuntoLogistico.TIPO_CEDIS), distinct=True),
             paradas_entregadas=Count(
                 "paradas",
@@ -2169,7 +2174,9 @@ def rutas(request):
                 Subquery(monto_transferido_subquery, output_field=DecimalField(max_digits=18, decimal_places=2)),
                 Decimal("0"),
             ),
-        ).order_by(*orden_rutas)[:200],
+        ).order_by(*orden_rutas),
+        "rutas_page": rutas_page,
+        "rutas_page_query": page_filters.urlencode(),
         "q": q,
         "estatus": estatus,
         "enterprise_focus": enterprise_focus,
@@ -2222,7 +2229,7 @@ def rutas(request):
         "focus_cards": _logistica_focus_cards(selected_focus=enterprise_focus),
         "focus_summary": _logistica_focus_summary(
             selected_focus=enterprise_focus,
-            rutas_count=rutas_qs.count(),
+            rutas_count=rutas_page.paginator.count,
         ),
         "operational_health_cards": _logistica_operational_health_cards(
             focus="rutas",

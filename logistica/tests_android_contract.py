@@ -98,4 +98,4 @@ async function consult(url) {
         self.assertIn("versionCode = 3", build_gradle)
         self.assertIn('versionName = "1.0.3"', build_gradle)
         self.assertIn("route-control-v112-regreso-contexto", pwa_html)
-        self.assertIn("pollyanas-logistica-pwa-v112-regreso-contexto", service_worker)
+        self.assertIn("pollyanas-logistica-pwa-v113-rutas-paginadas", service_worker)
