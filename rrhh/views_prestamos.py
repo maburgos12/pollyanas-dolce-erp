@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
@@ -189,6 +189,32 @@ def prestamo_nuevo(request):
     )
 
 
+def _fecha_descuento_en_nota(nota: str) -> date | None:
+    nota = nota.strip()
+    for formato in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(nota, formato).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _historial_pagos(prestamo: Prestamo) -> list[dict]:
+    cuotas = prestamo.cuotas.filter(
+        estado__in=(PrestamoCuota.ESTADO_COBRADO, PrestamoCuota.ESTADO_PARCIAL),
+        monto_cobrado__gt=0,
+    ).order_by("-numero_quincena")
+    historial = []
+    for cuota in cuotas:
+        periodo = None
+        if cuota.fuente == PrestamoCuota.FUENTE_CONTPAQ and cuota.nota.startswith("CONTPAQ Q"):
+            periodo = _parse_date(cuota.nota.partition("/")[2])
+        historial.append(
+            {"cuota": cuota, "fecha_descuento": _fecha_descuento_en_nota(cuota.nota), "cierre_periodo": periodo}
+        )
+    return historial
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "HEAD", "POST"])
@@ -204,6 +230,7 @@ def prestamo_detalle(request, pk):
         return _cancelar_desde_detalle(request, prestamo)
 
     cuotas = prestamo.cuotas.all()
+    puede_gestionar = can_manage_rrhh(request.user)
     progreso = 0
     if prestamo.importe:
         progreso = int(((prestamo.importe - prestamo.saldo_actual) / prestamo.importe) * 100)
@@ -215,10 +242,11 @@ def prestamo_detalle(request, pk):
             "cuotas": cuotas,
             "progreso": max(0, min(progreso, 100)),
             "module_tabs": _module_tabs("prestamos", request.user),
-            "can_manage_rrhh": can_manage_rrhh(request.user),
+            "can_manage_rrhh": puede_gestionar,
+            "historial_pagos": _historial_pagos(prestamo) if puede_gestionar else [],
             "show_rrhh_tabs": can_view_rrhh(request.user),
             "can_authorize_jefe": _can_authorize_jefe(request.user, prestamo),
-            "can_cancelar": can_manage_rrhh(request.user) and prestamo_sin_cobros_cancelable(prestamo),
+            "can_cancelar": puede_gestionar and prestamo_sin_cobros_cancelable(prestamo),
             "can_approve_direccion": can_autorizar_prestamo_direccion(request.user, prestamo),
         },
     )

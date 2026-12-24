@@ -227,6 +227,35 @@ class PrestamosEquipoTests(TestCase):
         prestamo.refresh_from_db()
         self.assertEqual(prestamo.estado, Prestamo.ESTADO_CANCELADO)
 
+    def test_rrhh_ve_historial_y_fechas_documentadas_sin_exponer_notas_al_jefe(self):
+        prestamo = self._prestamo_activo()
+        url = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
+        self.client.force_login(self.rrhh)
+        self.assertContains(self.client.get(url), "Este préstamo aún no tiene pagos aplicados.")
+        primera, segunda = prestamo.cuotas.all()
+        aplicar_cobro_manual(primera, Decimal("500"), self.rrhh, nota="14/11/2026")
+
+        response = self.client.get(url)
+        self.assertContains(response, "Historial de pagos")
+        self.assertContains(response, '<time datetime="2026-11-14">14/11/2026</time>', html=True)
+        self.assertContains(response, '<dd>14/11/2026</dd>', html=True)
+        historial = response.context["historial_pagos"]
+        self.assertEqual([pago["cuota"].pk for pago in historial], [primera.pk])
+        self.assertEqual(historial[0]["fecha_descuento"], date(2026, 11, 14))
+        self.assertEqual(historial[0]["cuota"].fecha_cobro, date.today())
+
+        aplicar_cobro_manual(segunda, Decimal("100"), self.rrhh, nota="29/11")
+        response = self.client.get(url)
+        self.assertContains(response, "<dd>29/11</dd>", html=True)
+        self.assertContains(response, "Sin fecha documentada")
+        self.assertIsNone(response.context["historial_pagos"][0]["fecha_descuento"])
+
+        self.client.force_login(self.jefe)
+        response = self.client.get(url)
+        self.assertNotContains(response, "Historial de pagos")
+        self.assertNotContains(response, "14/11/2026")
+        self.assertNotContains(response, "29/11")
+
     def test_cobro_parcial_y_ultima_cuota_sin_centavos_pendientes(self):
         p = Prestamo.objects.create(empleado=self.empleado, concepto='Prueba', fecha_solicitud=date(2026, 11, 4), importe=Decimal('1000'), num_quincenas=3, descuento_quincenal=Decimal('333.33'), estado=Prestamo.ESTADO_ACTIVO)
         cuotas = generar_cuotas(p)
@@ -259,3 +288,15 @@ class PrestamosEquipoTests(TestCase):
         p.refresh_from_db()
         self.assertEqual(p.saldo_actual, Decimal('900'))
         self.assertEqual(p.cuotas.first().fuente, PrestamoCuota.FUENTE_CONTPAQ)
+
+        self.client.force_login(self.rrhh)
+        response = self.client.get(reverse("rrhh:rrhh_prestamo_detalle", args=[p.pk]))
+        self.assertContains(response, "Lista de Raya · CONTPAQ")
+        self.assertContains(response, "CONTPAQ Q1/2026-11-30")
+        self.assertContains(response, "Cierre del periodo")
+        self.assertContains(response, '<time datetime="2026-11-30">30/11/2026</time>', html=True)
+        self.assertContains(response, "Sin fecha documentada")
+        pago, = response.context["historial_pagos"]
+        self.assertEqual(pago["cuota"].monto_cobrado, Decimal("100"))
+        self.assertEqual(pago["cierre_periodo"], date(2026, 11, 30))
+        self.assertIsNone(pago["fecha_descuento"])
