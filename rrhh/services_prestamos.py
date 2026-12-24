@@ -11,6 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from core.access import ROLE_ADMIN, ROLE_DG, can_manage_rrhh, has_any_role
+from core.audit import log_event
 from core.notificaciones import notificar_prestamo_solicitado, notificar_prestamo_para_direccion
 
 from .models import Empleado, Prestamo, PrestamoCuota
@@ -259,6 +260,41 @@ def aprobar_prestamo_direccion(prestamo: Prestamo, user) -> Prestamo:
     return prestamo
 
 
+def prestamo_sin_cobros_cancelable(prestamo: Prestamo) -> bool:
+    if prestamo.estado not in (Prestamo.ESTADO_APROBADO, Prestamo.ESTADO_ACTIVO):
+        return False
+    return prestamo.saldo_actual == prestamo.importe and not prestamo.cuotas.filter(
+        Q(fecha_cobro__isnull=False)
+        | Q(monto_cobrado__gt=0)
+        | Q(estado__in=(PrestamoCuota.ESTADO_COBRADO, PrestamoCuota.ESTADO_PARCIAL))
+    ).exists()
+
+
+@transaction.atomic
+def cancelar_prestamo(prestamo: Prestamo, user, *, sin_entrega: bool) -> Prestamo:
+    if not can_manage_rrhh(user):
+        raise PermissionDenied("Se requiere acceso de gestión de Capital Humano para cancelar préstamos.")
+
+    prestamo = Prestamo.objects.select_for_update().get(pk=prestamo.pk)
+    if prestamo.estado == Prestamo.ESTADO_CANCELADO:
+        return prestamo
+    if not sin_entrega:
+        raise ValidationError("Confirma que el dinero no se entregó.")
+    if not prestamo_sin_cobros_cancelable(prestamo):
+        raise ValidationError("Solo puedes cancelar un préstamo aprobado que no tenga cobros registrados.")
+
+    estado_anterior = prestamo.estado
+    prestamo.estado = Prestamo.ESTADO_CANCELADO
+    prestamo.saldo_actual = Decimal("0.00")
+    prestamo.save(update_fields=["estado", "saldo_actual", "actualizado_en"])
+    log_event(
+        user, "cancelar", "Prestamo", str(prestamo.pk),
+        {"folio": prestamo.folio, "estado_anterior": estado_anterior, "motivo": "desistimiento_sin_entrega"},
+    )
+    return prestamo
+
+
+@transaction.atomic
 def aplicar_cobro_manual(
     cuota: PrestamoCuota,
     monto: Decimal,
@@ -270,6 +306,11 @@ def aplicar_cobro_manual(
     """
     Registra un cobro sobre una cuota y recalcula el saldo del préstamo.
     """
+    prestamo = Prestamo.objects.select_for_update().get(pk=cuota.prestamo_id)
+    if prestamo.estado == Prestamo.ESTADO_CANCELADO:
+        raise ValidationError("Este préstamo está cancelado y sus cuotas ya no se pueden cobrar.")
+    cuota.refresh_from_db()
+    cuota.prestamo = prestamo
     monto = Decimal(str(monto or "0")).quantize(Decimal("0.01"))
     cuota.monto_cobrado = monto
     cuota.fecha_cobro = date.today()

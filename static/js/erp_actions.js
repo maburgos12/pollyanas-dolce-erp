@@ -61,7 +61,7 @@
     confirmTrigger = submitter;
     confirmMessage.textContent = form.dataset.confirmMessage;
     confirmDialog.hidden = false;
-    confirmDialog.querySelector("[data-confirm-cancel]").focus();
+    confirmDialog.querySelector("button[data-confirm-cancel]").focus();
     return true;
   }
 

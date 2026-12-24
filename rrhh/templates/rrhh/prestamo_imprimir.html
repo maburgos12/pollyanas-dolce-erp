@@ -66,6 +66,9 @@
       </div>
     </section>
 
+    {% if prestamo.estado == "cancelado" %}
+      <section class="legal"><strong>Préstamo cancelado.</strong> Formato histórico sin autorización de cobro.</section>
+    {% else %}
     <section class="legal">
       El empleado declara haber solicitado este préstamo y autoriza el descuento quincenal indicado
       hasta liquidar el saldo pendiente. La empresa podrá descontar saldos pendientes conforme a la
@@ -104,6 +107,7 @@
         Dirección General
       </div>
     </section>
+    {% endif %}
   </main>
 </body>
 </html>

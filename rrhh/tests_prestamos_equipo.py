@@ -6,9 +6,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
 
-from core.models import Notificacion
+from core.models import AuditLog, Notificacion
 from rrhh.models import Empleado, Prestamo, PrestamoCuota
 from rrhh.services_prestamos import aplicar_cobro_manual, generar_cuotas
 
@@ -140,6 +142,90 @@ class PrestamosEquipoTests(TestCase):
         self.assertEqual(Prestamo.objects.get().estado, Prestamo.ESTADO_AUTORIZADO)
         self.client.force_login(self.personal)
         self.assertEqual(self.client.get(url).status_code, 403)
+
+    def _prestamo_activo(self):
+        prestamo = Prestamo.objects.create(
+            empleado=self.empleado,
+            jefe_directo=self.jefe,
+            autorizado_dg=self.director,
+            firma_direccion=True,
+            estado=Prestamo.ESTADO_ACTIVO,
+            concepto="Apoyo",
+            fecha_solicitud=timezone.localdate(),
+            fecha_deposito=timezone.localdate(),
+            importe=Decimal("1000.00"),
+            num_quincenas=2,
+            descuento_quincenal=Decimal("500.00"),
+        )
+        generar_cuotas(prestamo)
+        return prestamo
+
+    def test_rrhh_cancela_sin_cobros_y_conserva_historial(self):
+        prestamo = self._prestamo_activo()
+        cuota = prestamo.cuotas.first()
+        cuota.fecha_quincena = date.today()
+        cuota.save(update_fields=["fecha_quincena"])
+        url = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
+        quincena = reverse("rrhh:rrhh_quincena_cobros")
+        self.client.force_login(self.rrhh)
+
+        self.assertContains(self.client.get(url), "Cancelar préstamo")
+        self.assertIn(cuota, self.client.get(quincena).context["cuotas"])
+        self.assertEqual(self.client.post(url, HTTP_ACCEPT="application/json").status_code, 400)
+        prestamo.refresh_from_db()
+        self.assertEqual(prestamo.estado, Prestamo.ESTADO_ACTIVO)
+        for _ in range(2):
+            response = self.client.post(url, {"sin_entrega": "1"}, HTTP_ACCEPT="application/json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["redirect"], f"{url}#estado-prestamo")
+        prestamo.refresh_from_db()
+
+        self.assertEqual(prestamo.estado, Prestamo.ESTADO_CANCELADO)
+        self.assertEqual(prestamo.saldo_actual, 0)
+        self.assertEqual(prestamo.autorizado_dg, self.director)
+        self.assertTrue(prestamo.firma_direccion)
+        self.assertEqual(prestamo.cuotas.count(), 2)
+        audit = AuditLog.objects.get(action="cancelar", model="Prestamo", object_id=str(prestamo.pk))
+        self.assertEqual(audit.user, self.rrhh)
+        self.assertNotIn(cuota, self.client.get(quincena).context["cuotas"])
+        self.assertNotContains(self.client.get(url), "Cancelar préstamo")
+        self.assertContains(self.client.get(reverse("rrhh:rrhh_prestamos_lista")), prestamo.folio)
+        impreso = self.client.get(reverse("rrhh:rrhh_prestamo_imprimir", args=[prestamo.pk]))
+        self.assertContains(impreso, "Préstamo cancelado.")
+        self.assertNotContains(impreso, "Firma del empleado")
+        with self.assertRaisesMessage(ValidationError, "está cancelado"):
+            aplicar_cobro_manual(cuota, Decimal("500"), self.rrhh)
+        prestamo.refresh_from_db()
+        self.assertEqual(prestamo.saldo_actual, 0)
+        self.assertEqual(self.crear(self.rrhh).status_code, 201)
+
+    def test_cancelacion_rechaza_cobro_parcial_y_acceso_sin_gestion(self):
+        prestamo = self._prestamo_activo()
+        url = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
+        for actor in (self.personal, self.jefe):
+            with self.subTest(actor=actor):
+                self.client.force_login(actor)
+                self.assertNotContains(self.client.get(url), "Cancelar préstamo")
+                self.assertEqual(self.client.post(url, {"sin_entrega": "1"}).status_code, 403)
+        self.client.force_login(self.director)
+        self.assertContains(self.client.get(url), "Cancelar préstamo")
+        aplicar_cobro_manual(prestamo.cuotas.first(), Decimal("100"), self.rrhh)
+        response = self.client.post(url, {"sin_entrega": "1"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("cobros registrados", response.json()["toast"]["message"])
+        self.assertNotContains(self.client.get(url), "Cancelar préstamo")
+        prestamo.refresh_from_db()
+        self.assertEqual(prestamo.estado, Prestamo.ESTADO_ACTIVO)
+        self.assertEqual(prestamo.saldo_actual, Decimal("900.00"))
+
+    def test_direccion_cancela_con_post_tradicional(self):
+        prestamo = self._prestamo_activo()
+        self.client.force_login(self.director)
+        url = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
+        response = self.client.post(url, {"sin_entrega": "1"})
+        self.assertRedirects(response, f"{url}#estado-prestamo")
+        prestamo.refresh_from_db()
+        self.assertEqual(prestamo.estado, Prestamo.ESTADO_CANCELADO)
 
     def test_cobro_parcial_y_ultima_cuota_sin_centavos_pendientes(self):
         p = Prestamo.objects.create(empleado=self.empleado, concepto='Prueba', fecha_solicitud=date(2026, 11, 4), importe=Decimal('1000'), num_quincenas=3, descuento_quincenal=Decimal('333.33'), estado=Prestamo.ESTADO_ACTIVO)

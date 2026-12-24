@@ -12,6 +12,7 @@ from django.http import JsonResponse
 from rest_framework.exceptions import ValidationError
 
 from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
@@ -33,6 +34,8 @@ from .services_prestamos import (
     autorizar_prestamo_jefe,
     can_autorizar_prestamo_direccion,
     can_autorizar_prestamo_jefe,
+    cancelar_prestamo,
+    prestamo_sin_cobros_cancelable,
     prestamos_jefe_q,
     prestamos_por_autorizar_q,
     usuario_equivale_jefe_prestamo,
@@ -118,7 +121,7 @@ def prestamos_lista(request):
     else:
         base_qs = _prestamos_asignados(request.user)
     por_autorizar = _prestamos_por_autorizar(request.user)
-    activos = base_qs.filter(estado=Prestamo.ESTADO_ACTIVO)
+    activos = base_qs.filter(estado__in=(Prestamo.ESTADO_APROBADO, Prestamo.ESTADO_ACTIVO))
     pendientes = base_qs.filter(
         estado__in=[Prestamo.ESTADO_SOLICITADO, Prestamo.ESTADO_AUTORIZADO],
     ).exclude(pk__in=por_autorizar.values("pk"))
@@ -130,6 +133,7 @@ def prestamos_lista(request):
             "activos": activos,
             "pendientes": pendientes,
             "liquidados": liquidados,
+            "cancelados": base_qs.filter(estado=Prestamo.ESTADO_CANCELADO),
             "por_autorizar": por_autorizar,
             "can_manage_rrhh": can_manage_rrhh(request.user),
             "can_capture_loans": can_capturar_prestamos_equipo(request.user),
@@ -187,6 +191,7 @@ def prestamo_nuevo(request):
 
 @login_required
 @never_cache
+@require_http_methods(["GET", "HEAD", "POST"])
 def prestamo_detalle(request, pk):
     _require_rrhh_view(request.user)
     prestamo = get_object_or_404(
@@ -195,6 +200,9 @@ def prestamo_detalle(request, pk):
     )
     if not _can_view_prestamo(request.user, prestamo):
         raise PermissionDenied("No tienes acceso a este préstamo.")
+    if request.method == "POST":
+        return _cancelar_desde_detalle(request, prestamo)
+
     cuotas = prestamo.cuotas.all()
     progreso = 0
     if prestamo.importe:
@@ -210,9 +218,35 @@ def prestamo_detalle(request, pk):
             "can_manage_rrhh": can_manage_rrhh(request.user),
             "show_rrhh_tabs": can_view_rrhh(request.user),
             "can_authorize_jefe": _can_authorize_jefe(request.user, prestamo),
+            "can_cancelar": can_manage_rrhh(request.user) and prestamo_sin_cobros_cancelable(prestamo),
             "can_approve_direccion": can_autorizar_prestamo_direccion(request.user, prestamo),
         },
     )
+
+
+def _cancelar_desde_detalle(request, prestamo):
+    destino = f"{reverse('rrhh:rrhh_prestamo_detalle', args=[prestamo.pk])}#estado-prestamo"
+    try:
+        prestamo = cancelar_prestamo(
+            prestamo, request.user, sin_entrega=request.POST.get("sin_entrega") == "1",
+        )
+    except ValidationError as exc:
+        mensaje = str(exc.detail[0])
+        ok = False
+    else:
+        mensaje = f"Préstamo {prestamo.folio} cancelado."
+        ok = True
+
+    if "application/json" in request.headers.get("Accept", ""):
+        payload = {"ok": ok, "toast": {"type": "success" if ok else "error", "message": mensaje}}
+        if ok:
+            payload.update(redirect=destino, reload=True)
+        return JsonResponse(payload, status=200 if ok else 400)
+    if ok:
+        messages.success(request, mensaje)
+    else:
+        messages.error(request, mensaje)
+    return redirect(destino)
 
 
 @login_required
@@ -271,8 +305,12 @@ def prestamo_cobro_manual(request, cuota_pk):
     if request.method == "POST":
         monto = _parse_decimal(request.POST.get("monto_cobrado"))
         nota = request.POST.get("nota", "")
-        aplicar_cobro_manual(cuota, monto, request.user, nota)
-        messages.success(request, f"Cobro de ${monto} registrado. Saldo restante: ${cuota.prestamo.saldo_actual}")
+        try:
+            aplicar_cobro_manual(cuota, monto, request.user, nota)
+        except ValidationError as exc:
+            messages.error(request, str(exc.detail[0]))
+        else:
+            messages.success(request, f"Cobro de ${monto} registrado. Saldo restante: ${cuota.prestamo.saldo_actual}")
     return redirect("rrhh:rrhh_prestamo_detalle", pk=cuota.prestamo.pk)
 
 
@@ -326,6 +364,7 @@ def quincena_cobros(request):
             estado__in=[PrestamoCuota.ESTADO_PENDIENTE, PrestamoCuota.ESTADO_PARCIAL],
             fecha_quincena__range=[desde, hasta],
         )
+        .exclude(prestamo__estado=Prestamo.ESTADO_CANCELADO)
         .select_related("prestamo__empleado")
         .order_by("prestamo__empleado__nombre")
     )

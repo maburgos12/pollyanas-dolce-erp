@@ -33,6 +33,7 @@
       <div class="loan-status-card"><strong>Pendientes autorización</strong><span>{{ pendientes|length }} registros</span></div>
       <div class="loan-status-card"><strong>Activos</strong><span>{{ activos|length }} registros</span></div>
       <div class="loan-status-card"><strong>Liquidados</strong><span>{{ liquidados|length }} registros</span></div>
+      <div class="loan-status-card"><strong>Cancelados</strong><span>{{ cancelados|length }} registros</span></div>
     </div>
 
     <div class="loan-row-table">
@@ -86,7 +87,7 @@
             </div>
             <div>Saldo ${{ prestamo.saldo_actual }}</div>
             <div>Q{{ prestamo.num_quincenas }}</div>
-            <div class="loan-row-badges"><span class="loan-badge">Activo</span></div>
+            <div class="loan-row-badges"><span class="loan-badge">{{ prestamo.get_estado_display }}</span></div>
           </article>
         {% endfor %}
         {% for prestamo in liquidados %}
@@ -98,6 +99,17 @@
             <div>${{ prestamo.importe }} liquidado</div>
             <div></div>
             <div class="loan-row-badges"><span class="loan-badge gold">Liquidado</span></div>
+          </article>
+        {% endfor %}
+        {% for prestamo in cancelados %}
+          <article class="loan-row-item">
+            <div>
+              <a href="{% url 'rrhh:rrhh_prestamo_detalle' prestamo.pk %}"><strong>{{ prestamo.folio }}</strong></a>
+              <span>{{ prestamo.empleado.nombre }}</span>
+            </div>
+            <div>${{ prestamo.importe }}</div>
+            <div></div>
+            <div class="loan-row-badges"><span class="loan-badge">Cancelado</span></div>
           </article>
         {% endfor %}
     </div>
