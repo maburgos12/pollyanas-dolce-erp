@@ -700,6 +700,7 @@
           </article>
         `).join("") || `<div class="muted">Sin préstamos registrados.</div>`;
         app.innerHTML = shell(`
+          <p><a href="{% url 'rrhh:rrhh_prestamos_lista' %}">Historial de pagos de RRHH en el ERP</a></p>
           <section class="panel">
             <form id="form_prestamo" onsubmit="enviarPrestamo(event)">
               <div class="talon-header">SOLICITUD DE PRÉSTAMO</div>

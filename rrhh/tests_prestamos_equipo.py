@@ -227,6 +227,25 @@ class PrestamosEquipoTests(TestCase):
         prestamo.refresh_from_db()
         self.assertEqual(prestamo.estado, Prestamo.ESTADO_CANCELADO)
 
+    def test_rrhh_encuentra_el_historial_desde_el_listado_y_la_app(self):
+        prestamo = self._prestamo_activo()
+        listado = reverse("rrhh:rrhh_prestamos_lista")
+        detalle = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
+        self.client.force_login(self.rrhh)
+
+        for estado in (Prestamo.ESTADO_ACTIVO, Prestamo.ESTADO_LIQUIDADO):
+            with self.subTest(estado=estado):
+                prestamo.estado = estado
+                prestamo.save(update_fields=["estado"])
+                response = self.client.get(listado)
+                self.assertContains(response, f'href="{detalle}#historial-pagos"')
+                self.assertContains(response, f'aria-label="Historial de pagos de {prestamo.folio}"')
+
+        app = self.client.get(reverse("rrhh:rrhh_pwa_prestamos"))
+        self.assertContains(app, f'<a href="{listado}">Historial de pagos de RRHH en el ERP</a>')
+        self.client.force_login(self.jefe)
+        self.assertNotContains(self.client.get(listado), "#historial-pagos")
+
     def test_rrhh_ve_historial_y_fechas_documentadas_sin_exponer_notas_al_jefe(self):
         prestamo = self._prestamo_activo()
         url = reverse("rrhh:rrhh_prestamo_detalle", args=[prestamo.pk])
