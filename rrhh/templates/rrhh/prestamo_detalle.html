@@ -4,7 +4,7 @@
 {% block page_title %}{{ prestamo.folio }} · {{ prestamo.empleado.nombre }}{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="/static/css/template_modules/rrhh-templates-rrhh-prestamo-detalle.css?v=20260614-ui100-v1">
+<link rel="stylesheet" href="/static/css/template_modules/rrhh-templates-rrhh-prestamo-detalle.css?v=20261224-historial-pagos-v1">
 {% endblock %}
 
 {% block content %}
@@ -51,6 +51,62 @@
     {% endif %}
   </section>
 </div>
+
+{% if can_manage_rrhh %}
+<section class="card pd-u-8a359a76eb" aria-labelledby="historial-pagos">
+  <h2 id="historial-pagos">Historial de pagos</h2>
+  {% if historial_pagos %}
+    <ul class="loan-payment-list" role="list">
+      {% for pago in historial_pagos %}
+        <li>
+          <dl class="loan-payment">
+            <div>
+              <dt>Cuota</dt>
+              <dd>Q{{ pago.cuota.numero_quincena }} · {{ pago.cuota.get_estado_display }}</dd>
+            </div>
+            <div>
+              <dt>Importe aplicado</dt>
+              <dd>${{ pago.cuota.monto_cobrado }}</dd>
+            </div>
+            <div>
+              <dt>Fecha del descuento</dt>
+              <dd>
+                {% if pago.fecha_descuento %}
+                  <time datetime="{{ pago.fecha_descuento|date:'Y-m-d' }}">{{ pago.fecha_descuento|date:"d/m/Y" }}</time>
+                {% else %}Sin fecha documentada{% endif %}
+              </dd>
+            </div>
+            <div>
+              <dt>Origen</dt>
+              <dd>{% if pago.cuota.fuente == "contpaq" %}Lista de Raya · CONTPAQ{% else %}{{ pago.cuota.get_fuente_display }}{% endif %}</dd>
+            </div>
+            {% if pago.cierre_periodo %}
+              <div>
+                <dt>Cierre del periodo</dt>
+                <dd><time datetime="{{ pago.cierre_periodo|date:'Y-m-d' }}">{{ pago.cierre_periodo|date:"d/m/Y" }}</time></dd>
+              </div>
+            {% endif %}
+            {% if pago.cuota.fecha_cobro %}
+              <div>
+                <dt>Fecha registrada en el ERP</dt>
+                <dd><time datetime="{{ pago.cuota.fecha_cobro|date:'Y-m-d' }}">{{ pago.cuota.fecha_cobro|date:"d/m/Y" }}</time></dd>
+              </div>
+            {% endif %}
+            {% if pago.cuota.nota %}
+              <div class="loan-payment-note">
+                <dt>Nota</dt>
+                <dd>{{ pago.cuota.nota }}</dd>
+              </div>
+            {% endif %}
+          </dl>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>Este préstamo aún no tiene pagos aplicados.</p>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="card pd-u-8a359a76eb">
   <h2>Cuotas</h2>

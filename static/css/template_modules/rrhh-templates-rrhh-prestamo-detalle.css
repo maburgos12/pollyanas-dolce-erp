@@ -6,3 +6,35 @@
   .quota-table { width: 100%; border-collapse: collapse; }
   .quota-table th, .quota-table td { border-bottom: 1px solid var(--rosa); padding: 9px; text-align: left; }
   @media (max-width: 900px) { .loan-head { grid-template-columns: 1fr; } }
+
+.loan-payment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.loan-payment {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .75rem 1.25rem;
+  border-top: 1px solid var(--rosa);
+  margin: 0;
+  padding: .875rem 0;
+}
+
+.loan-payment dt {
+  font-weight: 700;
+}
+
+.loan-payment dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.loan-payment-note {
+  grid-column: 1 / -1;
+}
+
+.loan-payment-note dd {
+  white-space: pre-wrap;
+}
