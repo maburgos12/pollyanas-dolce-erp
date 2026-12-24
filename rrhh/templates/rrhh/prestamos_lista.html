@@ -88,6 +88,12 @@
             <div>Saldo ${{ prestamo.saldo_actual }}</div>
             <div>Q{{ prestamo.num_quincenas }}</div>
             <div class="loan-row-badges"><span class="loan-badge">{{ prestamo.get_estado_display }}</span></div>
+            {% if can_manage_rrhh %}
+              <div class="loan-card-actions">
+                <a class="btn btn-secondary btn-sm" href="{% url 'rrhh:rrhh_prestamo_detalle' prestamo.pk %}#historial-pagos"
+                   aria-label="Historial de pagos de {{ prestamo.folio }}">Historial de pagos</a>
+              </div>
+            {% endif %}
           </article>
         {% endfor %}
         {% for prestamo in liquidados %}
@@ -99,6 +105,12 @@
             <div>${{ prestamo.importe }} liquidado</div>
             <div></div>
             <div class="loan-row-badges"><span class="loan-badge gold">Liquidado</span></div>
+            {% if can_manage_rrhh %}
+              <div class="loan-card-actions">
+                <a class="btn btn-secondary btn-sm" href="{% url 'rrhh:rrhh_prestamo_detalle' prestamo.pk %}#historial-pagos"
+                   aria-label="Historial de pagos de {{ prestamo.folio }}">Historial de pagos</a>
+              </div>
+            {% endif %}
           </article>
         {% endfor %}
         {% for prestamo in cancelados %}
