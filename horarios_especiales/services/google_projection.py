@@ -302,7 +302,7 @@ def preview_google_conflicts(request_obj):
     now = timezone.now()
     today = now.astimezone(ZoneInfo("America/Mazatlan")).date()
     inputs, pending = [], []
-    for location in payload['locations'][:10]:
+    for location in payload['locations']:
         config = SucursalPlataformaExterna.objects.filter(sucursal_id=location['branch_id'], is_active=True,
             platform=SucursalPlataformaExterna.PLATFORM_GOOGLE).first()
         if not config:

@@ -45,6 +45,25 @@ def parse_weekly_hours_blocks(text, today):
     return text[:matches[0].start()].strip(), validate_rules(rules)
 
 
+def parse_closing_instruction(text, timestamp, *, strict_branches=False):
+    """Recognize a dated change to the last closing time only."""
+    match = re.fullmatch(
+        rf'(.+?) (?:cierra|cierran|cerrara|cerraran) (?:a las )?({TIME})'
+        rf'(?: (hoy|manana))?(?: (?:el )?({DATE}))?',
+        normalize_text(text).strip(' .'),
+    )
+    if not match or not (match[3] or match[4]):
+        return None
+    branch, clock, relative, explicit = match.groups()
+    def parse_date(label):
+        return parse_instruction(f'{branch} {label} cerrado', timestamp, strict_branches=strict_branches)
+    ids, rules = parse_date(explicit or relative)
+    day = rules[0]['start_date']
+    if relative and explicit and parse_date(relative)[1][0]['start_date'] != day:
+        raise ValueError('La fecha indicada no coincide con el día relativo.')
+    return ids, day, _parse_time_value(clock)
+
+
 def parse_instruction(text, timestamp, *, strict_branches=False):
     if not isinstance(text, str) or not 1 <= len(text) <= 2000:
         raise ValueError(EXAMPLES)
