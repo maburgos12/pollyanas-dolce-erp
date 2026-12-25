@@ -180,6 +180,37 @@ class TelegramHoursTests(TestCase):
         self.assertTrue(row.preview_message_id)
         self.assertIn('NARANJO', client.sent[0]['text'])
 
+    def test_dated_closing_change_keeps_each_branch_opening(self):
+        stamp = int(datetime(2026, 12, 24, 18, 30, tzinfo=ZoneInfo('America/Mazatlan')).timestamp())
+        update = self.update('Todas las sucursales cierran a las 7:30  pm hoy 24 de diciembre de 2026.')
+        update['message']['date'] = stamp
+        openings = {'EL_TUNEL': 14, 'PLAZA_NIO': 11}
+        by_location = {f'locations/{branch.pk}': openings.get(code, 9) for code, branch in self.branches.items()}
+
+        def google_hours(*, location_name):
+            return {'regularHours': {'periods': [{
+                'openDay': 'THURSDAY', 'openTime': {'hours': by_location[location_name]},
+                'closeDay': 'THURSDAY', 'closeTime': {'hours': 21},
+            }]}}
+
+        client = FakeTelegram([update])
+        with patch('horarios_especiales.services.closing_hours.GoogleBusinessProfileClient') as google:
+            google.return_value.get_location.side_effect = google_hours
+            poll_once(self.config, client)
+            poll_once(self.config, client)
+        row = TelegramHoursUpdate.objects.get(update_id=1)
+        self.assertEqual(len(client.sent), 1)
+        self.assertEqual(row.state, 'PREVIEW')
+        self.assertIsNone(row.request.approved_at)
+        payload = row.request.canonical_payload
+        self.assertEqual(len(payload['locations']), 11)
+        for rule in payload['rules']:
+            self.assertEqual(rule['start_date'], '2026-12-24')
+            self.assertEqual(rule['end_date'], '2026-12-24')
+            for branch_id in rule['branch_ids']:
+                hour = by_location[f'locations/{branch_id}']
+                self.assertEqual(rule['time_windows'], [{'open': f'{hour:02d}:00', 'close': '19:30'}])
+
     def test_parser_date_range_weekly_multiple_branches_and_weekdays(self):
         for text, kind, start, end in [
             ('Matriz y Payan el 24 de noviembre de 2026 de 09:00 a 18:00', 'date', '2026-11-24', None),

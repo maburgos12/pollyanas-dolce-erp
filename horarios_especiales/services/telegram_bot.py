@@ -576,6 +576,22 @@ def prepare_text(row, text, config, actor, *, strict_branches=False):
 
     config = config_for_row(config, row)
     actor = actor_for(config)
+    from horarios_especiales.services.telegram_parser import parse_closing_instruction
+    from horarios_especiales.services.closing_hours import closing_rules
+
+    try:
+        closing = parse_closing_instruction(text, row.payload['message']['date'], strict_branches=True)
+        if closing:
+            ids, day, close = closing
+            rules = closing_rules(ids, day, close)
+            build_preview(row, text, config, actor, ids, rules, after=row.update_id)
+            row.save()
+            return
+    except (ValueError, OverflowError, KeyError, TypeError) as exc:
+        row.state, row.receipt = 'REPLY', {'text': f'No preparé una aprobación. {exc}'}
+        row.save()
+        return
+
     contextual = telegram_reasoning.enabled()
     invalidate_pending(config, actor, before=row.update_id, preserve_draft=contextual)
     try:
