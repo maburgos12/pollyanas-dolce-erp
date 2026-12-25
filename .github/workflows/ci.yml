@@ -107,6 +107,8 @@ jobs:
       APP_ENV: local
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned publisher and maintenance snapshots
+        run: git fetch --no-tags --depth=3 origin dfd25c530159f7f39f7eb4964bbac597a6b8e5eb 3eca4fc842b7d909b33647226c75c314d710b637 689d7d8b6c39e5633d749f884159eafbbce574a8
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
