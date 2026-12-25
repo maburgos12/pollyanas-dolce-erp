@@ -1,0 +1,32 @@
+:root { color-scheme: light; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #30292c; background: #fffdfb; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { padding: 1.25rem; max-width: 44rem; margin-inline: auto; }
+h1 { font-size: 1.5rem; line-height: 1.2; margin-block: .25rem 1rem; }
+h2 { font-size: 1.05rem; margin-block: 1.5rem .75rem; }
+p { margin-block: .75rem; }
+.eyebrow { color: #704056; letter-spacing: .07em; font-size: .75rem; font-weight: 650; }
+label { display: block; margin-block: 1rem .25rem; font-weight: 600; }
+input, textarea, button { font: inherit; min-height: 48px; border-radius: .35rem; }
+input, textarea { width: 100%; padding: .6rem; border: 1px solid #81747a; background: white; color: inherit; }
+textarea { resize: vertical; }
+button { padding: .6rem .9rem; margin-block-start: .75rem; border: 1px solid #704056; background: #704056; color: white; cursor: pointer; width: 100%; }
+button.secondary { color: #583448; background: white; }
+button:disabled { opacity: .6; cursor: wait; }
+:focus-visible { outline: 3px solid #006a92; outline-offset: 3px; }
+.hint { color: #645a60; font-size: .85rem; }
+.notice { background: #f4ecef; padding: .65rem; font-size: .9rem; }
+.book { overflow-wrap: anywhere; font-weight: 650; }
+.check { display: flex; gap: .65rem; align-items: flex-start; font-weight: 400; }
+.check input { width: 1.3rem; min-height: 1.3rem; margin-block-start: .15rem; flex-shrink: 0; accent-color: #704056; }
+.table-scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 25rem; font-size: .85rem; }
+th, td { text-align: start; vertical-align: top; border-block-end: 1px solid #d5c9ce; padding: .5rem; overflow-wrap: anywhere; }
+th { color: #583448; }
+#status { font-weight: 600; }
+#error { padding: .65rem; color: #872237; background: #fff0f2; overflow-wrap: anywhere; }
+button:hover:not(:disabled) { background: #583448; color: white; }
+button:active:not(:disabled) { background: #412334; color: white; }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: #a32337; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
